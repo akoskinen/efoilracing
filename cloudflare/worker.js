@@ -7,12 +7,13 @@
 // GET  /laps?track=&kind=&brand=&from=
 // GET  /laps/:id             includes the ghost, when one was stored
 // POST /laps                 public. A repeat of the same id is ignored.
+// DELETE /laps               Authorization: Bearer $WRITE_TOKEN  { ids: [] }
 ////////////////////////////////////////////////////////////
 
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-headers': 'content-type, authorization',
-  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS'
+  'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS'
 };
 
 function json(data, status = 200) {
@@ -151,6 +152,19 @@ async function postLap(request, env) {
   return json({ ok: true, id: lap.id });
 }
 
+async function deleteLaps(request, env) {
+  if (!canWrite(request, env)) return json({ error: 'unauthorized' }, 401);
+  let body;
+  try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400); }
+  const ids = [...new Set((Array.isArray(body.ids) ? body.ids : []).filter(validId))];
+  if (!ids.length) return json({ error: 'no ids' }, 400);
+  if (ids.length > 100) return json({ error: 'too many' }, 400);
+  const result = await env.DB.prepare(
+    `DELETE FROM laps WHERE id IN (${ids.map(() => '?').join(', ')})`
+  ).bind(...ids).run();
+  return json({ ok: true, deleted: result.meta?.changes ?? ids.length });
+}
+
 async function getTracks(env) {
   const rows = await env.DB.prepare(
     `SELECT key, name, updated_at FROM tracks ORDER BY name`
@@ -206,6 +220,7 @@ export default {
       }
       if (path === '/laps' && request.method === 'GET') return await getLaps(url, env);
       if (path === '/laps' && request.method === 'POST') return await postLap(request, env);
+      if (path === '/laps' && request.method === 'DELETE') return await deleteLaps(request, env);
       if (path.startsWith('/laps/') && request.method === 'GET') {
         return await getLap(decodeURIComponent(path.slice('/laps/'.length)), env);
       }
