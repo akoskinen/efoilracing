@@ -1,6 +1,6 @@
 import { pauseGame, resumeGame } from './engine.js';
 import {
-  SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap,
+  SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
   normalizeLap, lapMatches
 } from './cloud.js';
 
@@ -55,6 +55,9 @@ export class HighScoreManager {
     this.brands = [SIM_BRAND];
     this.cloudNote = '';
     this.loadSeq = 0;
+    this.editing = false;
+    this.selected = new Set();
+    this.editArm = 0;
     this.setupListeners();
   }
 
@@ -261,6 +264,37 @@ export class HighScoreManager {
         color: rgba(255,255,255,0.62);
         font-size: 15px;
       }
+      .lb-edit {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 0 10px;
+      }
+      .lb-edit[hidden] { display: none; }
+      .lb-edit-label {
+        font-size: 12px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: rgba(255,255,255,0.7);
+      }
+      .lb-edit-count { font-size: 14px; color: rgba(255,255,255,0.78); }
+      .lb-edit-all, .lb-edit-delete {
+        min-height: 44px;
+        padding: 0 16px;
+        border: none;
+        border-radius: 999px;
+        font: inherit;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      .lb-edit-all { background: rgba(255,255,255,0.1); color: #fff; }
+      .lb-edit-delete { margin-left: auto; background: #c4524a; color: #fff; font-weight: 650; }
+      .lb-edit-delete:disabled { opacity: 0.4; cursor: default; }
+      .lb.editing .lb-row { cursor: pointer; }
+      .lb.editing .lb-row.is-selected {
+        background: rgba(255,255,255,0.1);
+        box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28);
+      }
       @media (max-width: 720px) {
         .lb-row {
           grid-template-columns: 1.8rem minmax(0, 1fr) auto;
@@ -332,6 +366,17 @@ export class HighScoreManager {
     board.append(filters);
 
     board.append(el('p', 'lb-status'));
+    const edit = el('div', 'lb-edit');
+    edit.hidden = true;
+    edit.append(el('span', 'lb-edit-label', 'Edit'));
+    edit.append(el('span', 'lb-edit-count', 'None selected'));
+    const all = el('button', 'lb-edit-all', 'All');
+    all.type = 'button';
+    const remove = el('button', 'lb-edit-delete', 'Delete');
+    remove.type = 'button';
+    remove.disabled = true;
+    edit.append(all, remove);
+    board.append(edit);
     const scroll = el('div', 'lb-scroll');
     scroll.append(el('ol', 'lb-rows'));
     board.append(scroll);
@@ -347,7 +392,19 @@ export class HighScoreManager {
         this.hideOverlay();
       } else if (btn.classList.contains('lb-race')) {
         this.raceLap(btn.dataset.id);
+      } else if (btn.classList.contains('lb-edit-all')) {
+        this.selected = new Set(this.visibleLaps().map(lap => lap.id));
+        this.render();
+      } else if (btn.classList.contains('lb-edit-delete')) {
+        this.deleteSelected();
       }
+      return;
+    });
+    board.addEventListener('click', (e) => {
+      if (!this.editing || e.target.closest('button')) return;
+      const row = e.target.closest('.lb-row');
+      if (!row || !board.contains(row)) return;
+      this.toggleSelected(row.dataset.id);
     });
     return board;
   }
@@ -369,6 +426,7 @@ export class HighScoreManager {
 
   setupListeners() {
     document.addEventListener('keydown', (e) => {
+      if (this.onEditChord(e)) return;
       if (e.key.toLowerCase() === 'b' && !this.overlay.contains(document.activeElement)) {
         this.toggleScoreList();
       }
@@ -376,6 +434,83 @@ export class HighScoreManager {
         this.hideOverlay();
       }
     });
+  }
+
+  boardIsOpen() {
+    return this.overlay.style.display === 'flex' && this.overlay.contains(this.board);
+  }
+
+  // Secret edit mode: Ctrl or Cmd-C, then Ctrl or Cmd-E within 2 seconds.
+  onEditChord(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return false;
+    const key = e.key.toLowerCase();
+    if (key !== 'c' && key !== 'e') return false;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return false;
+    if (!this.boardIsOpen()) {
+      this.editArm = 0;
+      return false;
+    }
+    if (key === 'c') {
+      this.editArm = performance.now();
+      return false;
+    }
+    if (!(this.editArm && performance.now() - this.editArm < 2000)) {
+      this.editArm = 0;
+      return false;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    this.editArm = 0;
+    this.setEditing(!this.editing);
+    return true;
+  }
+
+  setEditing(on) {
+    this.editing = !!on;
+    if (!this.editing) this.selected.clear();
+    this.board.classList.toggle('editing', this.editing);
+    const bar = this.board.querySelector('.lb-edit');
+    if (bar) bar.hidden = !this.editing;
+    if (this.boardIsOpen()) this.render();
+  }
+
+  toggleSelected(id) {
+    if (!id) return;
+    if (this.selected.has(id)) this.selected.delete(id);
+    else this.selected.add(id);
+    this.render();
+  }
+
+  deleteLocalLaps(ids) {
+    const drop = new Set(ids);
+    const scores = this.getScores(this.trackKey).filter(score => score && !drop.has(score.id));
+    localStorage.setItem(`highscores_${this.trackKey}`, JSON.stringify(scores));
+    this.localLaps = this.localLaps.filter(lap => !drop.has(lap.id));
+  }
+
+  async deleteSelected() {
+    const ids = [...this.selected];
+    if (!ids.length || !this.trackKey) return;
+    const noun = ids.length === 1 ? 'this lap' : `these ${ids.length} laps`;
+    if (!confirm(`Delete ${noun} from this course?`)) return;
+    this.deleteLocalLaps(ids);
+    const remoteIds = ids.filter(id => this.remoteLaps.some(lap => lap.id === id));
+    let note = '';
+    if (remoteIds.length && cloudBase()) {
+      const result = await deleteLaps(remoteIds);
+      if (result.ok) {
+        const drop = new Set(remoteIds);
+        this.remoteLaps = this.remoteLaps.filter(lap => !drop.has(lap.id));
+      } else if (result.status === 401) {
+        note = 'Cloud laps stayed. This browser does not have the write token.';
+      } else {
+        note = 'Cloud laps stayed. The board could not remove them.';
+      }
+    }
+    this.selected.clear();
+    this.cloudNote = note;
+    this.render();
   }
 
   getScores(trackKey) {
@@ -520,6 +655,12 @@ export class HighScoreManager {
     this.trackKey = trackKey || window.currentTrackKey;
     const track = window.trackConfigs && window.trackConfigs[this.trackKey];
     this.cancelPendingTransitions();
+    this.editing = false;
+    this.selected.clear();
+    this.editArm = 0;
+    this.board.classList.remove('editing');
+    const editBar = this.board.querySelector('.lb-edit');
+    if (editBar) editBar.hidden = true;
     this.localLaps = this.getScores(this.trackKey).map(normalizeLap).filter(Boolean);
     this.remoteLaps = [];
     this.cloudNote = '';
@@ -585,6 +726,12 @@ export class HighScoreManager {
     }
     const status = this.board.querySelector('.lb-status');
     status.textContent = this.cloudNote || (cloudBase() ? '' : '');
+    const count = this.board.querySelector('.lb-edit-count');
+    const remove = this.board.querySelector('.lb-edit-delete');
+    const bar = this.board.querySelector('.lb-edit');
+    if (bar) bar.hidden = !this.editing;
+    if (count) count.textContent = this.selected.size ? `${this.selected.size} selected` : 'None selected';
+    if (remove) remove.disabled = this.selected.size === 0;
     const rows = this.board.querySelector('.lb-rows');
     rows.innerHTML = '';
     const laps = this.visibleLaps();
@@ -599,8 +746,10 @@ export class HighScoreManager {
       return;
     }
     laps.forEach((lap, index) => {
-      const li = el('li', `lb-row is-${lap.kind}`);
-      li.append(el('span', 'lb-rank', String(index + 1)));
+      const picked = this.editing && this.selected.has(lap.id);
+      const li = el('li', `lb-row is-${lap.kind}${picked ? ' is-selected' : ''}`);
+      li.dataset.id = lap.id;
+      li.append(el('span', 'lb-rank', picked ? '✓' : String(index + 1)));
       const who = el('div', 'lb-who');
       who.append(el('span', 'lb-name', lap.nickname));
       who.append(el('span', 'lb-board', `${lap.brand} · ${lap.board}`));
@@ -674,6 +823,9 @@ export class HighScoreManager {
 
   hideOverlay() {
     this.cancelPendingTransitions();
+    this.editing = false;
+    this.selected.clear();
+    this.editArm = 0;
     this.loadSeq++;
     if (this.gamePaused) {
       resumeGame();

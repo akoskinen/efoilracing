@@ -1,8 +1,8 @@
 ////////////////////////////////////////////////////////////
 // cloud.js — the leaderboard and track board on Cloudflare.
 //
-// Reads are public, and so is saving a lap. Uploading a course sends
-// the token from localStorage `efoil_cloud_token`. `efoil_cloud_url`
+// Reads are public, and so is saving a lap. Removing laps and uploading a
+// course send the token from localStorage `efoil_cloud_token`. `efoil_cloud_url`
 // overrides CLOUD_URL. With no URL the sim keeps its own laps on this device.
 ////////////////////////////////////////////////////////////
 
@@ -110,6 +110,19 @@ export async function postLap(lap) {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(lap),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!res.ok) return { ok: false, status: res.status };
+  return { ok: true };
+}
+
+export async function deleteLaps(ids) {
+  const base = cloudBase();
+  if (!base) return { ok: false, skipped: true };
+  const res = await fetch(base + '/laps', {
+    method: 'DELETE',
+    headers: authHeaders(),
+    body: JSON.stringify({ ids }),
     signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) return { ok: false, status: res.status };
