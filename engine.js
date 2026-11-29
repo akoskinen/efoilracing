@@ -2300,26 +2300,29 @@ function endGhostScrub(e) {
     window.addEventListener('pointerup', endGhostScrub);
     window.addEventListener('pointercancel', endGhostScrub);
   }
-  if (playBtn) {
+  const bindToggle = (btn, fn) => {
+    if (!btn) return;
     // Toggle on pointerdown: a per-frame label rewrite used to cancel the
     // click between press and release. Touch browsers then also emit a click
     // when the finger lifts. If that second event toggles again, a tap starts
     // the replay and the lift pauses it, so it only runs while held.
     let ignoreClickUntil = 0;
-    playBtn.addEventListener('pointerdown', e => {
-      if (e.button) return;
+    btn.addEventListener('pointerdown', e => {
+      if (e.button || btn.disabled) return;
       e.preventDefault();
       e.stopPropagation();
       ignoreClickUntil = performance.now() + 700;
-      toggleGhostPreview();
+      fn();
     });
-    playBtn.addEventListener('click', e => {
+    btn.addEventListener('click', e => {
       e.preventDefault();
       e.stopPropagation();
-      if (performance.now() < ignoreClickUntil) return;
-      toggleGhostPreview();
+      if (btn.disabled || performance.now() < ignoreClickUntil) return;
+      fn();
     });
-  }
+  };
+  bindToggle(playBtn, toggleGhostPreview);
+  bindToggle(document.getElementById('ghostReplayBtn'), toggleGhostReplay);
 })();
 
 document.addEventListener('pointerdown', e => {
@@ -3222,11 +3225,14 @@ function setChaseSettings(next) {
 }
 
 function currentChasePose() {
+  const replay = ghostReplaySample;
+  const kmh = replay ? replay.speedKmh : speed * speedConversion;
+  const liftM = replay ? replay.liftM : shownBoardLiftM;
   return chaseFraming(
-    speed * speedConversion,
+    kmh,
     pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
     chaseSettings,
-    shownBoardLiftM * CRAFT_DRAW_SCALE
+    liftM * CRAFT_DRAW_SCALE
   );
 }
 
@@ -3273,9 +3279,9 @@ function resetHeadTilt() {
   headTilt.vel = 0;
 }
 
-function stepHeadTilt(dt, closest) {
+function stepHeadTilt(dt, closest, leanDeg = bankAngleDeg) {
   if (!(dt > 0)) return;
-  const target = closest ? bankAngleDeg * HEAD_TILT_SHARE : 0;
+  const target = closest ? leanDeg * HEAD_TILT_SHARE : 0;
   const w = 2 / HEAD_TILT_LAG_S;
   // Exact step of x'' = w²(target - x) - 2w x', stable for any dt.
   const e = Math.exp(-w * dt);
@@ -3318,9 +3324,12 @@ function updateFollowCamera(dt) {
   const oldS = followCam.scale || 1;
   const newS = oldS + (targetScale - oldS) * scaleA;
   const focus = introLineCameraFocus(rideIntroFrame);
-  const px = focus ? focus.x : pos.x;
-  const py = focus ? focus.y : pos.y;
-  const hd = focus ? focus.heading : heading;
+  const replayLive = refreshGhostReplaySample();
+  const replay = focus ? null : replayLive;
+  if (focus) ghostReplaySample = null;
+  const px = focus ? focus.x : (replay ? replay.x : pos.x);
+  const py = focus ? focus.y : (replay ? replay.y : pos.y);
+  const hd = focus ? focus.heading : (replay ? replay.heading : heading);
   const rsx = px * oldS + followCam.tx;
   const rsy = py * oldS + followCam.ty;
   followCam.scale = newS;
@@ -3344,7 +3353,7 @@ function updateFollowCamera(dt) {
   viewDistance += (targetDist - viewDistance) * pitchA;
   const bearingTau = lifting ? 0.34 : (chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU);
   viewBearing = easeAngle(viewBearing, chasing ? hd : FLAT_BEARING, dt, bearingTau);
-  stepHeadTilt(dt, chasing && !focus && pose.blend >= 1);
+  stepHeadTilt(dt, chasing && !focus && pose.blend >= 1, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
     const dir = focus ? hd : chaseLookDir(pose, hd);
     // Aim from the eased tilt and distance, not their targets, so the eye
@@ -3371,14 +3380,15 @@ function updateFollowCamera(dt) {
     tau = INTRO_LINE_CAM_TAU;
     introCamReturning = true;
   } else if (isOverviewZoom()) {
-    tx = w / 2 - pos.x * s;
-    ty = h / 2 - pos.y * s;
+    tx = w / 2 - px * s;
+    ty = h / 2 - py * s;
   } else {
     const mx = Math.max(FOLLOW_MARGIN_MIN, w * FOLLOW_MARGIN_FRAC);
     const my = Math.max(FOLLOW_MARGIN_MIN, h * FOLLOW_MARGIN_FRAC);
-    const look = Math.min(110, (speed * speedConversion / 55) * 85);
-    const fx = pos.x + Math.cos(heading) * look;
-    const fy = pos.y + Math.sin(heading) * look;
+    const pace = replay ? replay.speedKmh : speed * speedConversion;
+    const look = Math.min(110, (pace / 55) * 85);
+    const fx = px + Math.cos(hd) * look;
+    const fy = py + Math.sin(hd) * look;
     tx = followCam.tx;
     ty = followCam.ty;
     const sx = fx * s + tx;
@@ -3531,6 +3541,7 @@ function strokeWorldLine(x1, y1, x2, y2) {
 
 function cycleZoomStop(dir = 1) {
   if (mapDepart) mapDepart = false;
+  if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const step = dir < 0 ? -1 : 1;
   zoomStopIndex = (zoomStopIndex + step + n) % n;
@@ -3541,6 +3552,7 @@ function cycleZoomStop(dir = 1) {
 /** Discrete zoom for pinch: +1 zooms out (chase→race→1km→5km), -1 zooms in. Clamps at ends (no Z-style wrap). */
 function nudgeZoomStop(dir) {
   if (mapDepart) mapDepart = false;
+  if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const next = zoomStopIndex + (dir < 0 ? -1 : 1);
   if (next < 0 || next >= n) return false;
@@ -3693,6 +3705,46 @@ let ghostPlaying = true;
 let ghostScrubbing = false;
 let ghostScrubPointerId = null;
 let ghostUserSeeked = false;
+// Replay rides the loaded lap with the chase camera. The rider's own board
+// stays put until Replay is turned off.
+let ghostReplay = false;
+let ghostReplaySample = null;
+let replayZoomIndex = null;
+
+function refreshGhostReplaySample() {
+  ghostReplaySample = null;
+  if (!ghostReplay || lapActive || !showGhost || !currentGhost?.frames?.length) return null;
+  const playT = ghostPlaybackTimeSec();
+  const frame = getGhostPosition(playT, currentGhost);
+  const world = ghostFrameWorld(frame);
+  if (!world) return null;
+  world.time = playT;
+  ghostReplaySample = world;
+  return world;
+}
+
+function setGhostReplay(on) {
+  if (on) {
+    if (ghostReplay || lapActive || !showGhost || !currentGhost?.frames?.length) return;
+    if (!isChaseZoom()) {
+      replayZoomIndex = zoomStopIndex;
+      zoomStopIndex = 0;
+    }
+    ghostReplay = true;
+    if (!isGhostPreviewPlaying()) setGhostPreviewPlaying(true);
+  } else if (ghostReplay) {
+    ghostReplay = false;
+    ghostReplaySample = null;
+    if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
+    replayZoomIndex = null;
+    if (!lapActive) setGhostPreviewPlaying(false);
+  }
+  syncGhostTimelineUi();
+}
+
+function toggleGhostReplay() {
+  setGhostReplay(!ghostReplay);
+}
 
 function ghostNowMs() {
   return (rideSimPaused && rideSimPauseAt) ? rideSimPauseAt : performance.now();
@@ -3714,6 +3766,9 @@ function resetGhostTimeline() {
   ghostScrubbing = false;
   ghostScrubPointerId = null;
   ghostUserSeeked = false;
+  ghostReplay = false;
+  ghostReplaySample = null;
+  replayZoomIndex = null;
 }
 
 function ghostPlaybackTimeSec() {
@@ -3784,30 +3839,16 @@ function drawGhostFrame() {
     syncGhostTimelineUi();
 
     const frame = getGhostPosition(playT, currentGhost);
-    if (!frame) {
+    const world = ghostFrameWorld(frame);
+    if (!world) {
         return;
     }
 
-    let ghostX, ghostY;
-    if (currentTrack.parallelTrack) {
-        const parallel = trackMetersToPixel(
-            frame.x,
-            frame.y + currentTrack.trackSeparation
-        );
-        ghostX = parallel.x;
-        ghostY = parallel.y;
-    } else {
-        const p = trackMetersToPixel(frame.x, frame.y);
-        ghostX = p.x;
-        ghostY = p.y;
-    }
-
-    const ghostKmh = Number(frame.speedKmh);
-    const recordedLift = Number(frame.liftM);
-    const ghostLift = Number.isFinite(recordedLift) ? recordedLift : (ghostKmh > 10 ? BOARD_LIFT_M : 0);
-    const recordedLean = Number(frame.leanDeg);
-    const ghostRoll = Number.isFinite(recordedLean) ? recordedLean * Math.PI / 180 : 0;
-    const ghostHeading = ghostFrameHeadingToScreen(frame);
+    const ghostX = world.x;
+    const ghostY = world.y;
+    const ghostHeading = world.heading;
+    const ghostLift = world.liftM;
+    const ghostRoll = world.roll;
     drawGhost(ghostX, ghostY, ghostHeading, ghostLift, ghostRoll);
     drawGhostRiderLabel(ghostX, ghostY);
 
@@ -3834,9 +3875,39 @@ function drawGhostFrame() {
     }
 }
 
-// Separate function to draw the ghost racer at a given position
+// Screen pose of one ghost frame. Replay's camera and the drawn board share it.
+function ghostFrameWorld(frame) {
+  if (!frame || !currentTrack) return null;
+  let x;
+  let y;
+  if (currentTrack.parallelTrack) {
+    const parallel = trackMetersToPixel(frame.x, frame.y + (currentTrack.trackSeparation || 0));
+    x = parallel.x;
+    y = parallel.y;
+  } else {
+    const p = trackMetersToPixel(frame.x, frame.y);
+    x = p.x;
+    y = p.y;
+  }
+  const speedKmh = Number(frame.speedKmh);
+  const recordedLift = Number(frame.liftM);
+  const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > 10 ? BOARD_LIFT_M : 0);
+  const leanDeg = Number(frame.leanDeg);
+  return {
+    x,
+    y,
+    heading: ghostFrameHeadingToScreen(frame),
+    speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
+    liftM,
+    leanDeg: Number.isFinite(leanDeg) ? leanDeg : 0,
+    roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0
+  };
+}
+
+// Separate function to draw the ghost racer at a given position.
+// Replay uses the solid board. A chase ghost stays the hollow one.
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0) {
-  drawCraft(x, y, heading, liftM, rollRad, true);
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay);
 }
 
 function ghostNameText(ghost) {
@@ -3877,7 +3948,7 @@ function drawGhostRiderLabel(worldX, worldY) {
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, 6);
   else ctx.rect(x, y, w, h);
   ctx.fill();
-  let accent = '#ff88ff';
+  let accent = ghostReplay ? '#7fd4ff' : '#ff88ff';
   if (currentGhost.riderId && RIDERS.some(r => r.id === currentGhost.riderId)) {
     accent = currentGhost.riderId === 'antti' ? '#f2f2f2' : riderById(currentGhost.riderId).color;
   }
@@ -3889,6 +3960,12 @@ function drawGhostRiderLabel(worldX, worldY) {
 }
 
 function startLap(){
+  if (ghostReplay) {
+    ghostReplay = false;
+    ghostReplaySample = null;
+    if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
+    replayZoomIndex = null;
+  }
   const playhead = (ghostPreviewStart || ghostUserSeeked)
     ? ghostPlaybackTimeSec()
     : 0;
@@ -4178,6 +4255,11 @@ document.addEventListener('keydown', function(e) {
   // Toggle 'G' to keep the current ghost, or restore the previous lap
   if (e.key === 'g' || e.key === 'G') {
     toggleKeepCurrentGhost();
+  }
+
+  if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
+    e.preventDefault();
+    toggleGhostReplay();
   }
 
   // Press 'T' for the world atlas
@@ -4477,6 +4559,22 @@ function handleApexCommentary(buoy, st, ppm) {
 
 // --- Update Function ---
 function update(dt){
+  // Replay watches the loaded lap. The rider's board stays where it is
+  // so turning Replay off puts the camera back on it.
+  if (ghostReplay && !lapActive) {
+    updateFollowCamera(dt);
+    const replay = ghostReplaySample;
+    const kmh = replay ? replay.speedKmh : 0;
+    AudioManager.ensureWindPlaying();
+    if (AudioManager.sounds.wind) {
+      const maxKmh = activeRider.maxSpeed * speedConversion || 1;
+      AudioManager.sounds.wind.volume = Math.max(0, Math.min(1, kmh / maxKmh));
+    }
+    updateRideMeter(kmh);
+    if (currentGhost && showGhost) updateGhostStats();
+    return;
+  }
+
   // Store previous position before updating
   prevPos.x = pos.x;
   prevPos.y = pos.y;
@@ -4626,7 +4724,9 @@ function drawWake(){
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
       const alpha = t;
-      ctx.strokeStyle = `rgba(255,136,255,${alpha.toFixed(2)})`;
+      // Replay is the lap itself, so the trail is the rider's white wash.
+      const wash = ghostReplay ? '255,255,255' : '255,136,255';
+      ctx.strokeStyle = `rgba(${wash},${alpha.toFixed(2)})`;
       strokeSlimWake(ghostWakeTrail[i - 1].x, ghostWakeTrail[i - 1].y, ghostWakeTrail[i].x, ghostWakeTrail[i].y);
     }
   }
@@ -4636,7 +4736,8 @@ function drawWake(){
       const b = ghostTipWake[i];
       if (a.run !== b.run) continue;
       const fade = i / ghostTipWake.length;
-      ctx.strokeStyle = `rgba(255,136,255,${(0.9 * fade).toFixed(2)})`;
+      const wash = ghostReplay ? '255,255,255' : '255,136,255';
+      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
       strokeSlimWake(a.x, a.y, b.x, b.y);
     }
   }
@@ -5271,6 +5372,17 @@ function drawRacer() {
   drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false);
 }
 
+// In replay the solid lap is the board the camera is on, so it paints last.
+function drawBoards() {
+  if (ghostReplay) {
+    drawRacer();
+    drawGhostFrame();
+  } else {
+    drawGhostFrame();
+    drawRacer();
+  }
+}
+
 // traceBoard's outline as points, for drawing it in true perspective.
 const BOARD_OUTLINE = (() => {
   const pts = [[0, 13]];
@@ -5755,8 +5867,7 @@ function gameLoop(timestamp) {
     drawTrack(intro);
     withDrawAlpha(intro.rider, () => {
       drawWake();
-      drawGhostFrame();
-      drawRacer();
+      drawBoards();
     });
     ctx.restore();
 
@@ -5773,8 +5884,7 @@ function gameLoop(timestamp) {
     drawTrackRacingLines();
     drawTrack();
     drawWake();
-    drawGhostFrame();
-    drawRacer();
+    drawBoards();
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -5818,9 +5928,8 @@ function calculateAverageSpeed(distance, time) {
 
 function ghostHudWho() {
   if (!currentGhost) return '—';
-  if (currentGhost.lineName) return currentGhost.lineName;
-  if (currentGhost.riderLabel) return currentGhost.riderLabel;
-  if (currentGhost.name) return currentGhost.name;
+  const named = ghostNameText(currentGhost);
+  if (named) return named;
   if (keepCurrentGhost) return 'kept';
   return 'previous lap';
 }
@@ -5849,32 +5958,6 @@ function ghostFrameSpeedStats(ghost) {
   return ghost._hudSpeeds;
 }
 
-function ghostHudBodyLines(ghost) {
-  if (!ghost) return [];
-  const lastFrame = ghost.frames?.[ghost.frames.length - 1];
-  const time = lastFrame?.finalLapTime ?? ghost.time ?? lastFrame?.time;
-  let avgSpeed = 0;
-  if (ghost.avgSpeed !== undefined) {
-    avgSpeed = ghost.avgSpeed;
-  } else if (ghost.frames?.[0]?.avgSpeedKmh !== undefined) {
-    avgSpeed = lastFrame?.avgSpeedKmh || 0;
-  } else if (ghost.distance && time > 0) {
-    avgSpeed = calculateAverageSpeed(ghost.distance, time);
-  }
-  const speeds = ghostFrameSpeedStats(ghost);
-  const lines = [];
-  if (Number.isFinite(time)) lines.push(`  Time:   ${time.toFixed(2)} s`);
-  if (Number.isFinite(ghost.distance)) lines.push(`  Dist:   ${ghost.distance.toFixed(1)} m`);
-  // Same order as the lap list: time, distance, top, minimum, average.
-  // Minimum stays visible at 0 so a session that sat still still matches that list.
-  if (speeds.hasSpeed) {
-    lines.push(`  TopSpd: ${speeds.top.toFixed(1)} km/h`);
-    lines.push(`  MinSpd: ${speeds.min.toFixed(1)} km/h`);
-  }
-  if (Number.isFinite(avgSpeed) && avgSpeed > 0) lines.push(`  AvgSpd: ${avgSpeed.toFixed(1)} km/h`);
-  return lines;
-}
-
 function ghostImportMessage(note) {
   const lines = ghostHudLines();
   let text = lines.title;
@@ -5895,7 +5978,7 @@ function ghostTimeDeltaSec() {
     ghostDeltaGhost = currentGhost;
     ghostDeltaSearchIdx = 0;
   }
-  if (!lapActive) return 0;
+  if (!lapActive) return NaN;
   const me = pixelToTrackMeters(pos.x, pos.y);
   const n = frames.length;
   const start = Math.max(0, ghostDeltaSearchIdx - 40);
@@ -5951,6 +6034,22 @@ function syncGhostTimelineUi() {
       playBtn.setAttribute('aria-label', playing ? 'Pause ghost' : 'Play ghost');
     }
   }
+  const replayBtn = document.getElementById('ghostReplayBtn');
+  if (replayBtn) {
+    replayBtn.classList.toggle('is-on', ghostReplay);
+    replayBtn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
+    replayBtn.disabled = !!lapActive;
+    replayBtn.setAttribute('aria-label', ghostReplay
+      ? 'Leave replay and return to your board'
+      : 'Replay this lap with the chase camera');
+  }
+  const hint = document.getElementById('ghostTimelineHint');
+  if (hint) {
+    const text = ghostReplay
+      ? 'Replay again to ride your own board.'
+      : 'Drag to choose where your lap starts.';
+    if (hint.textContent !== text) hint.textContent = text;
+  }
   if (track) {
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', String(Math.round(dur)));
@@ -5958,14 +6057,34 @@ function syncGhostTimelineUi() {
   }
 }
 
+function ghostHudCompact(ghost) {
+  if (!ghost) return '';
+  const lastFrame = ghost.frames?.[ghost.frames.length - 1];
+  const time = lastFrame?.finalLapTime ?? ghost.time ?? lastFrame?.time;
+  let avg = 0;
+  if (ghost.avgSpeed !== undefined) avg = ghost.avgSpeed;
+  else if (ghost.frames?.[0]?.avgSpeedKmh !== undefined) avg = lastFrame?.avgSpeedKmh || 0;
+  else if (ghost.distance && time > 0) avg = calculateAverageSpeed(ghost.distance, time);
+  const speeds = ghostFrameSpeedStats(ghost);
+  const parts = [];
+  if (Number.isFinite(ghost.distance)) {
+    parts.push(ghost.distance >= 1000
+      ? `${(ghost.distance / 1000).toFixed(2)} km`
+      : `${Math.round(ghost.distance)} m`);
+  }
+  if (speeds.hasSpeed) parts.push(`${speeds.top.toFixed(0)} top`);
+  if (avg > 0) parts.push(`${avg.toFixed(0)} avg`);
+  return parts.join(' · ');
+}
+
 function ghostHudLines() {
   if (!currentGhost) {
-    return { title: 'Ghost: —', body: '', delta: '', deltaKind: '' };
+    return { title: 'Ghost —', body: '', delta: '', deltaKind: '' };
   }
   const delta = formatGhostDelta(ghostTimeDeltaSec());
   return {
-    title: `Ghost: ${ghostHudWho()}`,
-    body: ghostHudBodyLines(currentGhost).join('\n'),
+    title: `Ghost · ${ghostHudWho()}`,
+    body: ghostHudCompact(currentGhost),
     delta: delta.text,
     deltaKind: delta.kind
   };
@@ -6127,6 +6246,7 @@ if (chooseFileBtn && importGhostFile) {
 }
 
 function restorePreviousLapGhost() {
+  if (ghostReplay) setGhostReplay(false);
   setKeepCurrentGhost(false);
   resetGhostTimeline();
   clearGhostTrails();
@@ -6707,28 +6827,39 @@ function formatLapClock(sec) {
 }
 
 function updateRideMeter(speedKmh) {
+    const replay = ghostReplay ? ghostReplaySample : null;
+    const shownKmh = replay ? replay.speedKmh : speedKmh;
+    const shownBank = replay ? replay.leanDeg : bankAngleDeg;
+    const label = document.getElementById('lapTimeLabel');
+    if (label && label.textContent !== (replay ? 'Replay' : 'Laptime:')) {
+      label.textContent = replay ? 'Replay' : 'Laptime:';
+    }
     const bankEl = document.getElementById('bankAngleDisplay');
     if (bankEl) {
-      const bank = Math.round(bankAngleDeg);
+      const bank = Math.round(shownBank);
       bankEl.textContent = `${bank}°`;
     }
     const speedEl = document.getElementById('speedDisplay');
-    if (speedEl) speedEl.textContent = (Number(speedKmh) || 0).toFixed(1);
+    if (speedEl) speedEl.textContent = (Number(shownKmh) || 0).toFixed(1);
     const bar = document.getElementById('speedBar');
     const fill = document.getElementById('speedBarFill');
     if (bar && fill) {
-      const pct = Math.max(0, Math.min(1, speed / activeRider.maxSpeed));
-      fill.style.width = `${pct * 100}%`;
+      const maxKmh = activeRider.maxSpeed * speedConversion || 1;
+      const pct = replay
+        ? shownKmh / maxKmh
+        : speed / activeRider.maxSpeed;
+      fill.style.width = `${Math.max(0, Math.min(1, pct)) * 100}%`;
       fill.style.backgroundSize = `${bar.clientWidth}px 100%`;
     }
     updateLapTimeDisplay();
 }
 
 function updateLapTimeDisplay() {
+    const replay = ghostReplay ? ghostReplaySample : null;
     const lapEl = document.getElementById('lapTimeDisplay');
     if (lapEl) {
-      lapEl.textContent = formatLapClock(currentLapTime);
-      lapEl.classList.toggle('invalid', !!collidedThisLap);
+      lapEl.textContent = formatLapClock(replay ? replay.time : currentLapTime);
+      lapEl.classList.toggle('invalid', !replay && !!collidedThisLap);
     }
     const penEl = document.getElementById('lapTimePenalty');
     if (penEl) {
@@ -7160,6 +7291,7 @@ window.enableGhostRacing = function() {
 
 // Add a helper to disable ghost racing too
 window.disableGhostRacing = function() {
+  if (ghostReplay) setGhostReplay(false);
   showGhost = false;
   
   const showGhostCheckbox = document.getElementById('showGhost');
