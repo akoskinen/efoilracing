@@ -29,7 +29,7 @@ import {
   hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng,
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
-  applySparseGhostSmoothing, centripetalCatmullRom,
+  applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
@@ -5777,9 +5777,16 @@ function racingLineFitsView(pts) {
   return true;
 }
 
+// The stored line is a thinned path. Draw and follow a curve through it
+// so a buoy lap stays round without saving extra points.
+function racingLinePixelPath(points) {
+  if (!points || points.length < 2) return [];
+  return sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
+}
+
 function introLineCameraFocus(intro) {
   if (!intro?.line || intro.lineProg <= 0) return null;
-  const pts = intro.line.points.map(p => trackMetersToPixel(p.x, p.y));
+  const pts = racingLinePixelPath(intro.line.points);
   if (pts.length < 2 || racingLineFitsView(pts)) return null;
   const total = polylineLength(pts);
   if (!(total > 1)) return null;
@@ -5830,6 +5837,28 @@ function strokePolylineUntil(pts, untilLen) {
 }
 
 function drawRacingLineArrowhead(x, y, angle, size) {
+  // Chase view: a triangle on the water, so perspective lays it flat and
+  // the tip follows the line. Top-down keeps a screen marker.
+  if (!cameraIsFlat()) {
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const tip = 2.4 * ppm;
+    const back = 1.3 * ppm;
+    const half = 1.05 * ppm;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const poly = projectClipped(viewCamera(), [
+      { x: x + c * tip, y: y + s * tip },
+      { x: x - c * back - s * half, y: y - s * back + c * half },
+      { x: x - c * back + s * half, y: y - s * back - c * half }
+    ]);
+    if (!poly) return;
+    ctx.beginPath();
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+    ctx.closePath();
+    ctx.fill();
+    return;
+  }
   withWorldMarker(x, y, () => {
     ctx.rotate(angle);
     ctx.beginPath();
@@ -5842,7 +5871,7 @@ function drawRacingLineArrowhead(x, y, angle, size) {
 }
 
 function drawOneRacingLine(line, color, progress) {
-  const pts = line.points.map(p => trackMetersToPixel(p.x, p.y));
+  const pts = racingLinePixelPath(line.points);
   if (pts.length < 2) return;
   const total = polylineLength(pts);
   const until = total * Math.max(0, Math.min(1, progress));
@@ -5866,7 +5895,7 @@ function drawOneRacingLine(line, color, progress) {
     const a = pts[j - 1];
     const b = pts[j];
     const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-    const ang = displayHeading(Math.atan2(b.y - a.y, b.x - a.x), a.x, a.y);
+    const ang = Math.atan2(b.y - a.y, b.x - a.x);
     let d = arrowSpacing - (distAlong % arrowSpacing);
     while (d <= segLen && distAlong + d <= until) {
       const t = d / segLen;
