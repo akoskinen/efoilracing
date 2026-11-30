@@ -2234,7 +2234,12 @@ function setGhostPreviewPlaying(on) {
   const nowT = ghostPlaybackTimeSec();
   ghostScrubbing = false;
   ghostUserSeeked = true;
-  clearGhostTrails();
+  // Pausing keeps the wake and the spray where they are. Only a restart
+  // from the end of the lap throws that trail away.
+  if (on && dur > 0 && nowT >= dur - 0.25) {
+    clearGhostTrails();
+    clearSpray();
+  }
   if (on) {
     let start = nowT;
     if (dur > 0 && start >= dur - 0.25) start = 0;
@@ -3606,8 +3611,19 @@ function recordGhostData(timeSec) {
     avgSpeedKmh: currentAvgSpeed,      // Running average speed
     // The maneuver itself, so a replay rolls and rides at the height it did.
     leanDeg: Math.round(bankAngleDeg * 10) / 10,
-    liftM: Math.round(shownBoardLiftM * 1000) / 1000
+    liftM: Math.round(shownBoardLiftM * 1000) / 1000,
+    power: ridePowerPct()
   });
+}
+
+// The trigger, or the keyboard, as a percent. Arrow up is full power and
+// arrow down is none; with neither held a pad's trigger is the setting.
+function ridePowerPct() {
+  if (keys['ArrowUp']) return 100;
+  if (keys['ArrowDown']) return 0;
+  const pad = racingPad();
+  if (pad.connected) return Math.round(Math.max(0, Math.min(1, pad.throttle)) * 100);
+  return 0;
 }
 
 function getGhostPosition(t, ghostData) {
@@ -3657,7 +3673,8 @@ function getGhostPosition(t, ghostData) {
         time: t,
         speedKmh: lerpRecorded(prev.speedKmh, next.speedKmh, ratio),
         leanDeg: lerpRecorded(prev.leanDeg, next.leanDeg, ratio),
-        liftM: lerpRecorded(prev.liftM, next.liftM, ratio)
+        liftM: lerpRecorded(prev.liftM, next.liftM, ratio),
+        power: lerpRecorded(prev.power, next.power, ratio)
       };
     }
     
@@ -3757,10 +3774,12 @@ function setGhostReplay(on) {
       zoomStopIndex = 0;
     }
     ghostReplay = true;
+    clearSpray();
     if (!isGhostPreviewPlaying()) setGhostPreviewPlaying(true);
   } else if (ghostReplay) {
     ghostReplay = false;
     ghostReplaySample = null;
+    clearSpray();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
     if (!lapActive) setGhostPreviewPlaying(false);
@@ -3822,6 +3841,7 @@ function seekGhostTo(sec, { play } = {}) {
   ghostClockOrigin = t;
   ghostUserSeeked = true;
   clearGhostTrails();
+  clearSpray();
   const now = ghostNowMs();
   if (lapActive && lapStartTime) {
     ghostRaceOffsetSec = t - (now - lapStartTime) / 1000;
@@ -3877,9 +3897,13 @@ function drawGhostFrame() {
     const ghostRoll = world.roll;
     drawGhost(ghostX, ghostY, ghostHeading, ghostLift, ghostRoll);
     drawGhostRiderLabel(ghostX, ghostY);
+    if (ghostReplay) drawReplayReadout(world);
 
     // The wake leaves where the ghost's mast meets the water, so a leaned
     // replay trails off to the inside of its turn like the rider did.
+    // A pause keeps the line that is already there instead of wiping it.
+    const tracing = lapActive || isGhostPreviewPlaying();
+    if (!tracing) return;
     const ghostStance = foilStance(ghostLift, ghostRoll);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
     ghostWakeTrail.push(ghostCut);
@@ -3919,6 +3943,7 @@ function ghostFrameWorld(frame) {
   const recordedLift = Number(frame.liftM);
   const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > 10 ? BOARD_LIFT_M : 0);
   const leanDeg = Number(frame.leanDeg);
+  const power = Number(frame.power);
   return {
     x,
     y,
@@ -3926,14 +3951,15 @@ function ghostFrameWorld(frame) {
     speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
     liftM,
     leanDeg: Number.isFinite(leanDeg) ? leanDeg : 0,
-    roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0
+    roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0,
+    power: Number.isFinite(power) ? power : undefined
   };
 }
 
 // Separate function to draw the ghost racer at a given position.
 // Replay uses the solid board. A chase ghost stays the hollow one.
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0) {
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay);
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, ghostReplay);
 }
 
 function ghostNameText(ghost) {
@@ -3951,6 +3977,71 @@ function ghostScreenPoint(worldX, worldY) {
   }
   const s = followCam.scale || 1;
   return { x: worldX * s + followCam.tx, y: worldY * s + followCam.ty };
+}
+
+function drawOutlinedReadout(x, y, text, align, color) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.font = '700 15px sans-serif';
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(6, 14, 20, 0.88)';
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+  ctx.restore();
+}
+
+// A lap saved before power was recorded shows the share of top speed.
+function replayPowerPct(world) {
+  const recorded = Number(world.power);
+  if (Number.isFinite(recorded)) return Math.round(Math.max(0, Math.min(100, recorded)));
+  const top = (activeRider.maxSpeed * speedConversion) || 1;
+  return Math.round(Math.max(0, Math.min(100, (world.speedKmh || 0) / top * 100)));
+}
+
+function screenBeside(deck, side, minPx) {
+  if (!deck) return null;
+  if (!side) return { x: deck.x, y: deck.y };
+  const dx = side.x - deck.x;
+  const dy = side.y - deck.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const reach = Math.max(len, minPx);
+  return { x: deck.x + (dx / len) * reach, y: deck.y };
+}
+
+// Lean sits just off the mast's waterline. Speed and power sit on either
+// side of the board, on one horizontal line.
+function drawReplayReadout(world) {
+  if (!ghostReplay || !world) return;
+  const blend = boardViewBlend();
+  const stance = foilStance(world.liftM * blend.chase, world.roll * blend.chase);
+  const deck = offsetRight(
+    world.x, world.y, world.heading,
+    stance.deckSideM, boardAheadOfMastM() * blend.chase
+  );
+  const deckS = ghostScreenPoint(deck.x, deck.y);
+  if (!deckS) return;
+  const portW = offsetRight(deck.x, deck.y, world.heading, -1.8);
+  const stbdW = offsetRight(deck.x, deck.y, world.heading, 1.8);
+  const port = screenBeside(deckS, ghostScreenPoint(portW.x, portW.y), 54);
+  const stbd = screenBeside(deckS, ghostScreenPoint(stbdW.x, stbdW.y), 54);
+  const left = port.x <= stbd.x ? port : stbd;
+  const right = port.x <= stbd.x ? stbd : port;
+  drawOutlinedReadout(left.x - 8, deckS.y, (world.speedKmh || 0).toFixed(1), 'right', '#fff');
+  drawOutlinedReadout(right.x + 8, deckS.y, `${replayPowerPct(world)}%`, 'left', '#fff');
+
+  const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
+  const cutS = ghostScreenPoint(cut.x, cut.y);
+  if (!cutS) return;
+  let dx = cutS.x - deckS.x;
+  let dy = cutS.y - deckS.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 6) { dx = 22; dy = -14; }
+  else { dx = dx / len * 24; dy = dy / len * 24; }
+  drawOutlinedReadout(cutS.x + dx, cutS.y + dy, `${Math.round(world.leanDeg || 0)}°`, 'center', '#7fd4ff');
 }
 
 function drawGhostRiderLabel(worldX, worldY) {
@@ -5181,6 +5272,37 @@ function stepWakes(dt) {
   });
 }
 
+// The replay board throws the same sheet. A pause passes dt 0, so the
+// droplets stay in the air where the pause caught them.
+function stepReplaySpray(dt) {
+  const replay = refreshGhostReplaySample();
+  if (!replay) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const stance = foilStance(replay.liftM, replay.roll);
+  const speedMs = (replay.speedKmh || 0) / 3.6;
+  const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
+  let tip = null;
+  if (stance.tipBreachM > 0) {
+    const at = offsetRight(replay.x, replay.y, replay.heading, stance.tipSideM);
+    tip = {
+      x: at.x, y: at.y,
+      side: Math.sign(stance.tipSideM) || 1,
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+    };
+  }
+  stepSpray(dt, {
+    x: cut.x, y: cut.y,
+    heading: replay.heading,
+    speedMs,
+    foil: Math.min(1, replay.liftM / BOARD_LIFT_M),
+    rollRad: replay.roll,
+    ppm,
+    scale: CRAFT_DRAW_SCALE,
+    chordM: MAST_CHORD_M / 2,
+    tip
+  });
+}
+
 // Lay spray where the high wing tip is out of the water, and drop it once
 // the rider has gone TIP_WAKE_FADE_M past it.
 function stepTipWake(stance, ppm) {
@@ -5347,7 +5469,7 @@ function paintGhostBoard() {
 
 // Chase view draws the scanned efoil. The flat marker, and a fading copy of
 // it while the camera is still tilting, stay so the rider does not pop.
-function drawCraft(x, y, heading, liftM, rollRad, ghost) {
+function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray) {
   if (cameraIsFlat()) {
     withWorldMarker(x, y, () => {
       ctx.rotate(displayHeading(heading, x, y) - Math.PI / 2);
@@ -5373,7 +5495,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost) {
       wingZM: stance.deckM - MAST_M * cos,
       alpha: (ghost ? 0.72 : 1) * blend.chase,
       ghost: !!ghost,
-      spray: !ghost
+      spray: showSpray == null ? !ghost : !!showSpray
     }], ppm);
   }
   if (mesh && blend.chase > 0.97) {
@@ -5395,7 +5517,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost) {
 }
 
 function drawRacer() {
-  drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false);
+  drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false, !ghostReplay);
 }
 
 // In replay the solid lap is the board the camera is on, so it paints last.
@@ -5835,11 +5957,15 @@ function gameLoop(timestamp) {
   if (rideIntroFrame) setRideHudOpacity(rideIntroFrame.hud);
 
   if (!settleReveal && !rideSimPaused) {
-    wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
-    stepWakes(dt);
-    const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
-    while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
-      wakeTrail.shift();
+    if (ghostReplay && !lapActive) {
+      stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+    } else {
+      wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
+      stepWakes(dt);
+      const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
+      while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
+        wakeTrail.shift();
+      }
     }
     update(dt);
   } else if (rideIntroFrame) {

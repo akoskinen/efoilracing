@@ -28,7 +28,8 @@ export const spray = {
   boardVx: 0,
   boardVy: 0,
   ppm: 1,
-  bounds: null
+  bounds: null,
+  frozen: false
 };
 
 let carry = 0;
@@ -80,6 +81,9 @@ function kill(i) {
  * with `side` -1 for the left tip and `strength` 0–1 for how far it is out.
  */
 export function stepSpray(dt, src) {
+  const step = Math.max(0, Number(dt) || 0);
+  // A paused replay passes no time, so the droplets hang where they are.
+  spray.frozen = !(step > 0);
   const ppm = src.ppm;
   const k = src.scale;
   const fx = Math.cos(src.heading);
@@ -91,17 +95,17 @@ export function stepSpray(dt, src) {
   spray.boardVx = fx * v * ppm;
   spray.boardVy = fy * v * ppm;
 
-  const drag = Math.exp(-DRAG * dt);
+  const drag = Math.exp(-DRAG * step);
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = spray.count - 1; i >= 0; i--) {
-    spray.age[i] += dt;
-    spray.vz[i] -= GRAVITY * k * dt;
+    spray.age[i] += step;
+    spray.vz[i] -= GRAVITY * k * step;
     spray.vx[i] *= drag;
     spray.vy[i] *= drag;
-    spray.x[i] += spray.vx[i] * dt;
-    spray.y[i] += spray.vy[i] * dt;
-    spray.z[i] += spray.vz[i] * dt;
+    spray.x[i] += spray.vx[i] * step;
+    spray.y[i] += spray.vy[i] * step;
+    spray.z[i] += spray.vz[i] * step;
     if (spray.z[i] < 0 || spray.age[i] > spray.life[i]) kill(i);
   }
 
@@ -110,7 +114,7 @@ export function stepSpray(dt, src) {
   const speedUp = Math.max(0, Math.min(1, (kmh - 14) / 30));
   const frame = { fx, fy, rx, ry, v, k, ppm };
   const lean = src.rollRad || 0;
-  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * dt, frame, {
+  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * step, frame, {
     x: src.x, y: src.y,
     from: -src.chordM, span: src.chordM * 1.4,
     leftOdds: 0.5 + Math.sin(lean) * 0.35,
@@ -120,7 +124,7 @@ export function stepSpray(dt, src) {
   // from the board.
   const tip = src.tip;
   if (tip && tip.strength > 0) {
-    tipCarry = emit(tipCarry + speedUp * Math.min(1, tip.strength) * 1400 * dt, frame, {
+    tipCarry = emit(tipCarry + speedUp * Math.min(1, tip.strength) * 1400 * step, frame, {
       x: tip.x, y: tip.y,
       from: -0.05, span: 0.08,
       leftOdds: tip.side < 0 ? 0.88 : 0.12,

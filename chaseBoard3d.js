@@ -336,13 +336,14 @@ function syncSpray() {
     p[i * 3 + 2] = z;
     s[i] = spray.size[i] * ppm;
     a[i] = (mist ? 0.2 : 0.9) * fade;
+    const live = !spray.frozen;
     lp[i * 6] = x;
     lp[i * 6 + 1] = y;
     lp[i * 6 + 2] = z;
-    lp[i * 6 + 3] = x - (spray.vx[i] - spray.boardVx) * STREAK_S;
-    lp[i * 6 + 4] = y + (spray.vy[i] - spray.boardVy) * STREAK_S;
-    lp[i * 6 + 5] = Math.max(0, z - spray.vz[i] * ppm * STREAK_S);
-    la[i * 2] = mist ? 0 : 0.42 * fade;
+    lp[i * 6 + 3] = x - (live ? (spray.vx[i] - spray.boardVx) * STREAK_S : 0);
+    lp[i * 6 + 4] = y + (live ? (spray.vy[i] - spray.boardVy) * STREAK_S : 0);
+    lp[i * 6 + 5] = live ? Math.max(0, z - spray.vz[i] * ppm * STREAK_S) : z;
+    la[i * 2] = live && !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }
   for (const attr of [fx.dropPos, fx.dropSize, fx.dropAlpha, fx.streakPos, fx.streakAlpha]) {

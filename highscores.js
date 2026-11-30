@@ -863,6 +863,7 @@ function storedGhostFrame(frame) {
   if (Number.isFinite(frame.speedKmh)) out.speedKmh = Number(frame.speedKmh.toFixed(1));
   if (Number.isFinite(frame.leanDeg)) out.leanDeg = Number(frame.leanDeg.toFixed(1));
   if (Number.isFinite(frame.liftM)) out.liftM = Number(frame.liftM.toFixed(3));
+  if (Number.isFinite(frame.power)) out.power = Math.round(frame.power);
   return out;
 }
 
