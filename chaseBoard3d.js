@@ -7,8 +7,8 @@
 // front wing. The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
-// stay under. That copy is single-sided, so the sheen shows the faces that
-// pointed at the water, the hull rather than the deck pad.
+// stay under. Triangles that face the sky are left out of that copy, so
+// the sheen is the hull rather than the deck pad.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -155,9 +155,9 @@ function reflectionMaterial(src, below) {
   mat.opacity = REFLECT_OPACITY;
   mat.depthWrite = false;
   mat.premultipliedAlpha = true;
-  // Winding is restored, so the faces that point at the camera are the
-  // ones that faced the water. The deck pad stays on the real board.
-  mat.side = THREE.FrontSide;
+  // The deck pad is left out of the geometry. Both sides stay on so the
+  // hull, which faces the water, is still drawn after the mirror.
+  mat.side = THREE.DoubleSide;
   mat.clippingPlanes = below;
   mat.color.lerp(REFLECT_TINT, 0.22);
   if (mat.emissive) mat.emissive.multiplyScalar(0.35);
@@ -168,20 +168,24 @@ function reflectionMaterial(src, below) {
   return mat;
 }
 
-// A reflection reverses triangle winding. Swap each triangle so the
-// mirrored mesh still faces the camera and the lighting stays put.
-function mirroredGeometry(geo) {
+// Drop triangles that face the sky. Those are the deck pad. What remains
+// is the hull, the rails and the mast, which is what the water mirrors.
+// The index swap puts the winding back after the mirror.
+function reflectionGeometry(geo) {
   const copy = new THREE.BufferGeometry();
   for (const name of Object.keys(geo.attributes)) copy.setAttribute(name, geo.attributes[name]);
   const index = geo.getIndex();
-  if (!index) return copy;
-  const dst = index.array.slice();
-  for (let i = 0; i + 2 < dst.length; i += 3) {
-    const swap = dst[i];
-    dst[i] = dst[i + 1];
-    dst[i + 1] = swap;
+  const normal = geo.getAttribute('normal');
+  if (!index || !normal) return copy;
+  const src = index.array;
+  const keep = [];
+  for (let i = 0; i + 2 < src.length; i += 3) {
+    let ny = 0;
+    for (let k = 0; k < 3; k++) ny += normal.getY(src[i + k]);
+    if (ny > 0.2) continue;
+    keep.push(src[i + 1], src[i], src[i + 2]);
   }
-  copy.setIndex(new THREE.BufferAttribute(dst, 1));
+  copy.setIndex(new THREE.BufferAttribute(new src.constructor(keep), 1));
   return copy;
 }
 
@@ -242,7 +246,7 @@ function buildMesh(json, bin, textures, water, below) {
     mat.emissive.copy(pink).multiplyScalar(0.15);
     ghost.add(new THREE.Mesh(child.geometry, mat));
   }
-  const geos = root.children.map(child => mirroredGeometry(child.geometry));
+  const geos = root.children.map(child => reflectionGeometry(child.geometry));
   const reflect = mirrorGroup(root, geos, below);
   const ghostReflect = mirrorGroup(ghost, geos, below);
   return { root, ghost, reflect, ghostReflect, min, max };
