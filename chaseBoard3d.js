@@ -7,7 +7,8 @@
 // front wing. The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
-// stay under.
+// stay under. That copy is single-sided, so the sheen shows the faces that
+// pointed at the water, the hull rather than the deck pad.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -154,9 +155,9 @@ function reflectionMaterial(src, below) {
   mat.opacity = REFLECT_OPACITY;
   mat.depthWrite = false;
   mat.premultipliedAlpha = true;
-  // Winding is restored, so front faces stay front faces. Both sides are
-  // drawn so the deck of a one-sided shell still shows in the sheen.
-  mat.side = THREE.DoubleSide;
+  // Winding is restored, so the faces that point at the camera are the
+  // ones that faced the water. The deck pad stays on the real board.
+  mat.side = THREE.FrontSide;
   mat.clippingPlanes = below;
   mat.color.lerp(REFLECT_TINT, 0.22);
   if (mat.emissive) mat.emissive.multiplyScalar(0.35);
