@@ -4,7 +4,10 @@
 // assets/board/efoil.glb is baked so its origin is the wing under the mast,
 // +Z is the nose, +Y is up, and 1 unit is 1 metre at the 2× chase scale:
 // a 1.60 × 0.60 m deck, 85 cm from its underside to the wing, and a 45 cm
-// front wing. The part below the water is clipped.
+// front wing. The part below the water is clipped. A second copy, mirrored
+// through the water and clipped the other way, is the faint reflection:
+// only the part that was above the surface survives, so the wing and motor
+// stay under.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -48,11 +51,14 @@ function setup() {
     camera.matrixWorldAutoUpdate = false;
 
     const water = [new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)];
+    // The reflection lives below the plane. Discard anything the mirror
+    // would lift into the air.
+    const below = [new THREE.Plane(new THREE.Vector3(0, 0, -1), 0)];
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       gl = null;
     });
-    gl = { canvas, renderer, scene, camera, water, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, water, below, bufW: 0, bufH: 0 };
     return gl;
   } catch (err) {
     console.warn('Chase board: WebGL unavailable', err);
@@ -123,7 +129,75 @@ function materialFor(json, bin, textures, index, water) {
   return mat;
 }
 
-function buildMesh(json, bin, textures, water) {
+// Full strength at the waterline, gone before a mirrored rider's head.
+// Model metres are the 2× draw scale, same units as the mesh.
+const REFLECT_OPACITY = 0.28;
+const REFLECT_FADE_M = 3.2;
+const REFLECT_TINT = new THREE.Color(0xb7c6d1);
+const reflectFade = { value: REFLECT_FADE_M };
+
+function patchReflectShader(shader) {
+  shader.uniforms.uReflectFade = reflectFade;
+  shader.vertexShader = 'varying float vReflectZ;\n' + shader.vertexShader.replace(
+    '#include <project_vertex>',
+    '#include <project_vertex>\nvReflectZ = (modelMatrix * vec4(transformed, 1.0)).z;'
+  );
+  shader.fragmentShader = 'varying float vReflectZ;\nuniform float uReflectFade;\n' + shader.fragmentShader.replace(
+    '#include <opaque_fragment>',
+    'diffuseColor.a *= smoothstep(-uReflectFade, 0.0, vReflectZ);\n#include <opaque_fragment>'
+  );
+}
+
+function reflectionMaterial(src, below) {
+  const mat = src.clone();
+  mat.transparent = true;
+  mat.opacity = REFLECT_OPACITY;
+  mat.depthWrite = false;
+  mat.premultipliedAlpha = true;
+  // Winding is restored, so front faces stay front faces. Both sides are
+  // drawn so the deck of a one-sided shell still shows in the sheen.
+  mat.side = THREE.DoubleSide;
+  mat.clippingPlanes = below;
+  mat.color.lerp(REFLECT_TINT, 0.22);
+  if (mat.emissive) mat.emissive.multiplyScalar(0.35);
+  mat.metalness = Math.min(mat.metalness, 0.2);
+  mat.roughness = Math.max(mat.roughness, 0.62);
+  mat.onBeforeCompile = patchReflectShader;
+  mat.customProgramCacheKey = () => 'board-water-reflect';
+  return mat;
+}
+
+// A reflection reverses triangle winding. Swap each triangle so the
+// mirrored mesh still faces the camera and the lighting stays put.
+function mirroredGeometry(geo) {
+  const copy = new THREE.BufferGeometry();
+  for (const name of Object.keys(geo.attributes)) copy.setAttribute(name, geo.attributes[name]);
+  const index = geo.getIndex();
+  if (!index) return copy;
+  const dst = index.array.slice();
+  for (let i = 0; i + 2 < dst.length; i += 3) {
+    const swap = dst[i];
+    dst[i] = dst[i + 1];
+    dst[i + 1] = swap;
+  }
+  copy.setIndex(new THREE.BufferAttribute(dst, 1));
+  return copy;
+}
+
+function mirrorGroup(source, geos, below) {
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  group.visible = false;
+  source.children.forEach((child, i) => {
+    const mesh = new THREE.Mesh(geos[i], reflectionMaterial(child.material, below));
+    mesh.matrixAutoUpdate = false;
+    mesh.renderOrder = 1;
+    group.add(mesh);
+  });
+  return group;
+}
+
+function buildMesh(json, bin, textures, water, below) {
   const materials = json.materials.map((_, i) => materialFor(json, bin, textures, i, water));
   const root = new THREE.Group();
   root.matrixAutoUpdate = false;
@@ -167,7 +241,10 @@ function buildMesh(json, bin, textures, water) {
     mat.emissive.copy(pink).multiplyScalar(0.15);
     ghost.add(new THREE.Mesh(child.geometry, mat));
   }
-  return { root, ghost, min, max };
+  const geos = root.children.map(child => mirroredGeometry(child.geometry));
+  const reflect = mirrorGroup(root, geos, below);
+  const ghostReflect = mirrorGroup(ghost, geos, below);
+  return { root, ghost, reflect, ghostReflect, min, max };
 }
 
 function loadTextures(json, bin) {
@@ -217,11 +294,15 @@ function loadModel() {
       const binStart = 20 + jsonLen + 8;
       const bin = data.subarray(binStart);
       const { textures, pending } = loadTextures(json, bin);
-      craft = buildMesh(json, bin, textures, gl.water);
+      craft = buildMesh(json, bin, textures, gl.water, gl.below);
       gl.scene.add(craft.root);
       gl.scene.add(craft.ghost);
+      gl.scene.add(craft.reflect);
+      gl.scene.add(craft.ghostReflect);
       craft.root.visible = false;
       craft.ghost.visible = false;
+      craft.reflect.visible = false;
+      craft.ghostReflect.visible = false;
       return Promise.all(pending).then(() => craft);
     })
     .catch((err) => {
@@ -391,7 +472,7 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
 }
 
 // Model metres (X right, Y up, Z nose) to the chase scene (X right, Y north, Z up).
-function place(group, pose, ppm) {
+function place(group, pose, ppm, mirror) {
   const H = pose.heading;
   const roll = pose.roll || 0;
   const cosH = Math.cos(H);
@@ -418,6 +499,14 @@ function place(group, pose, ppm) {
     rz * k, uz * k, 0, tz,
     0, 0, 0, 1
   );
+  if (mirror) {
+    // Mirror through the water. Row 2 is world Z; Three stores it column-major.
+    const e = group.matrix.elements;
+    e[2] = -e[2];
+    e[6] = -e[6];
+    e[10] = -e[10];
+    e[14] = -e[14];
+  }
   group.matrixWorldNeedsUpdate = true;
 }
 
@@ -462,7 +551,12 @@ function screenBox(cam, pose, ppm) {
   };
   for (const x of [min[0], max[0]]) {
     for (const y of [min[1], max[1]]) {
-      for (const z of [min[2], max[2]]) add(scenePoint(pose, ppm, x, y, z));
+      for (const z of [min[2], max[2]]) {
+        const p = scenePoint(pose, ppm, x, y, z);
+        add(p);
+        // The sheen hangs as far below the plane as the craft stands above it.
+        add({ x: p.x, y: p.y, z: -p.z });
+      }
     }
   }
   const b = pose.spray && spray.count ? spray.bounds : null;
@@ -494,10 +588,13 @@ function renderJob(cam, job, ppm) {
   const near = box.minD > 2 ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
   const far = Math.max(near * 4, box.maxD * 1.15 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
-  const group = pose.ghost ? craft.ghost : craft.root;
-  craft.root.visible = group === craft.root;
-  craft.ghost.visible = group === craft.ghost;
-  place(group, pose, ppm);
+  const ghost = !!pose.ghost;
+  craft.root.visible = !ghost;
+  craft.ghost.visible = ghost;
+  craft.reflect.visible = !ghost;
+  craft.ghostReflect.visible = ghost;
+  place(ghost ? craft.ghost : craft.root, pose, ppm, false);
+  place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
   setSprayVisible(!!(pose.spray && spray.count));
   if (sprayFx) sprayFx.uniforms.uPx.value = cam.f * vh / box.bh;
   const glY = gl.bufH - job.sy - vh;
@@ -562,10 +659,13 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
 
+  reflectFade.value = REFLECT_FADE_M * ppm;
   if (jobs.some(job => job.pose.spray)) syncSpray();
   for (const job of jobs) renderJob(cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
+  craft.reflect.visible = false;
+  craft.ghostReflect.visible = false;
   setSprayVisible(false);
 
   ctx.save();
