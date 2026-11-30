@@ -14,7 +14,7 @@ import {
   latLngToWorldPx, worldPxToLatLng, metersPerPixel,
   LINE_CAPTURE_KEY, LINE_RECORD_META_KEY,
   RACING_LINE_COLORS, newRacingLineId, defaultRacingLineName,
-  buildRacingLineFromGhost,
+  buildRacingLineFromGhost, sampleCentripetalPolyline,
   BUILTIN_TRACK_PRESETS, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   saveUserTrackPreset,
   deleteUserTrackPreset, getTrackPresetById,
@@ -465,7 +465,7 @@ function drawRacingLines() {
   if (!track.racingLines?.length) return;
   track.racingLines.forEach(line => {
     if (line.visible === false || !line.points || line.points.length < 2) return;
-    const pts = line.points.map(p => mToPx(p.x, p.y));
+    const pts = sampleCentripetalPolyline(line.points, 1).map(p => mToPx(p.x, p.y));
     const color = line.color || RACING_LINE_COLORS[0];
 
     ctx.save();

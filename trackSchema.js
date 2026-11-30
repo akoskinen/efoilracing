@@ -1632,6 +1632,29 @@ export function centripetalCatmullRom(p0, p1, p2, p3, t, alpha = 0.5) {
   return mix(b1, b2, t1, t2, tv);
 }
 
+/**
+ * Samples a centripetal curve through a sparse polyline, about every `step`
+ * units. Knots stay put. A segment shorter than `step` is left as it is.
+ */
+export function sampleCentripetalPolyline(pts, step) {
+  if (!pts || pts.length < 3) return pts ? pts.map(p => ({ x: p.x, y: p.y })) : [];
+  const gap = Math.max(Number(step) || 0, 1e-3);
+  const out = [{ x: pts[0].x, y: pts[0].y }];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const seg = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const n = Math.max(1, Math.ceil(seg / gap));
+    for (let k = 1; k <= n; k++) {
+      if (k === n) out.push({ x: p2.x, y: p2.y });
+      else out.push(centripetalCatmullRom(p0, p1, p2, p3, k / n));
+    }
+  }
+  return out;
+}
+
 function ghostPtAt(frames, i) {
   if (i <= 0) return frames[0];
   if (i >= frames.length) return frames[frames.length - 1];
