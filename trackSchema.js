@@ -1608,7 +1608,7 @@ function lerpPt(a, b, t) {
 }
 
 /** Centripetal Catmull-Rom (α=0.5) — stays closer to GPS than uniform CR on tight turns. */
-function centripetalCatmullRom(p0, p1, p2, p3, t, alpha = 0.5) {
+export function centripetalCatmullRom(p0, p1, p2, p3, t, alpha = 0.5) {
   const dist = (a, b) => {
     const d = Math.hypot(b.x - a.x, b.y - a.y);
     return Math.pow(Math.max(d, 1e-6), alpha);

@@ -29,7 +29,7 @@ import {
   hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng,
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
-  applySparseGhostSmoothing,
+  applySparseGhostSmoothing, centripetalCatmullRom,
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
@@ -3640,15 +3640,20 @@ function getGhostPosition(t, ghostData) {
       const prev = frames[mid];
       const next = frames[mid + 1];
       
-      // Calculate how far between frames we are (0.0 to 1.0)
-      const ratio = (t - prev.time) / (next.time - prev.time);
-      
-      // Linear interpolation between frames
+      // How far between these two saved samples (0.0 to 1.0).
+      const ratio = (t - prev.time) / (next.time - prev.time || 1);
+      // A curve through the saved points. The lap stays the same size on
+      // disk; only the ride between samples is filled in.
+      const p0 = frames[Math.max(0, mid - 1)];
+      const p3 = frames[Math.min(lastIndex, mid + 2)];
+      const xy = centripetalCatmullRom(p0, prev, next, p3, ratio);
+      const tangent = ghostSplineHeading(p0, prev, next, p3, ratio);
+
       return {
-        x: prev.x + ratio * (next.x - prev.x),
-        y: prev.y + ratio * (next.y - prev.y),
-        heading: prev.heading + ratio * (next.heading - prev.heading),
-        headingSpace: prev.headingSpace || next.headingSpace,
+        x: xy.x,
+        y: xy.y,
+        heading: tangent ?? lerpAngle(prev.heading || 0, next.heading || 0, ratio),
+        headingSpace: tangent != null ? 'trackMeters' : (prev.headingSpace || next.headingSpace),
         time: t,
         speedKmh: lerpRecorded(prev.speedKmh, next.speedKmh, ratio),
         leanDeg: lerpRecorded(prev.leanDeg, next.leanDeg, ratio),
@@ -3669,6 +3674,27 @@ function getGhostPosition(t, ghostData) {
 
 // A field a recorded lap stores and an imported log does not. Hold whichever
 // side has it, and leave it off when neither does.
+function lerpAngle(a, b, t) {
+  let d = (Number(b) || 0) - (Number(a) || 0);
+  const pi2 = Math.PI * 2;
+  while (d > Math.PI) d -= pi2;
+  while (d < -Math.PI) d += pi2;
+  return (Number(a) || 0) + d * t;
+}
+
+// Direction of the curve a short step either side of this sample, in track
+// meters. A stopped board has no tangent and keeps the heading it stored.
+function ghostSplineHeading(p0, p1, p2, p3, ratio) {
+  const fwd = Math.min(1, ratio + 0.12);
+  const back = Math.max(0, ratio - 0.12);
+  const a = fwd > ratio + 1e-4 ? centripetalCatmullRom(p0, p1, p2, p3, fwd) : centripetalCatmullRom(p0, p1, p2, p3, ratio);
+  const b = back < ratio - 1e-4 ? centripetalCatmullRom(p0, p1, p2, p3, back) : centripetalCatmullRom(p0, p1, p2, p3, ratio);
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  if (Math.hypot(dx, dy) < 0.02) return null;
+  return Math.atan2(dy, dx);
+}
+
 function lerpRecorded(a, b, t) {
   const x = Number(a);
   const y = Number(b);
