@@ -283,6 +283,8 @@ async function fetchOverpass(geo, center) {
     `way["natural"="coastline"]${around};` +
     `way["place"~"^(island|islet)$"]${around};` +
     `way["natural"="water"]${around};` +
+    `way["man_made"~"^(breakwater|groyne|pier)$"]${around};` +
+    `way["waterway"="dock"]${around};` +
     `way["landuse"="forest"]${around};` +
     `way["natural"~"^(wood|scrub)$"]${around};` +
     `way["building"]${around};` +

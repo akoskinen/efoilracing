@@ -46,6 +46,12 @@ function dist(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
+function polyLength(line) {
+  let total = 0;
+  for (let i = 1; i < line.length; i++) total += dist(line[i - 1], line[i]);
+  return total;
+}
+
 export function shoelace(pts) {
   let a = 0;
   const n = pts.length;
@@ -454,12 +460,12 @@ function insideRing(p, ring) {
 }
 
 /**
- * Land height in meters. Water stays at 0. Inland of a real shoreline the
- * ground climbs to BANK_H across BANK_RUN, then holds. Rays stop when they
- * meet water, and open coasts are not extended, so a bay is not filled in
- * with a false bank.
+ * Land height in meters. Water stays at 0. The nearest shoreline decides
+ * which side a cell is on, so a bay stays flat even when a harbor wiggle
+ * would claim it as land. Inland of a real shoreline the ground climbs to
+ * BANK_H across BANK_RUN, then holds.
  */
-function buildLandField(coasts, islands, waters, cx, cy, radius) {
+function buildLandField(coasts, islands, waters, cx, cy, radius, flats = []) {
   if (!coasts.length && !islands.length && !waters.length) {
     return { sample() { return 0; } };
   }
@@ -478,18 +484,35 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
   const iyOf = y => Math.floor((y - originY) / cell);
   const at = (ix, iy) => (ix < 0 || iy < 0 || ix >= n || iy >= n) ? -1 : iy * n + ix;
 
-  function paintLand(x, y, hgt) {
-    const i = at(ixOf(x), iyOf(y));
-    if (i < 0 || mask[i] === 1) return;
-    if (mask[i] !== 2 || hgt < height[i]) {
-      mask[i] = 2;
-      height[i] = hgt;
-    }
-  }
   function paintWater(x, y) {
     const i = at(ixOf(x), iyOf(y));
-    if (i < 0 || mask[i] === 2) return;
+    if (i < 0 || mask[i] === 2 || mask[i] === 3) return;
     mask[i] = 1;
+  }
+
+  function paintBothSides(line, band) {
+    const step = cell * 0.45;
+    const open = line;
+    for (let i = 0; i < open.length - 1; i++) {
+      const a = open[i];
+      const b = open[i + 1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.2) continue;
+      const lx = -dy / len;
+      const ly = dx / len;
+      const steps = Math.max(1, Math.ceil(len / step));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const x = a.x + dx * t;
+        const y = a.y + dy * t;
+        for (let off = 0; off <= band; off += step) {
+          paintWater(x + lx * off, y + ly * off);
+          paintWater(x - lx * off, y - ly * off);
+        }
+      }
+    }
   }
 
   const lines = [];
@@ -532,6 +555,9 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
       paintWater(x - lx * landSign * off, y - ly * landSign * off);
     }
   });
+  // Breakwaters and piers sit in the water. A buffer on both sides keeps
+  // the slips between them from being read as land.
+  for (const line of flats) paintBothSides(line, 16);
 
   function fillWater(ring) {
     if (ring.length < 3) return;
@@ -561,34 +587,206 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
     }
   }
   for (const ring of waters) fillWater(ring);
+  for (const line of flats) {
+    if (line.length > 3 && dist(line[0], line[line.length - 1]) < 1) fillWater(line);
+  }
+  for (const ring of islands) fillIsland(ring);
 
-  // Raise only the land side of a real shore. A ray that meets the sea stops,
-  // so it cannot cross a peninsula and lift the water beyond it.
-  const rise = BANK_RUN + BANK_INSET;
-  const far = Math.min(span, 320);
-  eachSample((x, y, lx, ly, landSign) => {
-    const step = cell * 0.45;
-    let seenLand = false;
-    for (let off = BANK_INSET; off <= far; off += step) {
-      const px = x + lx * landSign * off;
-      const py = y + ly * landSign * off;
-      const i = at(ixOf(px), iyOf(py));
-      if (i < 0) break;
-      if (mask[i] === 1) {
-        // The shoreline cell can overlap the first land sample. Skip that,
-        // then stop when a later sample meets the sea or a lake.
-        if (seenLand) break;
-        continue;
-      }
-      seenLand = true;
-      const hgt = off >= rise ? BANK_H : BANK_H * smoothstep01((off - BANK_INSET) / BANK_RUN);
-      paintLand(px, py, hgt);
+  function fillIsland(ring) {
+    if (ring.length < 3) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of ring) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
     }
-  });
+    const ix0 = Math.max(0, ixOf(minX));
+    const iy0 = Math.max(0, iyOf(minY));
+    const ix1 = Math.min(n - 1, ixOf(maxX));
+    const iy1 = Math.min(n - 1, iyOf(maxY));
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const y = originY + (iy + 0.5) * cell;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x = originX + (ix + 0.5) * cell;
+        const i = iy * n + ix;
+        if (mask[i] === 1) continue;
+        if (!insideRing({ x, y }, ring)) continue;
+        mask[i] = 3;
+      }
+    }
+  }
+
+  // The nearest bit of shoreline wins. Water side stays sea, including
+  // where a harbor wiggle's land side points across the basin. A short
+  // fragment (a dock drawn as coastline) only claims a few meters.
+  const nearest = new Float32Array(n * n);
+  nearest.fill(1e9);
+  const claim = new Uint8Array(n * n);
+  const alongHalf = cell * 0.75;
+  const plateau = Math.min(span, 320);
+  const sampleStep = cell * 0.45;
+  for (const item of lines) {
+    const line = item.line;
+    const count = item.closed ? line.length : line.length - 1;
+    let lenSum = 0;
+    for (let i = 0; i < count; i++) lenSum += dist(line[i], line[(i + 1) % line.length]);
+    const reach = lenSum < 120 ? 48 : plateau;
+    for (let i = 0; i < count; i++) {
+      const a = line[i];
+      const b = line[(i + 1) % line.length];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 0.2) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const landSign = item.landLeft ? 1 : -1;
+      const lx = -uy * landSign;
+      const ly = ux * landSign;
+      const steps = Math.max(1, Math.ceil(len / sampleStep));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        stampSide(a.x + dx * t, a.y + dy * t, ux, uy, lx, ly, reach);
+      }
+    }
+  }
+
+  function stampSide(x, y, ux, uy, lx, ly, reach) {
+    const ax = ux * alongHalf;
+    const ay = uy * alongHalf;
+    const px = lx * reach;
+    const py = ly * reach;
+    const xs = [x - ax - px, x - ax + px, x + ax - px, x + ax + px];
+    const ys = [y - ay - py, y - ay + py, y + ay - py, y + ay + py];
+    let minX = xs[0];
+    let maxX = xs[0];
+    let minY = ys[0];
+    let maxY = ys[0];
+    for (let k = 1; k < 4; k++) {
+      if (xs[k] < minX) minX = xs[k];
+      if (xs[k] > maxX) maxX = xs[k];
+      if (ys[k] < minY) minY = ys[k];
+      if (ys[k] > maxY) maxY = ys[k];
+    }
+    const ix0 = Math.max(0, ixOf(minX - cell));
+    const ix1 = Math.min(n - 1, ixOf(maxX + cell));
+    const iy0 = Math.max(0, iyOf(minY - cell));
+    const iy1 = Math.min(n - 1, iyOf(maxY + cell));
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const cy = originY + (iy + 0.5) * cell;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const i = iy * n + ix;
+        if (mask[i] === 1 || mask[i] === 3) continue;
+        const cx = originX + (ix + 0.5) * cell;
+        const vx = cx - x;
+        const vy = cy - y;
+        const along = vx * ux + vy * uy;
+        if (along > alongHalf || along < -alongHalf) continue;
+        const side = vx * lx + vy * ly;
+        if (side > reach || side < -reach) continue;
+        const perp = side < 0 ? -side : side;
+        if (perp > nearest[i]) continue;
+        if (perp === nearest[i] && !(claim[i] === 2 && side <= BANK_INSET)) continue;
+        nearest[i] = perp;
+        claim[i] = side > BANK_INSET ? 2 : 0;
+      }
+    }
+  }
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === 1 || mask[i] === 3) continue;
+    if (claim[i] === 2) mask[i] = 2;
+  }
+
+  // A tongue of land with water on both sides is a slip or a mole.
+  // Put it back at sea level. Real land has water on one side only.
+  const reach = Math.max(2, Math.round(34 / cell));
+  const demote = [];
+  function hitsWater(ix, iy, dx, dy) {
+    for (let s = 1; s <= reach; s++) {
+      const idx = at(ix + dx * s, iy + dy * s);
+      if (idx < 0) return false;
+      if (mask[idx] === 1) return true;
+    }
+    return false;
+  }
+  for (let iy = 0; iy < n; iy++) {
+    for (let ix = 0; ix < n; ix++) {
+      const i = iy * n + ix;
+      if (mask[i] !== 2) continue;
+      const across = (hitsWater(ix, iy, 1, 0) && hitsWater(ix, iy, -1, 0))
+        || (hitsWater(ix, iy, 0, 1) && hitsWater(ix, iy, 0, -1));
+      if (across) demote.push(i);
+    }
+  }
+  for (const i of demote) {
+    mask[i] = 0;
+    height[i] = 0;
+  }
+
+  // Fill pinholes in the plateau. A basin is not a pinhole: it touches water
+  // or open sea, not land on three sides, so it stays at sea level.
+  for (let pass = 0; pass < 2; pass++) {
+    const fill = [];
+    for (let iy = 1; iy < n - 1; iy++) {
+      for (let ix = 1; ix < n - 1; ix++) {
+        const i = iy * n + ix;
+        if (mask[i] !== 0) continue;
+        let landNbr = 0;
+        if (mask[i - 1] === 2 || mask[i - 1] === 3) landNbr++;
+        if (mask[i + 1] === 2 || mask[i + 1] === 3) landNbr++;
+        if (mask[i - n] === 2 || mask[i - n] === 3) landNbr++;
+        if (mask[i + n] === 2 || mask[i + n] === 3) landNbr++;
+        if (landNbr >= 3) fill.push(i);
+      }
+    }
+    for (const i of fill) mask[i] = 2;
+  }
+
+  // Height follows distance to the water, so crossing rays cannot wrinkle it.
+  const distGrid = new Int16Array(n * n);
+  distGrid.fill(-1);
+  const dq = [];
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === 2 || mask[i] === 3) continue;
+    distGrid[i] = 0;
+    dq.push(i);
+  }
+  let head = 0;
+  while (head < dq.length) {
+    const cur = dq[head++];
+    const next = distGrid[cur] + 1;
+    const cx0 = cur % n;
+    const cy0 = (cur / n) | 0;
+    if (cx0 > 0) grow(cur - 1, next);
+    if (cx0 + 1 < n) grow(cur + 1, next);
+    if (cy0 > 0) grow(cur - n, next);
+    if (cy0 + 1 < n) grow(cur + n, next);
+  }
+  function grow(idx, next) {
+    if (distGrid[idx] >= 0) return;
+    if (mask[idx] !== 2 && mask[idx] !== 3) return;
+    distGrid[idx] = next;
+    dq.push(idx);
+  }
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] !== 2 && mask[i] !== 3) {
+      height[i] = 0;
+      continue;
+    }
+    const metres = distGrid[i] * cell;
+    height[i] = metres <= BANK_INSET
+      ? 0
+      : BANK_H * smoothstep01(Math.min(1, (metres - BANK_INSET) / BANK_RUN));
+  }
 
   function heightAt(ix, iy) {
     const i = at(ix, iy);
-    return i < 0 || mask[i] !== 2 ? 0 : height[i];
+    if (i < 0 || (mask[i] !== 2 && mask[i] !== 3)) return 0;
+    return height[i];
   }
 
   function sample(x, y) {
@@ -596,7 +794,7 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
     // A point on a water cell is exactly sea level. Blending it with the
     // bank would tilt the water in the photo.
     const here = at(ixOf(x), iyOf(y));
-    if (here < 0 || mask[here] !== 2 || !(height[here] > 0)) return 0;
+    if (here < 0 || (mask[here] !== 2 && mask[here] !== 3) || !(height[here] > 0)) return 0;
     const gx = (x - originX) / cell - 0.5;
     const gy = (y - originY) / cell - 0.5;
     const x0 = Math.floor(gx);
@@ -633,6 +831,7 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
   const coasts = [];
   const islands = [];
   const waters = [];
+  const flats = [];
   const forests = [];
   const buildings = [];
 
@@ -641,6 +840,12 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     const tags = el.tags || {};
     const pts = wayPoints(el, geo);
     if (!pts) continue;
+    const mole = tags.man_made === 'breakwater' || tags.man_made === 'groyne'
+      || tags.man_made === 'pier' || tags.waterway === 'dock';
+    if (mole) {
+      flats.push(pts);
+      continue;
+    }
     if (tags.natural === 'coastline' || tags.place === 'island' || tags.place === 'islet') {
       if (isClosed(pts) && Math.abs(shoelace(ringOpen(pts))) < ISLAND_MAX_AREA) islands.push(pts);
       else if (tags.natural === 'coastline') coasts.push(pts);
@@ -667,10 +872,19 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     sampleLine(ring.concat(ring[0]), 18, shorePts);
   }
 
+  const folded = [];
   for (const pts of coasts) {
     for (const run of clipRuns(pts, cx, cy, radius + 40)) {
       const line = simplifyPolyline(run, 10);
       if (line.length < 2) continue;
+      const len = polyLength(line);
+      const span = dist(line[0], line[line.length - 1]);
+      // Out and back along a mole or a traced harbor: land-on-the-left
+      // points into the sea for half the stroke. Treat it as a breakwater.
+      if (len > 180 && span < 130 && span < len * 0.45) {
+        folded.push(line);
+        continue;
+      }
       coastLines.push(line);
       sampleLine(line, 18, shorePts);
     }
@@ -685,7 +899,14 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     sampleLine(ring.concat(ring[0]), 18, shorePts);
   }
 
-  const field = buildLandField(coastLines, islandRings, waterRings, cx, cy, radius);
+  const flatLines = [];
+  for (const line of folded) flatLines.push(line);
+  for (const pts of flats) {
+    const line = isClosed(pts) ? simplifyRing(pts, 6, 80) : simplifyPolyline(pts, 6);
+    if (line.length >= 2) flatLines.push(line.length > 2 && isClosed(pts) ? line.concat(line[0]) : line);
+  }
+
+  const field = buildLandField(coastLines, islandRings, waterRings, cx, cy, radius, flatLines);
   const index = new ShoreIndex(shorePts, 36);
 
   const forestKept = forests
@@ -786,6 +1007,8 @@ function keepTags(tags) {
   if (KEEP_NATURAL.has(tags.natural)) return true;
   if (tags.place === 'island' || tags.place === 'islet') return true;
   if (tags.landuse === 'forest') return true;
+  if (tags.man_made === 'breakwater' || tags.man_made === 'groyne' || tags.man_made === 'pier') return true;
+  if (tags.waterway === 'dock') return true;
   return !!(tags.building && tags.building !== 'no');
 }
 

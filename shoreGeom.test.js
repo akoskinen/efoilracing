@@ -75,7 +75,7 @@ const inlandH = h(40, 80);
 const pastWater = h(180, -40);
 const pastLand = h(180, 50);
 const pondIn = h(230, 225);
-const pondBank = h(230, 186);
+const pondBank = h(230, 168);
 const isletTop = h(-70, -70);
 const isletSea = h(-70, -20);
 assert(water < 0.05, 'water side of the coast stays at sea level, got ' + water);
@@ -88,6 +88,23 @@ assert(pondIn < 0.2, 'a lake stays at sea level, got ' + pondIn);
 assert(pondBank > 0.4 && pondBank < 4.2, 'land beside a lake rises off the water, got ' + pondBank);
 assert(isletTop > 0.6 && isletTop < 4.5, 'an islet rises out of the sea, got ' + isletTop);
 assert(isletSea < 0.3, 'sea outside an islet stays flat, got ' + isletSea);
+
+// Both shores claim the 30 m gap as their land side, the way dock edges do.
+const slipNorth = way({ natural: 'coastline' }, [{ x: 450, y: 30 }, { x: 300, y: 30 }]);
+const slipSouth = way({ natural: 'coastline' }, [{ x: 300, y: 0 }, { x: 450, y: 0 }]);
+const slip = buildShoreModel([slipNorth, slipSouth], geo, { x: 370, y: 15 }, 400);
+const slipWater = slip.field.sample(370, 15);
+assert(slipWater < 0.25, 'water between facing shores stays flat, got ' + slipWater);
+
+// Eastbound north shore (land to the north) and westbound south shore.
+const bayNorth = way({ natural: 'coastline' }, [{ x: 500, y: 90 }, { x: 760, y: 90 }]);
+const baySouth = way({ natural: 'coastline' }, [{ x: 760, y: 0 }, { x: 500, y: 0 }]);
+const bayWiggle = way({ natural: 'coastline' }, [
+  { x: 560, y: 20 }, { x: 700, y: 20 }, { x: 700, y: 70 }, { x: 560, y: 70 }
+]);
+const bay = buildShoreModel([bayNorth, baySouth, bayWiggle], geo, { x: 630, y: 45 }, 500);
+assert(bay.field.sample(630, 45) < 0.2, 'a bay stays flat beside a harbor wiggle, got ' + bay.field.sample(630, 45));
+assert(bay.field.sample(630, 140) > 3, 'land behind the bay shore still rises, got ' + bay.field.sample(630, 140));
 
 const churchTop = maxZ(model.blocks, 70, 86, 36, 50);
 const houseTop = maxZ(model.blocks, 30, 42, 40, 52);
@@ -119,8 +136,8 @@ function minZ(mesh, x0, x1, y0, y1) {
 
 const xml = `<?xml version="1.0"?>
 <osm>
-  <node id="1" lat="${metersToLatLng(geo, 0, 0).lat}" lon="${metersToLatLng(geo, 0, 0).lng}"/>
-  <node id="2" lat="${metersToLatLng(geo, 40, 0).lat}" lon="${metersToLatLng(geo, 40, 0).lng}"/>
+  <node id="1" lat="${metersToLatLng(geo, -80, 0).lat}" lon="${metersToLatLng(geo, -80, 0).lng}"/>
+  <node id="2" lat="${metersToLatLng(geo, 120, 0).lat}" lon="${metersToLatLng(geo, 120, 0).lng}"/>
   <node id="3" lat="${metersToLatLng(geo, 10, 12).lat}" lon="${metersToLatLng(geo, 10, 12).lng}"/>
   <node id="4" lat="${metersToLatLng(geo, 18, 12).lat}" lon="${metersToLatLng(geo, 18, 12).lng}"/>
   <node id="5" lat="${metersToLatLng(geo, 18, 20).lat}" lon="${metersToLatLng(geo, 18, 20).lng}"/>
