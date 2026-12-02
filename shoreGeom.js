@@ -1,21 +1,22 @@
 ////////////////////////////////////////////////////////////
 // shoreGeom.js — meshes for the chase-view shore.
 //
-// OpenStreetMap ways become a few plain meshes: a low wall along the
-// coast, building boxes for the skyline, a solid canopy for woods, and
-// a row of simple trees where that wood meets the water. Coordinates
-// stay in track meters (x east, y north, z up) so the renderer can
-// project them with the same geo transform as the board.
+// OpenStreetMap ways become a few plain meshes: building boxes for the
+// skyline, a solid canopy for woods, and a row of simple trees where
+// that wood meets the water. The coast itself is not a wall. It is a
+// height field the satellite tiles drape over: sea level at the water,
+// a short slope inland, then a low plateau. Coordinates stay in track
+// meters (x east, y north, z up).
 ////////////////////////////////////////////////////////////
 
 import { latLngToMeters } from './trackSchema.js';
 
-const SHORE_H = 5.5;
-const SHORE_W = 14;
-const ISLAND_H = 4.5;
+// How the land leaves the water. The run is long enough for four or five
+// samples, so the photo reads as a bank instead of a corner.
+const BANK_H = 4.5;
+const BANK_RUN = 26;
+const WATER_BAND = 22;
 const ISLAND_MAX_AREA = 1.2e6;
-const WATER_H = 4.5;
-const WATER_W = 10;
 const WATER_MIN_AREA = 400;
 const FOREST_H = 14;
 const SCRUB_H = 6;
@@ -26,8 +27,6 @@ const BUILDING_MAX = 1500;
 const FOREST_MAX = 260;
 const LOAD_RADIUS = 1500;
 
-const SHORE = [0.62, 0.57, 0.48];
-const SHORE_TOP = [0.76, 0.71, 0.60];
 const FOREST = [0.10, 0.26, 0.16];
 const FOREST_TOP = [0.16, 0.38, 0.22];
 const BUILDING = [0.64, 0.61, 0.56];
@@ -237,81 +236,51 @@ function v3(x, y, z) {
   return { x, y, z };
 }
 
-/** Vertical quad. `out` is the horizontal normal that should face outward. */
-function wall(mesh, a, b, z0, z1, color, outX, outY) {
-  const a0 = v3(a.x, a.y, z0);
-  const b0 = v3(b.x, b.y, z0);
-  const a1 = v3(a.x, a.y, z1);
-  const b1 = v3(b.x, b.y, z1);
+/** Wall whose base and top follow the land at each end. */
+function wallLifted(mesh, a, b, za0, zb0, za1, zb1, color, outX, outY) {
+  const a0 = v3(a.x, a.y, za0);
+  const b0 = v3(b.x, b.y, zb0);
+  const a1 = v3(a.x, a.y, za1);
+  const b1 = v3(b.x, b.y, zb1);
   const n = triNormal(a0, b0, b1);
   if (!n) return;
-  if (n.x * outX + n.y * outY < 0) mesh.add(a0, a1, b1, color), mesh.add(a0, b1, b0, color);
-  else mesh.add(a0, b0, b1, color), mesh.add(a0, b1, a1, color);
-}
-
-function cap(mesh, ring, z, color) {
-  const tris = triangulate(ring);
-  for (let i = 0; i < tris.length; i += 3) {
-    const a = tris[i];
-    const b = tris[i + 1];
-    const c = tris[i + 2];
-    mesh.up(v3(a.x, a.y, z), v3(b.x, b.y, z), v3(c.x, c.y, z), color);
+  if (n.x * outX + n.y * outY < 0) {
+    mesh.add(a0, a1, b1, color);
+    mesh.add(a0, b1, b0, color);
+  } else {
+    mesh.add(a0, b0, b1, color);
+    mesh.add(a0, b1, a1, color);
   }
 }
 
-function wallsAround(mesh, ring, z0, z1, color) {
+/** Box sitting on the land height, so a house stands on the bank. */
+function extrudeOnLand(mesh, ring, height, color, top, field) {
   const open = ringOpen(ring);
+  if (open.length < 3) return;
   const ccw = shoelace(open) > 0;
+  const baseAt = p => field.sample(p.x, p.y);
   for (let i = 0; i < open.length; i++) {
     const a = open[i];
     const b = open[(i + 1) % open.length];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy) || 1;
-    // CCW interior is on the left, so the outward normal points right.
     const sign = ccw ? 1 : -1;
-    wall(mesh, a, b, z0, z1, color, sign * dy / len, sign * -dx / len);
+    const za = baseAt(a);
+    const zb = baseAt(b);
+    wallLifted(mesh, a, b, za, zb, za + height, zb + height, color, sign * dy / len, sign * -dx / len);
   }
-}
-
-function offsetSide(pts, closed, dist, left) {
-  const n = pts.length;
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const prev = pts[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
-    const next = pts[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
-    let dx = next.x - prev.x;
-    let dy = next.y - prev.y;
-    const len = Math.hypot(dx, dy) || 1;
-    dx /= len;
-    dy /= len;
-    const sx = left ? -dy : dy;
-    const sy = left ? dx : -dx;
-    out.push({ x: pts[i].x + sx * dist, y: pts[i].y + sy * dist });
-  }
-  return out;
-}
-
-function ribbon(mesh, line, width, height, color, top, landOnLeft) {
-  if (line.length < 2) return;
-  const land = offsetSide(line, false, width, landOnLeft);
-  for (let i = 0; i < line.length - 1; i++) {
-    const a = line[i];
-    const b = line[i + 1];
-    const oa = land[i];
-    const ob = land[i + 1];
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy) || 1;
-    // Water-facing normal points away from the land offset.
-    const wx = landOnLeft ? dy / len : -dy / len;
-    const wy = landOnLeft ? -dx / len : dx / len;
-    wall(mesh, a, b, 0, height, color, wx, wy);
-    const lx = -wx;
-    const ly = -wy;
-    wall(mesh, oa, ob, 0, height, color, lx, ly);
-    mesh.up(v3(a.x, a.y, height), v3(oa.x, oa.y, height), v3(ob.x, ob.y, height), top);
-    mesh.up(v3(a.x, a.y, height), v3(ob.x, ob.y, height), v3(b.x, b.y, height), top);
+  const tris = triangulate(open);
+  for (let i = 0; i < tris.length; i += 3) {
+    const a = tris[i];
+    const b = tris[i + 1];
+    const c = tris[i + 2];
+    mesh.up(
+      v3(a.x, a.y, baseAt(a) + height),
+      v3(b.x, b.y, baseAt(b) + height),
+      v3(c.x, c.y, baseAt(c) + height),
+      top
+    );
   }
 }
 
@@ -464,6 +433,202 @@ function nearCenter(pts, cx, cy) {
   return (c.x - cx) ** 2 + (c.y - cy) ** 2;
 }
 
+function smoothstep01(t) {
+  const x = t < 0 ? 0 : t > 1 ? 1 : t;
+  return x * x * (3 - 2 * x);
+}
+
+function insideRing(p, ring) {
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const yi = ring[i].y;
+    const yj = ring[j].y;
+    if ((yi > p.y) !== (yj > p.y)) {
+      const x = (ring[j].x - ring[i].x) * (p.y - yi) / (yj - yi) + ring[i].x;
+      if (p.x < x) c = !c;
+    }
+  }
+  return c;
+}
+
+/**
+ * Land height in meters. Water stays at 0. Inland of a shore the ground
+ * climbs to BANK_H across BANK_RUN, then holds. Open coasts are extended
+ * to the edge of the grid so the plateau cannot leak around a way end
+ * into the sea. Lakes are stamped back to 0 after the slopes.
+ */
+function buildLandField(coasts, islands, waters, cx, cy, radius) {
+  if (!coasts.length && !islands.length && !waters.length) {
+    return { sample() { return 0; } };
+  }
+  let cell = 5;
+  const span = radius + 56;
+  let n = Math.ceil((span * 2) / cell) + 1;
+  if (n > 520) {
+    cell = (span * 2) / 500;
+    n = Math.ceil((span * 2) / cell) + 1;
+  }
+  const originX = cx - span;
+  const originY = cy - span;
+  const height = new Float32Array(n * n);
+  const mask = new Uint8Array(n * n);
+  const ixOf = x => Math.floor((x - originX) / cell);
+  const iyOf = y => Math.floor((y - originY) / cell);
+  const at = (ix, iy) => (ix < 0 || iy < 0 || ix >= n || iy >= n) ? -1 : iy * n + ix;
+
+  function paintLand(x, y, hgt) {
+    const i = at(ixOf(x), iyOf(y));
+    if (i < 0 || mask[i] === 1) return;
+    if (mask[i] !== 2 || hgt < height[i]) {
+      mask[i] = 2;
+      height[i] = hgt;
+    }
+  }
+  function paintWater(x, y) {
+    const i = at(ixOf(x), iyOf(y));
+    if (i < 0 || mask[i] === 2) return;
+    mask[i] = 1;
+  }
+
+  function stamp(a, b, landLeft) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.2) return;
+    const lx = -dy / len;
+    const ly = dx / len;
+    const landSign = landLeft ? 1 : -1;
+    const step = cell * 0.45;
+    const steps = Math.max(1, Math.ceil(len / step));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const x = a.x + dx * t;
+      const y = a.y + dy * t;
+      for (let off = 0; off <= WATER_BAND; off += step) {
+        paintWater(x - lx * landSign * off, y - ly * landSign * off);
+      }
+      for (let off = step; off <= BANK_RUN + cell; off += step) {
+        paintLand(x + lx * landSign * off, y + ly * landSign * off, BANK_H * smoothstep01(off / BANK_RUN));
+      }
+    }
+  }
+
+  function stampLine(line, closed, landLeft) {
+    const count = closed ? line.length : line.length - 1;
+    for (let i = 0; i < count; i++) stamp(line[i], line[(i + 1) % line.length], landLeft);
+  }
+
+  function extend(line, landLeft) {
+    if (line.length < 2) return;
+    const reach = span * 2;
+    // The start is extended backward, so the left-hand side flips.
+    shoot(line[0], line[1], !landLeft);
+    shoot(line[line.length - 1], line[line.length - 2], landLeft);
+    function shoot(from, toward, left) {
+      let dx = from.x - toward.x;
+      let dy = from.y - toward.y;
+      const len = Math.hypot(dx, dy) || 1;
+      dx /= len;
+      dy /= len;
+      stamp(from, { x: from.x + dx * reach, y: from.y + dy * reach }, left);
+    }
+  }
+
+  for (const line of coasts) stampLine(line, false, true);
+  for (const ring of islands) {
+    if (ring.length < 3) continue;
+    stampLine(ring, true, shoelace(ring) > 0);
+  }
+  for (const ring of waters) {
+    if (ring.length < 3) continue;
+    stampLine(ring, true, shoelace(ring) < 0);
+  }
+  for (const line of coasts) extend(line, true);
+
+  function fillWater(ring) {
+    if (ring.length < 3) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of ring) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const ix0 = Math.max(0, ixOf(minX));
+    const iy0 = Math.max(0, iyOf(minY));
+    const ix1 = Math.min(n - 1, ixOf(maxX));
+    const iy1 = Math.min(n - 1, iyOf(maxY));
+    for (let iy = iy0; iy <= iy1; iy++) {
+      const y = originY + (iy + 0.5) * cell;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const x = originX + (ix + 0.5) * cell;
+        if (!insideRing({ x, y }, ring)) continue;
+        const i = iy * n + ix;
+        mask[i] = 1;
+        height[i] = 0;
+      }
+    }
+  }
+  for (const ring of waters) fillWater(ring);
+
+  const queue = [];
+  for (let i = 0; i < mask.length; i++) if (mask[i] === 2) queue.push(i);
+  let head = 0;
+  while (head < queue.length) {
+    const i = queue[head++];
+    const ix = i % n;
+    const iy = (i / n) | 0;
+    if (ix > 0 && mask[i - 1] === 0) {
+      mask[i - 1] = 2;
+      height[i - 1] = BANK_H;
+      queue.push(i - 1);
+    }
+    if (ix + 1 < n && mask[i + 1] === 0) {
+      mask[i + 1] = 2;
+      height[i + 1] = BANK_H;
+      queue.push(i + 1);
+    }
+    if (iy > 0 && mask[i - n] === 0) {
+      mask[i - n] = 2;
+      height[i - n] = BANK_H;
+      queue.push(i - n);
+    }
+    if (iy + 1 < n && mask[i + n] === 0) {
+      mask[i + n] = 2;
+      height[i + n] = BANK_H;
+      queue.push(i + n);
+    }
+  }
+
+  function heightAt(ix, iy) {
+    const i = at(ix, iy);
+    return i < 0 || mask[i] !== 2 ? 0 : height[i];
+  }
+
+  function sample(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    const gx = (x - originX) / cell - 0.5;
+    const gy = (y - originY) / cell - 0.5;
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    const tx = gx - x0;
+    const ty = gy - y0;
+    const h00 = heightAt(x0, y0);
+    const h10 = heightAt(x0 + 1, y0);
+    const h01 = heightAt(x0, y0 + 1);
+    const h11 = heightAt(x0 + 1, y0 + 1);
+    let v = (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty;
+    const edge = Math.min(x - originX, originX + n * cell - x, y - originY, originY + n * cell - y);
+    if (edge < 48) v *= smoothstep01(edge / 48);
+    return v;
+  }
+
+  return { sample };
+}
+
 /**
  * Turn Overpass `way` elements into mesh buffers and tree positions.
  * `center` is track meters. Anything outside `radius` is dropped.
@@ -503,12 +668,15 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     }
   }
 
+  const coastLines = [];
+  const islandRings = [];
+  const waterRings = [];
+
   for (const pts of islands) {
     const ring = simplifyRing(pts, 8, 80);
     if (ring.length < 3) continue;
     if (nearCenter(ring, cx, cy) > (radius + 80) ** 2) continue;
-    wallsAround(shore, ring, 0, ISLAND_H, SHORE);
-    cap(pads, ring, ISLAND_H, SHORE_TOP);
+    islandRings.push(ring);
     sampleLine(ring.concat(ring[0]), 18, shorePts);
   }
 
@@ -516,7 +684,7 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     for (const run of clipRuns(pts, cx, cy, radius + 40)) {
       const line = simplifyPolyline(run, 10);
       if (line.length < 2) continue;
-      ribbon(shore, line, SHORE_W, SHORE_H, SHORE, SHORE_TOP, true);
+      coastLines.push(line);
       sampleLine(line, 18, shorePts);
     }
   }
@@ -526,17 +694,11 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     if (area < WATER_MIN_AREA || area > 8e6) continue;
     const ring = simplifyRing(pts, 10, 100);
     if (ring.length < 3) continue;
-    // A counter-clockwise water ring has the water on the left, so the
-    // land — and the wall — sits on the right.
-    const landOnLeft = shoelace(ring) < 0;
-    for (const run of clipRuns(ring.concat(ring[0]), cx, cy, radius + 40)) {
-      const line = simplifyPolyline(run, 10);
-      if (line.length < 2) continue;
-      ribbon(shore, line, WATER_W, WATER_H, SHORE, SHORE_TOP, landOnLeft);
-      sampleLine(line, 18, shorePts);
-    }
+    waterRings.push(ring);
+    sampleLine(ring.concat(ring[0]), 18, shorePts);
   }
 
+  const field = buildLandField(coastLines, islandRings, waterRings, cx, cy, radius);
   const index = new ShoreIndex(shorePts, 36);
 
   const forestKept = forests
@@ -551,8 +713,7 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     const h = f.scrub ? SCRUB_H : FOREST_H;
     const tint = jitter(FOREST, ring[0].x, ring[0].y, 0.08);
     const top = jitter(FOREST_TOP, ring[0].x, ring[0].y, 0.08);
-    wallsAround(woods, ring, 0, h, tint);
-    cap(woods, ring, h, top);
+    extrudeOnLand(woods, ring, h, tint, top, field);
     if (f.scrub || trees.length >= TREE_MAX) continue;
     const edge = ring.concat(ring[0]);
     const samples = [];
@@ -571,6 +732,7 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
       trees.push({
         x: stand.x,
         y: stand.y,
+        z: field.sample(stand.x, stand.y),
         scale: 0.82 + hash01(p.x, p.y) * 0.4,
         shade: 0.85 + hash01(p.y, p.x) * 0.3
       });
@@ -595,12 +757,11 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     const c = centroid(ring);
     const wallColor = jitter(mark ? LANDMARK : BUILDING, c.x, c.y, 0.06);
     const roofColor = jitter(mark ? LANDMARK_TOP : BUILDING_TOP, c.x, c.y, 0.05);
-    wallsAround(blocks, ring, 0, h, wallColor);
-    cap(blocks, ring, h, roofColor);
+    extrudeOnLand(blocks, ring, h, wallColor, roofColor, field);
   }
 
   return {
-    shore, pads, woods, blocks, trees,
+    shore, pads, woods, blocks, trees, field,
     counts: {
       islands: islands.length,
       coasts: coasts.length,

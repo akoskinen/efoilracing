@@ -49,9 +49,12 @@ const inland = way({ natural: 'wood' }, [
 const pond = way({ natural: 'water' }, [
   { x: 200, y: 200 }, { x: 260, y: 200 }, { x: 260, y: 250 }, { x: 200, y: 250 }
 ], true);
+const islet = way({ natural: 'coastline' }, [
+  { x: -90, y: -90 }, { x: -50, y: -90 }, { x: -50, y: -50 }, { x: -90, y: -50 }
+], true);
 
 const model = buildShoreModel(
-  [coast, house, church, wood, inland, pond],
+  [coast, house, church, wood, inland, pond, islet],
   geo,
   { x: 40, y: 20 },
   1500
@@ -63,27 +66,34 @@ assert(model.trees.length > 0, 'trees sit on the shore-facing wood');
 const inlandTrees = model.trees.filter(t => t.x > 380);
 assert(inlandTrees.length === 0, 'inland wood has a canopy and no tree row');
 
-let landSide = false;
-for (let i = 0; i < model.shore.pos.length; i += 3) {
-  const x = model.shore.pos[i];
-  const y = model.shore.pos[i + 1];
-  const z = model.shore.pos[i + 2];
-  if (x > -40 && x < 120 && y > 6 && z > 1) landSide = true;
-}
-assert(landSide, 'coast wall stands on the land side of the line');
-
-let pondLand = false;
-for (let i = 0; i < model.shore.pos.length; i += 3) {
-  const x = model.shore.pos[i];
-  const y = model.shore.pos[i + 1];
-  if (x > 190 && x < 270 && (y < 198 || y > 252 || x < 198 || x > 262)) pondLand = true;
-}
-assert(pondLand, 'lake wall sits outside the water');
+assert(model.shore.pos.length === 0, 'the beige shore wall is gone');
+const h = (x, y) => model.field.sample(x, y);
+const water = h(40, -20);
+const bank = h(40, 12);
+const inlandH = h(40, 80);
+const pastWater = h(180, -40);
+const pastLand = h(180, 50);
+const pondIn = h(230, 225);
+const pondBank = h(230, 186);
+const isletTop = h(-70, -70);
+const isletSea = h(-70, -20);
+assert(water < 0.25, 'water side of the coast stays at sea level, got ' + water);
+assert(bank > 0.4 && bank < 3.6, 'the bank is part way up a few metres inland, got ' + bank);
+assert(inlandH > 4 && inlandH <= 4.6, 'inland holds the rise, got ' + inlandH);
+assert(pastWater < 0.25, 'sea past the end of the coast stays flat, got ' + pastWater);
+assert(pastLand > 4, 'land past the end of the coast holds the rise, got ' + pastLand);
+assert(pondIn < 0.2, 'a lake stays at sea level, got ' + pondIn);
+assert(pondBank > 0.4 && pondBank < 4.2, 'land beside a lake rises off the water, got ' + pondBank);
+assert(isletTop > 1.5, 'an islet rises out of the sea, got ' + isletTop);
+assert(isletSea < 0.3, 'sea outside an islet stays flat, got ' + isletSea);
 
 const churchTop = maxZ(model.blocks, 70, 86, 36, 50);
 const houseTop = maxZ(model.blocks, 30, 42, 40, 52);
-assert(churchTop >= 16, 'a church reads taller than a default roof, got ' + churchTop);
-assert(houseTop > 7 && houseTop < 10, 'a plain building stays a low box, got ' + houseTop);
+const houseBase = minZ(model.blocks, 30, 42, 40, 52);
+assert(churchTop >= 19, 'a church stands on the land and reads taller, got ' + churchTop);
+assert(houseTop > 11 && houseTop < 14, 'a plain building keeps its height on the bank, got ' + houseTop);
+assert(houseBase > 3.5, 'a house stands on the bank instead of the water, got ' + houseBase);
+assert(model.trees.every(t => t.z >= 0), 'trees carry a land height');
 
 function maxZ(mesh, x0, x1, y0, y1) {
   let z = 0;
@@ -91,6 +101,16 @@ function maxZ(mesh, x0, x1, y0, y1) {
     const x = mesh.pos[i];
     const y = mesh.pos[i + 1];
     if (x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1) z = Math.max(z, mesh.pos[i + 2]);
+  }
+  return z;
+}
+
+function minZ(mesh, x0, x1, y0, y1) {
+  let z = Infinity;
+  for (let i = 0; i < mesh.pos.length; i += 3) {
+    const x = mesh.pos[i];
+    const y = mesh.pos[i + 1];
+    if (x >= x0 - 1 && x <= x1 + 1 && y >= y0 - 1 && y <= y1 + 1) z = Math.min(z, mesh.pos[i + 2]);
   }
   return z;
 }
@@ -123,6 +143,8 @@ assert(parsed.length === 2, 'map extract keeps coast and building, got ' + parse
 assert(parsed[0].geometry.length === 2, 'coastline keeps both nodes');
 assert(parsed[1].tags.name === 'Boat & Co', 'tag entities decode, got ' + parsed[1].tags.name);
 const fromXml = buildShoreModel(parsed, geo, { x: 20, y: 10 }, 500);
-assert(fromXml.shore.pos.length > 0 && fromXml.blocks.pos.length > 0, 'map extract builds a shore and a building');
+assert(fromXml.blocks.pos.length > 0, 'map extract builds a building');
+assert(fromXml.field.sample(20, 40) > 3, 'map extract lifts the land side');
+assert(fromXml.field.sample(20, -20) < 0.25, 'map extract leaves the sea flat');
 
 console.log('shoreGeom tests ok', model.counts, 'trees', model.trees.length);

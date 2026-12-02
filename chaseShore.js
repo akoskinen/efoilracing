@@ -1,11 +1,11 @@
 ////////////////////////////////////////////////////////////
 // chaseShore.js — coastline, skyline and woods in the chase view.
 //
-// One Overpass fetch covers the water around the board. The reply becomes
-// a handful of flat-shaded meshes: a wall along the shore, boxes for
-// buildings, a canopy for the forest, and a row of pines where the trees
-// meet the water. The satellite photo underneath stays as it is. Nothing
-// here is saved with the track.
+// One Overpass fetch covers the water around the board. Buildings, the
+// forest canopy, and the shore pines sit on a land height taken from the
+// coastline. The satellite tiles drape that same height, so the photo
+// rises off the water instead of meeting it at a wall. Nothing here is
+// saved with the track.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -216,7 +216,7 @@ function addTrees(parent, trees, project, ppm) {
     const tree = trees[i];
     const p = project(tree.x, tree.y);
     const k = ppm * tree.scale;
-    t.set(p.x, -p.y, 0);
+    t.set(p.x, -p.y, (tree.z || 0) * ppm);
     s.set(k, k, k);
     m.compose(t, q, s);
     mesh.setMatrixAt(i, m);
@@ -387,6 +387,17 @@ function syncModel(frame) {
   // covers a wider circle and replaces the extract.
   fetchOsm(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
   fetchOverpass(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
+}
+
+/** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */
+export function landHeightAt(x, y) {
+  const field = ready && ready.model && ready.model.field;
+  if (!field || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
+  return field.sample(x, y);
+}
+
+export function landFieldReady() {
+  return !!(ready && ready.model && ready.model.field);
 }
 
 /** Start the fetch while the camera is still tilting down. */

@@ -20,8 +20,8 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
-import { createGroundRenderer, groundQuads } from "./chaseGround.js";
-import { drawChaseShore, requestChaseShore } from "./chaseShore.js";
+import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
+import { drawChaseShore, landFieldReady, landHeightAt, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -853,6 +853,13 @@ function drawChaseGround() {
     pruneGeoTileCache(keep);
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
+    if (landFieldReady()) {
+      const ppm = pixelsPerMeter();
+      quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
+        const m = pixelToTrackMeters(x, y);
+        return landHeightAt(m.x, m.y);
+      });
+    }
   } else {
     updateGeoAttribution(false);
   }

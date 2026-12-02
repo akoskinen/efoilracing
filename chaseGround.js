@@ -3,10 +3,11 @@
 // Positions are camera-relative so city-scale mercator pixels stay precise.
 ////////////////////////////////////////////////////////////
 
-import { viewDepth } from './chaseCam.js';
+import { depthAt, viewDepth } from './chaseCam.js';
 
 const VERT = `
 attribute vec2 a_delta;
+attribute float a_z;
 attribute vec2 a_uv;
 uniform float u_eyeZ;
 uniform vec2 u_f;
@@ -18,7 +19,7 @@ uniform float u_focal;
 uniform vec2 u_view;
 varying vec2 v_uv;
 void main() {
-  vec3 d = vec3(a_delta, -u_eyeZ);
+  vec3 d = vec3(a_delta, a_z - u_eyeZ);
   float vx = dot(d, u_r3);
   float vu = dot(d, u_u3);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
@@ -71,6 +72,7 @@ export function createGroundRenderer(canvas) {
 
   const buf = gl.createBuffer();
   const texOf = new Map();
+  let scratch = new Float32Array(6 * 5);
 
   function texture(img) {
     let tex = texOf.get(img);
@@ -120,32 +122,45 @@ export function createGroundRenderer(canvas) {
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
 
       const posLoc = gl.getAttribLocation(program, 'a_delta');
+      const zLoc = gl.getAttribLocation(program, 'a_z');
       const uvLoc = gl.getAttribLocation(program, 'a_uv');
       gl.enableVertexAttribArray(posLoc);
+      gl.enableVertexAttribArray(zLoc);
       gl.enableVertexAttribArray(uvLoc);
 
       const live = new Set();
-      const data = new Float32Array(6 * 4);
+      const ex = camera.eyeX;
+      const ey = camera.eyeY;
       for (const q of quads) {
         let tex;
         try { tex = texture(q.img); } catch { continue; }
         live.add(q.img);
-        const ex = camera.eyeX;
-        const ey = camera.eyeY;
-        const p = q.pts;
-        const tris = [0, 1, 2, 0, 2, 3];
+        const soup = q.soup || q.pts.length !== 4;
+        const count = soup ? q.pts.length : 6;
+        if (count < 3) continue;
+        const need = count * 5;
+        if (scratch.length < need) scratch = new Float32Array(need);
         let o = 0;
-        for (const i of tris) {
-          data[o++] = p[i].x - ex;
-          data[o++] = p[i].y - ey;
-          data[o++] = p[i].u;
-          data[o++] = p[i].v;
+        const emit = (pt) => {
+          scratch[o++] = pt.x - ex;
+          scratch[o++] = pt.y - ey;
+          scratch[o++] = pt.z || 0;
+          scratch[o++] = pt.u;
+          scratch[o++] = pt.v;
+        };
+        if (soup) {
+          for (let i = 0; i < q.pts.length; i++) emit(q.pts[i]);
+        } else {
+          const p = q.pts;
+          emit(p[0]); emit(p[1]); emit(p[2]);
+          emit(p[0]); emit(p[2]); emit(p[3]);
         }
-        gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 16, 0);
-        gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 16, 8);
+        gl.bufferData(gl.ARRAY_BUFFER, scratch.subarray(0, need), gl.DYNAMIC_DRAW);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 20, 0);
+        gl.vertexAttribPointer(zLoc, 1, gl.FLOAT, false, 20, 8);
+        gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 20, 12);
         gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLES, 0, count);
       }
       forgetUnused(live);
     }
@@ -167,7 +182,7 @@ export function groundQuads(camera, blits) {
     if (depths.every(d => d > near)) {
       // Backdrop tiles span the sharp view too. Sort them behind so the
       // higher zoom paints over them and only the empty horizon shows through.
-      out.push({ img, pts, depth: behind ? 1e9 : Math.min(...depths) });
+      out.push({ img, pts, depth: behind ? 1e9 : Math.min(...depths), behind: !!behind });
       return;
     }
     if (depths.every(d => d <= near) || level >= 6) return;
@@ -184,5 +199,117 @@ export function groundQuads(camera, blits) {
   }
   for (const b of blits) push(b.img, b.dest, b.u0, b.v0, b.u1, b.v1, 0, !!b.behind);
   out.sort((a, b) => b.depth - a.depth);
+  return out;
+}
+
+function mixFront(a, b, near) {
+  const t = (near - a.d) / ((b.d - a.d) || 1);
+  const p = a.p;
+  const q = b.p;
+  return {
+    x: p.x + (q.x - p.x) * t,
+    y: p.y + (q.y - p.y) * t,
+    z: (p.z || 0) + ((q.z || 0) - (p.z || 0)) * t,
+    u: p.u + (q.u - p.u) * t,
+    v: p.v + (q.v - p.v) * t
+  };
+}
+
+/** Keep the part of a triangle that sits in front of the camera. */
+function emitClipped(camera, soup, a, b, c) {
+  const near = 1.5;
+  const src = [a, b, c].map(p => ({ p, d: depthAt(camera, p.x, p.y, p.z || 0) }));
+  if (src.every(s => s.d <= near)) return;
+  let poly;
+  if (src.every(s => s.d > near)) poly = [a, b, c];
+  else {
+    poly = [];
+    for (let i = 0; i < src.length; i++) {
+      const s = src[i];
+      const t = src[(i + 1) % src.length];
+      const sin = s.d > near;
+      const tin = t.d > near;
+      if (sin && tin) poly.push(t.p);
+      else if (sin && !tin) poly.push(mixFront(s, t, near));
+      else if (!sin && tin) {
+        poly.push(mixFront(s, t, near));
+        poly.push(t.p);
+      }
+    }
+  }
+  for (let i = 1; i < poly.length - 1; i++) soup.push(poly[0], poly[i], poly[i + 1]);
+}
+
+function corner(p, u, v) {
+  return {
+    x: p[0].x + (p[1].x - p[0].x) * u + (p[3].x - p[0].x) * v,
+    y: p[0].y + (p[1].y - p[0].y) * u + (p[3].y - p[0].y) * v,
+    u: p[0].u + (p[1].u - p[0].u) * u + (p[3].u - p[0].u) * v,
+    v: p[0].v + (p[1].v - p[0].v) * u + (p[3].v - p[0].v) * v
+  };
+}
+
+/**
+ * Break in-front tiles into a few-metre grid and lift the land side.
+ * `heightAt(x, y)` is metres above the water at a world pixel.
+ * Water samples stay at 0, so the sea in the photo stays flat.
+ */
+export function liftGroundQuads(camera, quads, ppm, heightAt) {
+  if (!camera || !heightAt || !(ppm > 0)) return quads;
+  const out = [];
+  for (const q of quads) {
+    const p = q.pts;
+    if (!p || p.length !== 4) {
+      out.push(q);
+      continue;
+    }
+    const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+    const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
+    const step = Math.max(4, (q.behind ? 28 : 8) * ppm);
+    const cap = q.behind ? 10 : 22;
+    const nx = Math.min(cap, Math.max(1, Math.ceil(across / step)));
+    const ny = Math.min(cap, Math.max(1, Math.ceil(down / step)));
+    const probe = Math.min(8, Math.max(nx, ny, 3));
+    let hit = false;
+    for (let j = 0; j <= probe && !hit; j++) {
+      for (let i = 0; i <= probe; i++) {
+        const pt = corner(p, i / probe, j / probe);
+        if (heightAt(pt.x, pt.y) > 0.08) hit = true;
+      }
+    }
+    if (!hit) {
+      out.push(q);
+      continue;
+    }
+    const cols = nx + 1;
+    const rows = ny + 1;
+    const grid = new Array(cols * rows);
+    for (let j = 0; j < rows; j++) {
+      const v = ny === 0 ? 0 : j / ny;
+      for (let i = 0; i < cols; i++) {
+        const u = nx === 0 ? 0 : i / nx;
+        const pt = corner(p, u, v);
+        pt.z = heightAt(pt.x, pt.y) * ppm;
+        grid[j * cols + i] = pt;
+      }
+    }
+    const soup = [];
+    const clip = !q.behind && q.depth < 500;
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const a = grid[j * cols + i];
+        const b = grid[j * cols + i + 1];
+        const c = grid[(j + 1) * cols + i + 1];
+        const d = grid[(j + 1) * cols + i];
+        if (clip) {
+          emitClipped(camera, soup, a, b, c);
+          emitClipped(camera, soup, a, c, d);
+        } else {
+          soup.push(a, b, c, a, c, d);
+        }
+      }
+    }
+    if (soup.length >= 3) out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind });
+  }
   return out;
 }
