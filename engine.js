@@ -21,6 +21,7 @@ import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads } from "./chaseGround.js";
+import { drawChaseShore, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -6041,6 +6042,18 @@ function gameLoop(timestamp) {
   }
 
   if (!flat) ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  if (isChaseZoom() && hasGeo(currentTrack) && geoCanvasTransform) {
+    const camNow = viewCamera();
+    const shoreFrame = {
+      geo: currentTrack.geo,
+      ppm: pixelsPerMeter(),
+      focus: pixelToTrackMeters(camNow.lx, camNow.ly),
+      project: trackMetersToPixel
+    };
+    if (flat) requestChaseShore(shoreFrame);
+    else drawChaseShore(ctx, camNow, shoreFrame);
+  }
 
   if (intro) {
     ctx.save();

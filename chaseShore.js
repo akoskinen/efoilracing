@@ -1,0 +1,418 @@
+////////////////////////////////////////////////////////////
+// chaseShore.js — coastline, skyline and woods in the chase view.
+//
+// One Overpass fetch covers the water around the board. The reply becomes
+// a handful of flat-shaded meshes: a wall along the shore, boxes for
+// buildings, a canopy for the forest, and a row of pines where the trees
+// meet the water. The satellite photo underneath stays as it is. Nothing
+// here is saved with the track.
+////////////////////////////////////////////////////////////
+
+import * as THREE from './lib/three/three.module.min.js';
+import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
+import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
+
+const SERVERS = [
+  'https://overpass.openstreetmap.fr/api/interpreter',
+  'https://overpass-api.de/api/interpreter'
+];
+// The map call is the fallback when Overpass is busy. A smaller box keeps
+// the download to a few megabytes; the window slides as the board moves.
+const OSM_MAP = 'https://api.openstreetmap.org/api/0.6/map';
+const OSM_RADIUS_M = 480;
+const RELOAD_M = 650;
+const RETRY_MS = 20000;
+
+let view = null;
+let failed = false;
+let job = null;
+let ready = null;
+let gpu = null;
+let gpuSig = '';
+let retryAt = 0;
+let genCounter = 0;
+
+function setup() {
+  if (view || failed) return view;
+  try {
+    const canvas = document.createElement('canvas');
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: true,
+      premultipliedAlpha: false
+    });
+    renderer.setPixelRatio(1);
+    renderer.setClearColor(0x000000, 0);
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x0c1a22, 80, 800);
+    scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x6d6458, 1.55));
+    const sun = new THREE.DirectionalLight(0xfff4e4, 1.35);
+    sun.position.set(0.45, 0.25, 0.85);
+    scene.add(sun);
+    const camera = new THREE.PerspectiveCamera();
+    camera.matrixAutoUpdate = false;
+    camera.matrixWorldAutoUpdate = false;
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      view = null;
+      gpu = null;
+      gpuSig = '';
+    });
+    view = { renderer, scene, camera };
+    return view;
+  } catch (err) {
+    console.warn('Chase shore: WebGL unavailable', err);
+    failed = true;
+    return null;
+  }
+}
+
+function setCamera(cam, near, far) {
+  const { camera } = view;
+  const bw = cam.viewW;
+  const bh = cam.viewH;
+  const ex = cam.eyeX;
+  const ey = -cam.eyeY;
+  const ez = cam.eyeZ;
+  const r = [cam.r3[0], -cam.r3[1], cam.r3[2]];
+  const u = [cam.u3[0], -cam.u3[1], cam.u3[2]];
+  const back = [-cam.fx * cam.sp, cam.fy * cam.sp, cam.cp];
+  const t = (v) => -(v[0] * ex + v[1] * ey + v[2] * ez);
+  camera.matrixWorldInverse.set(
+    r[0], r[1], r[2], t(r),
+    u[0], u[1], u[2], t(u),
+    back[0], back[1], back[2], t(back),
+    0, 0, 0, 1
+  );
+  camera.matrixWorld.copy(camera.matrixWorldInverse).invert();
+  camera.matrix.copy(camera.matrixWorld);
+  const a = 2 * cam.f / bw;
+  const cy = 2 * cam.f / bh;
+  camera.projectionMatrix.set(
+    a, 0, 0, 0,
+    0, cy, 0, 0,
+    0, 0, -(far + near) / (far - near), -2 * far * near / (far - near),
+    0, 0, -1, 0
+  );
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+function geometryFrom(mesh, project, ppm) {
+  const n = mesh.pos.length / 3;
+  const pos = new Float32Array(n * 3);
+  const nrm = new Float32Array(n * 3);
+  const col = new Float32Array(mesh.col);
+  for (let i = 0; i < n; i++) {
+    const p = project(mesh.pos[i * 3], mesh.pos[i * 3 + 1]);
+    pos[i * 3] = p.x;
+    pos[i * 3 + 1] = -p.y;
+    pos[i * 3 + 2] = mesh.pos[i * 3 + 2] * ppm;
+    const nx = mesh.nrm[i * 3];
+    const ny = -mesh.nrm[i * 3 + 1];
+    const nz = mesh.nrm[i * 3 + 2];
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nrm[i * 3] = nx / len;
+    nrm[i * 3 + 1] = ny / len;
+    nrm[i * 3 + 2] = nz / len;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return geo;
+}
+
+function addMesh(parent, mesh, project, ppm, transparent) {
+  if (mesh.pos.length < 9) return null;
+  const geo = geometryFrom(mesh, project, ppm);
+  const mat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    transparent: !!transparent,
+    opacity: transparent ? 0.2 : 1,
+    depthWrite: !transparent,
+    fog: true
+  });
+  const obj = new THREE.Mesh(geo, mat);
+  obj.frustumCulled = false;
+  if (transparent) obj.renderOrder = 2;
+  parent.push(obj);
+  return obj;
+}
+
+function pineGeometry() {
+  const pos = [];
+  const nrm = [];
+  const col = [];
+  const trunk = [0.34, 0.24, 0.14];
+  const leaf = [0.20, 0.46, 0.26];
+  const sides = 7;
+
+  function face(a, b, c, color) {
+    const ux = b[0] - a[0];
+    const uy = b[1] - a[1];
+    const uz = b[2] - a[2];
+    const vx = c[0] - a[0];
+    const vy = c[1] - a[1];
+    const vz = c[2] - a[2];
+    let x = uy * vz - uz * vy;
+    let y = uz * vx - ux * vz;
+    let z = ux * vy - uy * vx;
+    const len = Math.hypot(x, y, z) || 1;
+    x /= len;
+    y /= len;
+    z /= len;
+    for (const p of [a, b, c]) {
+      pos.push(p[0], p[1], p[2]);
+      nrm.push(x, y, z);
+      col.push(color[0], color[1], color[2]);
+    }
+  }
+
+  const trunkR = 0.24;
+  const trunkH = 3.3;
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2;
+    const a1 = ((i + 1) / sides) * Math.PI * 2;
+    const x0 = Math.cos(a0) * trunkR;
+    const y0 = Math.sin(a0) * trunkR;
+    const x1 = Math.cos(a1) * trunkR;
+    const y1 = Math.sin(a1) * trunkR;
+    face([x0, y0, 0], [x1, y1, 0], [x1, y1, trunkH], trunk);
+    face([x0, y0, 0], [x1, y1, trunkH], [x0, y0, trunkH], trunk);
+  }
+
+  const crownR = 3.3;
+  const baseZ = 5.5;
+  const tipZ = 22;
+  const tip = [0, 0, tipZ];
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2;
+    const a1 = ((i + 1) / sides) * Math.PI * 2;
+    const p0 = [Math.cos(a0) * crownR, Math.sin(a0) * crownR, baseZ];
+    const p1 = [Math.cos(a1) * crownR, Math.sin(a1) * crownR, baseZ];
+    face(p0, p1, tip, leaf);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return geo;
+}
+
+function addTrees(parent, trees, project, ppm) {
+  if (!trees.length) return;
+  const geo = pineGeometry();
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: true });
+  const mesh = new THREE.InstancedMesh(geo, mat, trees.length);
+  mesh.frustumCulled = false;
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const s = new THREE.Vector3();
+  const t = new THREE.Vector3();
+  const color = new THREE.Color();
+  for (let i = 0; i < trees.length; i++) {
+    const tree = trees[i];
+    const p = project(tree.x, tree.y);
+    const k = ppm * tree.scale;
+    t.set(p.x, -p.y, 0);
+    s.set(k, k, k);
+    m.compose(t, q, s);
+    mesh.setMatrixAt(i, m);
+    color.setRGB(tree.shade, tree.shade, tree.shade);
+    mesh.setColorAt(i, color);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  parent.push(mesh);
+}
+
+function dropGpu() {
+  if (!view || !gpu) {
+    gpu = null;
+    gpuSig = '';
+    return;
+  }
+  for (const obj of gpu) {
+    view.scene.remove(obj);
+    obj.geometry.dispose();
+    obj.material.dispose();
+  }
+  gpu = null;
+  gpuSig = '';
+}
+
+function projectSig(project) {
+  const a = project(0, 0);
+  const b = project(100, 0);
+  const c = project(0, 100);
+  return [a.x, a.y, b.x, b.y, c.x, c.y].map(v => v.toFixed(2)).join(',');
+}
+
+function ensureGpu(frame, model) {
+  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}`;
+  if (gpu && gpuSig === sig) return;
+  if (!setup()) return;
+  dropGpu();
+  const made = [];
+  addMesh(made, model.shore, frame.project, frame.ppm, false);
+  addMesh(made, model.woods, frame.project, frame.ppm, false);
+  addMesh(made, model.blocks, frame.project, frame.ppm, false);
+  addMesh(made, model.pads, frame.project, frame.ppm, true);
+  addTrees(made, model.trees, frame.project, frame.ppm);
+  for (const obj of made) view.scene.add(obj);
+  gpu = made;
+  gpuSig = sig;
+}
+
+function originKey(geo) {
+  return `${geo.origin.lat.toFixed(5)},${geo.origin.lng.toFixed(5)},${geo.rotationDeg || 0}`;
+}
+
+function bboxAround(lat, lng, radiusM) {
+  const dLat = radiusM / 111320;
+  const dLng = radiusM / (111320 * Math.cos(lat * Math.PI / 180));
+  return [lng - dLng, lat - dLat, lng + dLng, lat + dLat];
+}
+
+async function fetchOverpass(geo, center) {
+  const r = SHORE_RADIUS_M;
+  const around = `(around:${r},${center.lat},${center.lng})`;
+  const q = `[out:json][timeout:20];(` +
+    `way["natural"="coastline"]${around};` +
+    `way["place"~"^(island|islet)$"]${around};` +
+    `way["natural"="water"]${around};` +
+    `way["landuse"="forest"]${around};` +
+    `way["natural"~"^(wood|scrub)$"]${around};` +
+    `way["building"]${around};` +
+    `);out tags geom;`;
+  const attempts = SERVERS.map(async url => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: new URLSearchParams({ data: q }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) throw new Error('shore ' + res.status);
+    const json = await res.json();
+    const focus = latLngToMeters(geo, center.lat, center.lng);
+    return {
+      model: buildShoreModel(json.elements || [], geo, focus, r),
+      radius: r,
+      source: 'overpass'
+    };
+  });
+  return Promise.any(attempts);
+}
+
+async function fetchOsmBox(lat, lng, radiusM, depth) {
+  const bbox = bboxAround(lat, lng, radiusM).map(n => n.toFixed(6)).join(',');
+  const res = await fetch(`${OSM_MAP}?bbox=${bbox}`, { signal: AbortSignal.timeout(20000) });
+  if (res.status === 400 && depth < 2 && radiusM > 240) {
+    const text = await res.text();
+    if (!/too many nodes/i.test(text)) throw new Error('shore ' + text.slice(0, 80));
+    const half = radiusM / 2;
+    const dLat = half / 111320;
+    const dLng = half / (111320 * Math.cos(lat * Math.PI / 180));
+    const parts = await Promise.all([
+      fetchOsmBox(lat + dLat, lng - dLng, half, depth + 1),
+      fetchOsmBox(lat + dLat, lng + dLng, half, depth + 1),
+      fetchOsmBox(lat - dLat, lng - dLng, half, depth + 1),
+      fetchOsmBox(lat - dLat, lng + dLng, half, depth + 1)
+    ]);
+    return parts.flat();
+  }
+  if (!res.ok) throw new Error('shore map ' + res.status);
+  return osmMapToElements(await res.text());
+}
+
+async function fetchOsm(geo, center) {
+  const elements = await fetchOsmBox(center.lat, center.lng, OSM_RADIUS_M, 0);
+  const seen = new Set();
+  const unique = [];
+  for (const el of elements) {
+    if (el.id && seen.has(el.id)) continue;
+    if (el.id) seen.add(el.id);
+    unique.push(el);
+  }
+  const focus = latLngToMeters(geo, center.lat, center.lng);
+  return {
+    model: buildShoreModel(unique, geo, focus, OSM_RADIUS_M + 40),
+    radius: OSM_RADIUS_M,
+    source: 'osm'
+  };
+}
+
+function syncModel(frame) {
+  const ll = metersToLatLng(frame.geo, frame.focus.x, frame.focus.y);
+  const key = originKey(frame.geo);
+  if (ready && ready.key !== key) {
+    ready = null;
+    dropGpu();
+  }
+  const keep = ready ? Math.min(RELOAD_M, ready.radius * 0.42) : RELOAD_M;
+  if (ready && ready.key === key && haversineMeters(ll, ready.center) < keep) {
+    ensureGpu(frame, ready.model);
+    return;
+  }
+  if (job && job.key === key && haversineMeters(ll, job.center) < 220) return;
+  if (retryAt && performance.now() < retryAt) return;
+  const gen = ++genCounter;
+  const center = { lat: ll.lat, lng: ll.lng };
+  job = { gen, key, center, pending: 2 };
+  const adopt = (loaded) => {
+    if (!job || job.gen !== gen) return;
+    if (ready && ready.loadGen === gen && ready.radius >= loaded.radius) return;
+    ready = { key, center, model: loaded.model, radius: loaded.radius, loadGen: gen };
+    gpuSig = '';
+    retryAt = 0;
+    const c = loaded.model.counts;
+    console.info(
+      `Chase shore (${loaded.source}): ${c.coasts} coasts, ${c.islands} islands, ${c.buildings} buildings, ${c.forests} woods, ${c.trees} trees`
+    );
+  };
+  const settle = (loaded, err) => {
+    if (!job || job.gen !== gen) return;
+    if (loaded) adopt(loaded);
+    job.pending -= 1;
+    if (job.pending > 0) return;
+    if (!ready || ready.loadGen !== gen) {
+      retryAt = performance.now() + RETRY_MS;
+      console.warn('Chase shore unavailable', err);
+    }
+    job = null;
+  };
+  // The map extract is the reliable path. Overpass, when it answers,
+  // covers a wider circle and replaces the extract.
+  fetchOsm(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
+  fetchOverpass(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
+}
+
+/** Start the fetch while the camera is still tilting down. */
+export function requestChaseShore(frame) {
+  if (!frame?.geo || !(frame.ppm > 0) || !frame.focus) return;
+  try { syncModel(frame); } catch (err) { console.warn('Chase shore', err); }
+}
+
+/** Draw the loaded shore into the game canvas. Safe to call every frame. */
+export function drawChaseShore(ctx, cam, frame) {
+  requestChaseShore(frame);
+  if (!ready || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
+  const gl = setup();
+  if (!gl) return;
+  const { renderer, scene, camera } = gl;
+  const ppm = frame.ppm;
+  scene.fog.near = 70 * ppm;
+  scene.fog.far = 820 * ppm;
+  const near = Math.max(0.6 * ppm, 0.5);
+  const far = Math.max(near * 4, 3200 * ppm);
+  if (renderer.domElement.width !== cam.viewW || renderer.domElement.height !== cam.viewH) {
+    renderer.setSize(cam.viewW, cam.viewH, false);
+  }
+  setCamera(cam, near, far);
+  renderer.setViewport(0, 0, cam.viewW, cam.viewH);
+  renderer.setScissorTest(false);
+  renderer.render(scene, camera);
+  ctx.drawImage(renderer.domElement, 0, 0, cam.viewW, cam.viewH);
+}
