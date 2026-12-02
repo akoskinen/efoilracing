@@ -11,11 +11,13 @@
 
 import { latLngToMeters } from './trackSchema.js';
 
-// How the land leaves the water. The run is long enough for four or five
-// samples, so the photo reads as a bank instead of a corner.
+// How the land leaves the water. A strip just inland of the line stays at
+// sea level, so the water in the photo is not pulled up onto the bank.
+// The run after that is long enough for several samples.
 const BANK_H = 4.5;
 const BANK_RUN = 26;
-const WATER_BAND = 22;
+const BANK_INSET = 8;
+const WATER_BAND = 36;
 const ISLAND_MAX_AREA = 1.2e6;
 const WATER_MIN_AREA = 400;
 const FOREST_H = 14;
@@ -452,10 +454,10 @@ function insideRing(p, ring) {
 }
 
 /**
- * Land height in meters. Water stays at 0. Inland of a shore the ground
- * climbs to BANK_H across BANK_RUN, then holds. Open coasts are extended
- * to the edge of the grid so the plateau cannot leak around a way end
- * into the sea. Lakes are stamped back to 0 after the slopes.
+ * Land height in meters. Water stays at 0. Inland of a real shoreline the
+ * ground climbs to BANK_H across BANK_RUN, then holds. Rays stop when they
+ * meet water, and open coasts are not extended, so a bay is not filled in
+ * with a false bank.
  */
 function buildLandField(coasts, islands, waters, cx, cy, radius) {
   if (!coasts.length && !islands.length && !waters.length) {
@@ -490,60 +492,46 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
     mask[i] = 1;
   }
 
-  function stamp(a, b, landLeft) {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 0.2) return;
-    const lx = -dy / len;
-    const ly = dx / len;
-    const landSign = landLeft ? 1 : -1;
-    const step = cell * 0.45;
-    const steps = Math.max(1, Math.ceil(len / step));
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      const x = a.x + dx * t;
-      const y = a.y + dy * t;
-      for (let off = 0; off <= WATER_BAND; off += step) {
-        paintWater(x - lx * landSign * off, y - ly * landSign * off);
-      }
-      for (let off = step; off <= BANK_RUN + cell; off += step) {
-        paintLand(x + lx * landSign * off, y + ly * landSign * off, BANK_H * smoothstep01(off / BANK_RUN));
-      }
-    }
-  }
-
-  function stampLine(line, closed, landLeft) {
-    const count = closed ? line.length : line.length - 1;
-    for (let i = 0; i < count; i++) stamp(line[i], line[(i + 1) % line.length], landLeft);
-  }
-
-  function extend(line, landLeft) {
-    if (line.length < 2) return;
-    const reach = span * 2;
-    // The start is extended backward, so the left-hand side flips.
-    shoot(line[0], line[1], !landLeft);
-    shoot(line[line.length - 1], line[line.length - 2], landLeft);
-    function shoot(from, toward, left) {
-      let dx = from.x - toward.x;
-      let dy = from.y - toward.y;
-      const len = Math.hypot(dx, dy) || 1;
-      dx /= len;
-      dy /= len;
-      stamp(from, { x: from.x + dx * reach, y: from.y + dy * reach }, left);
-    }
-  }
-
-  for (const line of coasts) stampLine(line, false, true);
+  const lines = [];
+  for (const line of coasts) lines.push({ line, closed: false, landLeft: true });
   for (const ring of islands) {
-    if (ring.length < 3) continue;
-    stampLine(ring, true, shoelace(ring) > 0);
+    if (ring.length >= 3) lines.push({ line: ring, closed: true, landLeft: shoelace(ring) > 0 });
   }
   for (const ring of waters) {
-    if (ring.length < 3) continue;
-    stampLine(ring, true, shoelace(ring) < 0);
+    if (ring.length >= 3) lines.push({ line: ring, closed: true, landLeft: shoelace(ring) < 0 });
   }
-  for (const line of coasts) extend(line, true);
+
+  function eachSample(fn) {
+    const step = cell * 0.45;
+    for (const item of lines) {
+      const line = item.line;
+      const count = item.closed ? line.length : line.length - 1;
+      for (let i = 0; i < count; i++) {
+        const a = line[i];
+        const b = line[(i + 1) % line.length];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.2) continue;
+        const lx = -dy / len;
+        const ly = dx / len;
+        const landSign = item.landLeft ? 1 : -1;
+        const steps = Math.max(1, Math.ceil(len / step));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          fn(a.x + dx * t, a.y + dy * t, lx, ly, landSign);
+        }
+      }
+    }
+  }
+
+  // Lock the sea side first, including the shoreline itself.
+  eachSample((x, y, lx, ly, landSign) => {
+    const step = cell * 0.45;
+    for (let off = 0; off <= WATER_BAND; off += step) {
+      paintWater(x - lx * landSign * off, y - ly * landSign * off);
+    }
+  });
 
   function fillWater(ring) {
     if (ring.length < 3) return;
@@ -574,34 +562,29 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
   }
   for (const ring of waters) fillWater(ring);
 
-  const queue = [];
-  for (let i = 0; i < mask.length; i++) if (mask[i] === 2) queue.push(i);
-  let head = 0;
-  while (head < queue.length) {
-    const i = queue[head++];
-    const ix = i % n;
-    const iy = (i / n) | 0;
-    if (ix > 0 && mask[i - 1] === 0) {
-      mask[i - 1] = 2;
-      height[i - 1] = BANK_H;
-      queue.push(i - 1);
+  // Raise only the land side of a real shore. A ray that meets the sea stops,
+  // so it cannot cross a peninsula and lift the water beyond it.
+  const rise = BANK_RUN + BANK_INSET;
+  const far = Math.min(span, 320);
+  eachSample((x, y, lx, ly, landSign) => {
+    const step = cell * 0.45;
+    let seenLand = false;
+    for (let off = BANK_INSET; off <= far; off += step) {
+      const px = x + lx * landSign * off;
+      const py = y + ly * landSign * off;
+      const i = at(ixOf(px), iyOf(py));
+      if (i < 0) break;
+      if (mask[i] === 1) {
+        // The shoreline cell can overlap the first land sample. Skip that,
+        // then stop when a later sample meets the sea or a lake.
+        if (seenLand) break;
+        continue;
+      }
+      seenLand = true;
+      const hgt = off >= rise ? BANK_H : BANK_H * smoothstep01((off - BANK_INSET) / BANK_RUN);
+      paintLand(px, py, hgt);
     }
-    if (ix + 1 < n && mask[i + 1] === 0) {
-      mask[i + 1] = 2;
-      height[i + 1] = BANK_H;
-      queue.push(i + 1);
-    }
-    if (iy > 0 && mask[i - n] === 0) {
-      mask[i - n] = 2;
-      height[i - n] = BANK_H;
-      queue.push(i - n);
-    }
-    if (iy + 1 < n && mask[i + n] === 0) {
-      mask[i + n] = 2;
-      height[i + n] = BANK_H;
-      queue.push(i + n);
-    }
-  }
+  });
 
   function heightAt(ix, iy) {
     const i = at(ix, iy);
@@ -610,6 +593,10 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
 
   function sample(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    // A point on a water cell is exactly sea level. Blending it with the
+    // bank would tilt the water in the photo.
+    const here = at(ixOf(x), iyOf(y));
+    if (here < 0 || mask[here] !== 2 || !(height[here] > 0)) return 0;
     const gx = (x - originX) / cell - 0.5;
     const gy = (y - originY) / cell - 0.5;
     const x0 = Math.floor(gx);
@@ -622,8 +609,8 @@ function buildLandField(coasts, islands, waters, cx, cy, radius) {
     const h11 = heightAt(x0 + 1, y0 + 1);
     let v = (h00 * (1 - tx) + h10 * tx) * (1 - ty) + (h01 * (1 - tx) + h11 * tx) * ty;
     const edge = Math.min(x - originX, originX + n * cell - x, y - originY, originY + n * cell - y);
-    if (edge < 48) v *= smoothstep01(edge / 48);
-    return v;
+    if (edge < 48) v *= smoothstep01(Math.max(0, edge) / 48);
+    return v > 0.05 ? v : 0;
   }
 
   return { sample };

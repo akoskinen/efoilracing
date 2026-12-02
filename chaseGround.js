@@ -240,6 +240,47 @@ function emitClipped(camera, soup, a, b, c) {
   for (let i = 1; i < poly.length - 1; i++) soup.push(poly[0], poly[i], poly[i + 1]);
 }
 
+function atSeaLevel(a, b) {
+  const denom = a.h - b.h;
+  const t = Math.abs(denom) < 1e-6 ? 0 : a.h / denom;
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: 0,
+    h: 0,
+    u: a.u + (b.u - a.u) * t,
+    v: a.v + (b.v - a.v) * t
+  };
+}
+
+/** Split a triangle on the waterline so the sea stays a flat plane. */
+function emitBankTri(camera, soup, a, b, c, clip) {
+  const tri = [a, b, c];
+  const land = [];
+  const water = [];
+  for (let i = 0; i < 3; i++) {
+    const p = tri[i];
+    const q = tri[(i + 1) % 3];
+    const pLand = p.h > 0.02;
+    const qLand = q.h > 0.02;
+    if (pLand) land.push(p);
+    else water.push(p.z ? { ...p, z: 0, h: 0 } : p);
+    if (pLand !== qLand) {
+      const mid = atSeaLevel(p, q);
+      land.push(mid);
+      water.push(mid);
+    }
+  }
+  const fan = (poly) => {
+    for (let i = 1; i < poly.length - 1; i++) {
+      if (clip) emitClipped(camera, soup, poly[0], poly[i], poly[i + 1]);
+      else soup.push(poly[0], poly[i], poly[i + 1]);
+    }
+  };
+  fan(water);
+  fan(land);
+}
+
 function corner(p, u, v) {
   return {
     x: p[0].x + (p[1].x - p[0].x) * u + (p[3].x - p[0].x) * v,
@@ -265,8 +306,8 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
     }
     const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
     const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
-    const step = Math.max(4, (q.behind ? 28 : 8) * ppm);
-    const cap = q.behind ? 10 : 22;
+    const step = Math.max(4, (q.behind ? 24 : 4) * ppm);
+    const cap = q.behind ? 12 : 28;
     const nx = Math.min(cap, Math.max(1, Math.ceil(across / step)));
     const ny = Math.min(cap, Math.max(1, Math.ceil(down / step)));
     const probe = Math.min(8, Math.max(nx, ny, 3));
@@ -289,7 +330,9 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
       for (let i = 0; i < cols; i++) {
         const u = nx === 0 ? 0 : i / nx;
         const pt = corner(p, u, v);
-        pt.z = heightAt(pt.x, pt.y) * ppm;
+        pt.h = heightAt(pt.x, pt.y);
+        if (pt.h < 0.05) pt.h = 0;
+        pt.z = pt.h * ppm;
         grid[j * cols + i] = pt;
       }
     }
@@ -301,12 +344,8 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
         const b = grid[j * cols + i + 1];
         const c = grid[(j + 1) * cols + i + 1];
         const d = grid[(j + 1) * cols + i];
-        if (clip) {
-          emitClipped(camera, soup, a, b, c);
-          emitClipped(camera, soup, a, c, d);
-        } else {
-          soup.push(a, b, c, a, c, d);
-        }
+        emitBankTri(camera, soup, a, b, c, clip);
+        emitBankTri(camera, soup, a, c, d, clip);
       }
     }
     if (soup.length >= 3) out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind });
