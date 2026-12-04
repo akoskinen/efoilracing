@@ -6056,9 +6056,9 @@ function gameLoop(timestamp) {
     drawChaseHorizonFade();
   }
 
-  if (!flat) ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
 
-  if (isChaseZoom() && hasGeo(currentTrack) && geoCanvasTransform) {
+  if (hasGeo(currentTrack) && geoCanvasTransform) {
     const camNow = viewCamera();
     const shoreFrame = {
       geo: currentTrack.geo,
@@ -6067,11 +6067,10 @@ function gameLoop(timestamp) {
       project: trackMetersToPixel
     };
     shoreFrame.tiles = chaseTileBlits;
-    if (flat) requestChaseShore(shoreFrame);
-    else {
-      drawChaseShore(ctx, camNow, shoreFrame);
-      drawChaseHorizonFade();
-    }
+    // Chase, race zoom, and the overhead views. The mesh has to be in the
+    // wide camera too, or the city looks like it stops at the beach.
+    drawChaseShore(ctx, camNow, shoreFrame);
+    if (!flat) drawChaseHorizonFade();
   }
 
   if (intro) {

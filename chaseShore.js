@@ -11,7 +11,7 @@
 import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
-import { addHelsinkiMeshes, helsinkiEpoch, noteHelsinkiFocus } from './helsinkiMesh.js';
+import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus } from './helsinkiMesh.js';
 
 const SERVERS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -22,6 +22,10 @@ const SERVERS = [
 const OSM_MAP = 'https://api.openstreetmap.org/api/0.6/map';
 const OSM_RADIUS_M = 480;
 const RELOAD_M = 650;
+// The scenery fetch stays close. This wider coast is only for cutting the
+// reality mesh off the water, so a distant shore does not grow dark blobs
+// while the rider is still looking at it from the beach.
+const CLIP_RADIUS_M = 4200;
 const RETRY_MS = 20000;
 
 let view = null;
@@ -245,8 +249,11 @@ function dropGpu() {
   }
   for (const obj of gpu) {
     view.scene.remove(obj);
+    // City patches keep their geometry. The next frame puts the same
+    // object back, and a zoom or a new coast field builds a fresh one.
+    if (obj.userData.keepMap) continue;
     obj.geometry.dispose();
-    if (obj.material.map && !obj.userData.keepMap) obj.material.map.dispose();
+    if (obj.material.map) obj.material.map.dispose();
     obj.material.dispose();
   }
   gpu = null;
@@ -471,13 +478,17 @@ function updateTerrainPaint(blits) {
 
 function ensureGpu(frame, model) {
   const city = helsinkiEpoch();
-  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${city}`;
+  // The drawn disc follows the rider. A tenth of a degree is about 100 m,
+  // so the scene is not rebuilt on every frame of a ride.
+  const follow = city ? `|${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lat.toFixed(3)},${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lng.toFixed(3)}` : '';
+  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${city}${follow}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
   dropGpu();
   const made = [];
   if (city) {
-    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, model && model.field);
+    const mask = (clip && clip.field) || (model && model.field);
+    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, mask);
   } else if (model) {
     addTerrain(made, model.field, frame.project, frame.ppm);
     addMesh(made, model.shore, frame.project, frame.ppm, false);
@@ -534,20 +545,20 @@ async function fetchOverpass(geo, center, elevationP) {
   return Promise.any(attempts);
 }
 
-async function fetchOsmBox(lat, lng, radiusM, depth) {
+async function fetchOsmBox(lat, lng, radiusM, depth, maxDepth = 2) {
   const bbox = bboxAround(lat, lng, radiusM).map(n => n.toFixed(6)).join(',');
   const res = await fetch(`${OSM_MAP}?bbox=${bbox}`, { signal: AbortSignal.timeout(20000) });
-  if (res.status === 400 && depth < 2 && radiusM > 240) {
+  if (res.status === 400 && depth < maxDepth && radiusM > 240) {
     const text = await res.text();
     if (!/too many nodes/i.test(text)) throw new Error('shore ' + text.slice(0, 80));
     const half = radiusM / 2;
     const dLat = half / 111320;
     const dLng = half / (111320 * Math.cos(lat * Math.PI / 180));
     const parts = await Promise.all([
-      fetchOsmBox(lat + dLat, lng - dLng, half, depth + 1),
-      fetchOsmBox(lat + dLat, lng + dLng, half, depth + 1),
-      fetchOsmBox(lat - dLat, lng - dLng, half, depth + 1),
-      fetchOsmBox(lat - dLat, lng + dLng, half, depth + 1)
+      fetchOsmBox(lat + dLat, lng - dLng, half, depth + 1, maxDepth),
+      fetchOsmBox(lat + dLat, lng + dLng, half, depth + 1, maxDepth),
+      fetchOsmBox(lat - dLat, lng - dLng, half, depth + 1, maxDepth),
+      fetchOsmBox(lat - dLat, lng + dLng, half, depth + 1, maxDepth)
     ]);
     return parts.flat();
   }
@@ -573,9 +584,75 @@ async function fetchOsm(geo, center, elevationP) {
   };
 }
 
+let clip = null;
+let clipJob = null;
+let clipGen = 0;
+let clipRetryAt = 0;
+
+async function fetchCoastMask(geo, center) {
+  const r = CLIP_RADIUS_M;
+  const around = `(around:${r},${center.lat},${center.lng})`;
+  const q = `[out:json][timeout:25];(` +
+    `way["natural"="coastline"]${around};` +
+    `way["place"~"^(island|islet)$"]${around};` +
+    `way["natural"="water"]${around};` +
+    `way["man_made"~"^(breakwater|groyne|pier)$"]${around};` +
+    `way["waterway"="dock"]${around};` +
+    `);out tags geom;`;
+  const focus = latLngToMeters(geo, center.lat, center.lng);
+  try {
+    const attempts = SERVERS.map(async url => {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: new URLSearchParams({ data: q }),
+        signal: AbortSignal.timeout(20000)
+      });
+      if (!res.ok) throw new Error('coast mask ' + res.status);
+      const json = await res.json();
+      return buildShoreModel(json.elements || [], geo, focus, r, null).field;
+    });
+    return await Promise.any(attempts);
+  } catch (err) {
+    // The map extract is smaller, so this fallback covers the near ride
+    // when Overpass is refusing the wide query.
+    const elements = await fetchOsmBox(center.lat, center.lng, 1800, 0, 2);
+    return buildShoreModel(elements, geo, focus, 1800, null).field;
+  }
+}
+
+function ensureClip(frame, ll) {
+  if (!helsinkiCovers(ll.lat, ll.lng)) {
+    if (clip) {
+      clip = null;
+      gpuSig = '';
+    }
+    return;
+  }
+  const key = originKey(frame.geo);
+  if (clip && clip.key === key && haversineMeters(ll, clip.center) < 1600) return;
+  if (clipJob && clipJob.key === key && haversineMeters(ll, clipJob.center) < 400) return;
+  if (performance.now() < clipRetryAt) return;
+  const gen = ++clipGen;
+  const center = { lat: ll.lat, lng: ll.lng };
+  clipJob = { gen, key, center };
+  fetchCoastMask(frame.geo, center).then(field => {
+    if (!clipJob || clipJob.gen !== gen || !field) return;
+    clip = { key, center, field };
+    clipJob = null;
+    gpuSig = '';
+  }).catch(err => {
+    if (!clipJob || clipJob.gen !== gen) return;
+    clipJob = null;
+    clipRetryAt = performance.now() + 15000;
+    console.warn('Helsinki coast mask', err);
+  });
+}
+
 function syncModel(frame) {
   const ll = metersToLatLng(frame.geo, frame.focus.x, frame.focus.y);
   noteHelsinkiFocus(ll.lat, ll.lng);
+  ensureClip(frame, ll);
   const key = originKey(frame.geo);
   if (ready && ready.key !== key) {
     ready = null;
@@ -658,7 +735,10 @@ export function drawChaseShore(ctx, cam, frame) {
   scene.fog.near = 70 * ppm;
   scene.fog.far = 820 * ppm;
   const near = Math.max(0.6 * ppm, 0.5);
-  const far = Math.max(near * 4, 3200 * ppm);
+  // The wide camera looks several kilometres. The mesh has to stay in
+  // frame there, or the city ends in a hard edge while the photo continues.
+  const reach = helsinkiEpoch() ? 8000 : 3200;
+  const far = Math.max(near * 4, reach * ppm);
   if (renderer.domElement.width !== cam.viewW || renderer.domElement.height !== cam.viewH) {
     renderer.setSize(cam.viewW, cam.viewH, false);
   }

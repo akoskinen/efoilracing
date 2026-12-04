@@ -1,10 +1,10 @@
 ////////////////////////////////////////////////////////////
 // helsinkiMesh.js — City of Helsinki 2017 reality mesh.
 //
-// The mesh is the photogrammetry model of the city (about 7.5 cm imagery,
-// CC BY 4.0), bundled for the shore around Tuorinniemi. Patches load
+// The mesh is the photogrammetry model of the city (CC BY 4.0), bundled
+// across the shore and the districts around Tuorinniemi. Patches load
 // around the rider, so the model continues as you ride instead of
-// stopping at the first tile. Triangles over the water are left out.
+// stopping at the first kilometre. Triangles over the water are left out.
 // The city host does not send CORS headers, which is why the tiles
 // live in data/helsinki/.
 ////////////////////////////////////////////////////////////
@@ -27,11 +27,12 @@ const E6 = E4 * E2;
 const LON0 = 25 * Math.PI / 180;
 const FALSE_E = 25500000;
 
-// Tiles are fetched around the rider and kept, so riding along the shore
-// pulls in the next patch instead of stopping at the first one.
-const FETCH_M = 1100;
-const DRAW_M = 1500;
-const COVER_M = 700;
+// Fetch ahead of the rider and draw a wide enough disc that the chase
+// view and the 5 km overview stay on the mesh. Past the last bundled
+// tile the short bank comes back.
+const FETCH_M = 4200;
+const DRAW_M = 3600;
+const COVER_M = 900;
 
 let manifest = null;
 let manifestP = null;
@@ -102,6 +103,11 @@ export function gk25ToLatLng(east, north) {
 
 function coarseHit(lat, lng) {
   return inBox(lat, lng, COARSE, 0);
+}
+
+/** The ride is inside the city the reality mesh was published for. */
+export function helsinkiCovers(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && coarseHit(lat, lng);
 }
 
 function partPlace(part) {
@@ -201,15 +207,14 @@ function queueNear(lat, lng) {
   }
   if (!want.length) return;
   want.sort((a, b) => partDist(a, lat, lng) - partDist(b, lat, lng));
-  mapPool(want, 6, async part => {
+  // One file at a time per worker. A bin and its photo requested together
+  // fill the browser's per-host limit and the rest of the city never starts.
+  mapPool(want, 4, async part => {
     try {
-      const [buf, img] = await Promise.all([
-        fetch(BASE + part.file).then(r => {
-          if (!r.ok) throw new Error('mesh bin ' + part.file);
-          return r.arrayBuffer();
-        }),
-        loadImage(BASE + part.tex)
-      ]);
+      const res = await fetch(BASE + part.file);
+      if (!res.ok) throw new Error('mesh bin ' + part.file);
+      const buf = await res.arrayBuffer();
+      const img = await loadImage(BASE + part.tex);
       const mesh = decodePart(buf, img);
       if (mesh) {
         const place = partPlace(part);
@@ -227,11 +232,7 @@ function queueNear(lat, lng) {
   });
 }
 
-function decodePart(buf, img) {
-  const view = new DataView(buf);
-  if (buf.byteLength < 12) return null;
-  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
-  if (magic !== 'HKI1') return null;
+function decodeHki1(view, buf) {
   const vc = view.getUint32(4, true);
   const ic = view.getUint32(8, true);
   const need = 12 + vc * 3 * 4 + vc * 2 * 4 + ic * 4;
@@ -242,6 +243,53 @@ function decodePart(buf, img) {
   const uv = new Float32Array(buf, offset, vc * 2);
   offset += vc * 2 * 4;
   const idx = new Uint32Array(buf, offset, ic);
+  return { xyz, uv, idx };
+}
+
+// Centimetres and 16-bit UVs. Expanded to floats once, so the rest of the
+// loader does not care which revision a part was baked with.
+function decodeHki2(view, buf) {
+  const vc = view.getUint32(4, true);
+  const ic = view.getUint32(8, true);
+  const flags = view.getUint32(12, true);
+  if (vc < 3 || ic < 3) return null;
+  const ox = view.getFloat32(16, true);
+  const oy = view.getFloat32(20, true);
+  const oz = view.getFloat32(24, true);
+  let offset = 28;
+  const xyzBytes = vc * 3 * 2;
+  const uvBytes = vc * 2 * 2;
+  const idxBytes = ic * ((flags & 1) ? 4 : 2);
+  if (buf.byteLength < offset + xyzBytes + uvBytes + idxBytes) return null;
+  const xyz = new Float32Array(vc * 3);
+  for (let i = 0; i < vc * 3; i += 3) {
+    xyz[i] = ox + view.getInt16(offset, true) / 100;
+    xyz[i + 1] = oy + view.getInt16(offset + 2, true) / 100;
+    xyz[i + 2] = oz + view.getInt16(offset + 4, true) / 100;
+    offset += 6;
+  }
+  const uv = new Float32Array(vc * 2);
+  for (let i = 0; i < vc * 2; i++) {
+    uv[i] = view.getUint16(offset, true) / 65535;
+    offset += 2;
+  }
+  let idx;
+  if (flags & 1) {
+    if (offset % 4) offset += 2;
+    idx = new Uint32Array(buf, offset, ic);
+  } else {
+    idx = new Uint32Array(new Uint16Array(buf, offset, ic));
+  }
+  return { xyz, uv, idx };
+}
+
+function decodePart(buf, img) {
+  const view = new DataView(buf);
+  if (buf.byteLength < 12) return null;
+  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  const geom = magic === 'HKI1' ? decodeHki1(view, buf) : magic === 'HKI2' ? decodeHki2(view, buf) : null;
+  if (!geom) return null;
+  const { xyz, uv, idx } = geom;
   const canvas = document.createElement('canvas');
   canvas.width = img.width;
   canvas.height = img.height;
@@ -265,7 +313,26 @@ export function addHelsinkiMeshes(parent, geo, project, ppm, field) {
   }
 }
 
+function clipKey(field) {
+  if (!field || !field.isLand || !field.bounds) return 'none';
+  const b = field.bounds;
+  return [b.minX, b.minY, b.maxX, b.maxY].map(v => Math.round(v)).join(',');
+}
+
+function projectKey(project, ppm) {
+  const a = project(0, 0);
+  const b = project(100, 0);
+  return `${ppm.toFixed(3)}|${a.x.toFixed(1)},${a.y.toFixed(1)}|${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+}
+
 function meshFromPart(part, geo, project, ppm, field) {
+  const key = `${projectKey(project, ppm)}|${clipKey(field)}`;
+  if (part.built && part.builtKey === key) return part.built;
+  if (part.built) {
+    part.built.geometry.dispose();
+    part.built.material.dispose();
+    part.built = null;
+  }
   const n = part.xyz.length / 3;
   const pos = new Float32Array(n * 3);
   const mx = new Float32Array(n);
@@ -310,9 +377,12 @@ function meshFromPart(part, geo, project, ppm, field) {
     fog: false,
     depthWrite: true
   });
+  geometry.computeBoundingSphere();
   const mesh = new THREE.Mesh(geometry, material);
   mesh.userData.keepMap = true;
-  mesh.frustumCulled = false;
+  mesh.frustumCulled = true;
   mesh.renderOrder = 0;
+  part.built = mesh;
+  part.builtKey = key;
   return mesh;
 }
