@@ -924,9 +924,29 @@ const AudioManager = {
     
     ensureWindPlaying() {
         const wind = this.sounds.wind;
-        if (wind.paused) {
-            this.playSound('wind').catch(err => console.warn('Failed to resume wind sound:', err));
-        }
+        // Until the page has had a click or a key press the browser refuses
+        // to play sound. Asking again every frame filled the console with
+        // thousands of warnings, so wait for that gesture instead.
+        if (!wind.paused || this.windWaitsForGesture) return;
+        this.playSound('wind').catch(err => {
+            if (err && err.name === 'NotAllowedError') {
+                this.waitForGesture();
+                return;
+            }
+            console.warn('Failed to resume wind sound:', err);
+        });
+    },
+
+    waitForGesture() {
+        if (this.windWaitsForGesture) return;
+        this.windWaitsForGesture = true;
+        const resume = () => {
+            this.windWaitsForGesture = false;
+            window.removeEventListener('pointerdown', resume, true);
+            window.removeEventListener('keydown', resume, true);
+        };
+        window.addEventListener('pointerdown', resume, true);
+        window.addEventListener('keydown', resume, true);
     },
     
     playSound(soundId, options = {}) {
@@ -953,7 +973,10 @@ const AudioManager = {
                     playPromise
                         .then(() => resolve())
                         .catch(error => {
-                            console.warn(`Failed to play ${soundId}:`, error);
+                            // Blocked until the first click or key press: expected, not worth a warning.
+                            if (!(error && error.name === 'NotAllowedError')) {
+                                console.warn(`Failed to play ${soundId}:`, error);
+                            }
                             reject(error);
                         });
       } else {

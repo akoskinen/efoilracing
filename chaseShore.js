@@ -11,8 +11,12 @@
 import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
-import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus } from './helsinkiMesh.js';
-import { addHelsinkiTileMeshes, helsinkiTileEpoch, noteHelsinkiTiles } from './helsinkiTiles.js';
+import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus, resetHelsinkiBundle, retireHelsinkiBundle } from './helsinkiMesh.js';
+import { addHelsinkiTileMeshes, helsinkiTileEpoch, helsinkiTilesStatus, noteHelsinkiTiles, resetHelsinkiTiles } from './helsinkiTiles.js';
+import { frameBudget } from './helsinkiGpu.js';
+
+// Milliseconds per frame for turning arrived Helsinki patches into meshes.
+const CITY_BUILD_MS = 4;
 
 const SERVERS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -64,6 +68,13 @@ function setup() {
     camera.matrixWorldAutoUpdate = false;
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      // Usually the GPU running out of memory. Everything is uploaded
+      // again into a fresh renderer, so the scene blinks out meanwhile.
+      console.warn('Chase shore: WebGL context lost, rebuilding the view');
+      // The loaders let go of their own copies once the GPU had them, so
+      // the city is fetched again (from the browser cache) into the new view.
+      resetHelsinkiBundle();
+      resetHelsinkiTiles();
       view = null;
       gpu = null;
       gpuSig = '';
@@ -250,15 +261,48 @@ function dropGpu() {
   }
   for (const obj of gpu) {
     view.scene.remove(obj);
-    // City patches keep their geometry. The next frame puts the same
-    // object back, and a zoom or a new coast field builds a fresh one.
-    if (obj.userData.keepMap) continue;
-    obj.geometry.dispose();
-    if (obj.material.map) obj.material.map.dispose();
-    obj.material.dispose();
+    releaseObj(obj);
   }
   gpu = null;
   gpuSig = '';
+}
+
+function releaseObj(obj) {
+  // City patches keep their geometry. The next pass puts the same object
+  // back, and a zoom or a new coast field builds a fresh one. A patch its
+  // loader has dropped is freed here, now that nothing draws it.
+  if (obj.userData.keepMap) {
+    if (obj.userData.dead && obj.userData.release) obj.userData.release();
+    return;
+  }
+  obj.geometry.dispose();
+  if (obj.material.map) obj.material.map.dispose();
+  obj.material.dispose();
+}
+
+// City passes change a handful of patches at a time. Taking every mesh
+// out of the scene and putting it back was thousands of array splices.
+function swapCityGpu(made) {
+  if (terrainState) {
+    terrainState.texture.dispose();
+    terrainState = null;
+  }
+  const next = new Set(made);
+  const prev = new Set();
+  if (gpu) {
+    for (const obj of gpu) {
+      if (next.has(obj)) {
+        prev.add(obj);
+        continue;
+      }
+      view.scene.remove(obj);
+      releaseObj(obj);
+    }
+  }
+  for (const obj of made) {
+    if (!prev.has(obj)) view.scene.add(obj);
+  }
+  gpu = made;
 }
 
 function projectSig(project) {
@@ -490,13 +534,35 @@ function ensureGpu(frame, model) {
   const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${bundle}|${tiles}${follow}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
+  if (!!city !== lastCity) {
+    lastCity = !!city;
+    console.info(`Chase shore: Helsinki mesh ${city ? 'on' : 'off'} (bundle ${bundle ? 'on' : 'off'}, tiles ${tiles ? 'on' : 'off'})`);
+  }
+  if (city) {
+    // Only the wide coast field cuts the sea out of the city mesh. The
+    // map extract around the board was swapped in while that field was
+    // missing; it changes every couple of hundred metres and can call the
+    // beach water, which took the whole shore mesh with it until the next
+    // one arrived.
+    const mask = clip ? clip.field : null;
+    if (mask !== lastMask) {
+      lastMask = mask;
+      console.info(`Chase shore: Helsinki coast field ${mask ? 'in use' : 'not loaded yet'}`);
+    }
+    // New patches are built within a few milliseconds per frame. When
+    // time runs out the rest wait for the next frame, which runs this
+    // pass again because the signature is left unset.
+    const budget = frameBudget(CITY_BUILD_MS);
+    const made = [];
+    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, mask, budget);
+    addHelsinkiTileMeshes(made, frame.geo, frame.project, frame.ppm, mask, budget);
+    swapCityGpu(made);
+    gpuSig = budget.more ? '' : sig;
+    return;
+  }
   dropGpu();
   const made = [];
-  if (city) {
-    const mask = (clip && clip.field) || (model && model.field);
-    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, mask);
-    addHelsinkiTileMeshes(made, frame.geo, frame.project, frame.ppm, mask);
-  } else if (model) {
+  if (model) {
     addTerrain(made, model.field, frame.project, frame.ppm);
     addMesh(made, model.shore, frame.project, frame.ppm, false);
     addMesh(made, model.woods, frame.project, frame.ppm, false);
@@ -592,6 +658,8 @@ async function fetchOsm(geo, center, elevationP) {
 }
 
 let clip = null;
+let lastMask = undefined;
+let lastCity = false;
 let clipJob = null;
 let clipGen = 0;
 let clipRetryAt = 0;
@@ -658,8 +726,12 @@ function ensureClip(frame, ll) {
 
 function syncModel(frame) {
   const ll = metersToLatLng(frame.geo, frame.focus.x, frame.focus.y);
-  noteHelsinkiFocus(ll.lat, ll.lng);
+  // The city's streamed tiles are the source. The bundled copy on disk is
+  // only for when the city server cannot be reached: drawing both meant
+  // two full-detail meshes' worth of memory, which Safari would not keep.
   noteHelsinkiTiles(ll.lat, ll.lng);
+  if (helsinkiTilesStatus() === 'failed') noteHelsinkiFocus(ll.lat, ll.lng);
+  else retireHelsinkiBundle();
   ensureClip(frame, ll);
   const key = originKey(frame.geo);
   if (ready && ready.key !== key) {
@@ -671,7 +743,10 @@ function syncModel(frame) {
     ensureGpu(frame, ready.model);
     return;
   }
-  if (helsinkiEpoch()) ensureGpu(frame, ready && ready.model);
+  // Either Helsinki source is enough to keep the city drawn. Checking only
+  // the bundle left the streamed tiles frozen (or gone) once the board was
+  // past the bundled shore and the map extract was still loading.
+  if (realityMeshActive()) ensureGpu(frame, ready && ready.model);
   if (job && job.key === key && haversineMeters(ll, job.center) < 220) return;
   if (retryAt && performance.now() < retryAt) return;
   const gen = ++genCounter;
@@ -735,7 +810,7 @@ export function requestChaseShore(frame) {
 /** Draw the loaded shore into the game canvas. Safe to call every frame. */
 export function drawChaseShore(ctx, cam, frame) {
   requestChaseShore(frame);
-  if ((!ready && !helsinkiEpoch()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
+  if ((!ready && !realityMeshActive()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
   const gl = setup();
   if (!gl) return;
   const { renderer, scene, camera } = gl;

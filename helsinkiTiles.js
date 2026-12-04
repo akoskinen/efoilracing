@@ -1,50 +1,95 @@
 ////////////////////////////////////////////////////////////
-// helsinkiTiles.js — the rest of the Helsinki reality mesh.
+// helsinkiTiles.js — the Helsinki reality mesh, streamed.
 //
-// The bundled OBJ tiles stop where the city's zip is an empty file. The
-// same 2017 model is published as 3D tiles the browser can fetch. Close
-// to the board the fine tiles are drawn. Farther out, within a kilometre,
-// a coarser level of the same model stands in, and it stays until every
-// finer tile that replaces it has arrived. Where a bundled tile already
-// covers the ground, the sharper bundle wins.
+// The city publishes its 2017 model as 3D tiles the browser can fetch.
+// This is the main source: close to the board the finest tiles are drawn
+// (a few centimetres), and farther out, within a kilometre, a coarser
+// level of the same model stands in until every finer tile that replaces
+// it has arrived. The bundled OBJ copy in data/helsinki/ is only used
+// when the city server cannot be reached (see helsinkiTilesStatus).
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { haversineMeters, latLngToMeters } from './trackSchema.js';
-import { bundledMeshAt, helsinkiCovers, projectKey } from './helsinkiMesh.js';
+import { helsinkiCovers, projectKey } from './helsinkiMesh.js';
+import { budgetLeft, loadPhoto, photoTexture, releaseAfterUpload, retireMesh, textureBytes } from './helsinkiGpu.js';
 
 const TILESET = 'https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json';
-// Ellipsoid height minus this is about N2000 at Helsinki. The lowest
-// percentiles of a shore tile sit on the water once this is taken off.
-const GEOID_M = 19;
+// Ellipsoid height minus this is N2000 (sea level) at Helsinki. Measured
+// on the Tuorinniemi tiles: the sea surface in them sits at 17.3–17.6 m.
+// It was 19, which put the whole city 1.5 m low and the photographed sea
+// under the water line, where it still showed as dark blobs.
+const GEOID_M = 17.4;
+// Anything below this height is the photographed sea and is not drawn.
+// Same height the beach bundle was cut at when it was baked.
+const WATER_Z = 0.5;
 // Distance from the rider to the nearest point of a tile. Inside FINE_M
-// the finest tiles are used. Out to MID_M, the level that matches the
-// beach bundle. The rest of the kilometre stays one step coarser.
+// the finest tiles are used (a few centimetres). Out to MID_M, about the
+// detail the beach bundle had. Then one step coarser, and past FAR_M one
+// more: a metre of error there is under two pixels, and it quarters the
+// number of tiles in the outer ring, which was most of the photo memory.
 const VIEW_M = 1000;
-const FINE_M = 200;
-const MID_M = 500;
-const MAX_LOADED = 720;
-const TEX_MAX = 512;
+const FINE_M = 150;
+const MID_M = 350;
+const FAR_M = 650;
+// GPU memory for streamed photos. Tiles on screen always stay; tiles
+// that were on screen recently are kept within this, so riding back and
+// forth across a level boundary does not fetch the same tiles again.
+const BUDGET_BYTES = 192 * 1024 * 1024;
+const KEEP_MS = 60000;
+// Fine tiles keep 512 px photos. Coarser ones only appear 200 m and more
+// away, where 256 px is already finer than the screen.
+const FINE_PX = 512;
+const COARSE_PX = 256;
+// The tree walk runs when the board has moved this far, when a tile or
+// index has arrived, and at least this often.
+const VISIT_MOVE_M = 15;
+// Low triangles the coast field puts on the water are the photogrammetry
+// sea: dark sheets and spikes. Taller ones are never cut.
+const WATER_CUT_M = 2.5;
+const VISIT_MIN_MS = 200;
+const VISIT_MAX_MS = 1000;
+// A tile this coarse or finer may stand in for its finer tiles while
+// they load. Coarser ones are one photo for two kilometres: not worth it.
+const STAND_MAX_GE = 4;
+// ...and only where it is at most this many times coarser than the
+// distance calls for.
+const STAND_SLACK = 4;
+// Stand-ins this coarse are fetched ahead of the fine tiles, so the
+// whole kilometre has something on it within a few seconds. Finer ones
+// only stand in when they are already loaded (they were on screen).
+const STAND_FETCH_GE = 0.5;
+// A tile or index that fails is skipped for a while, then tried again.
+const RETRY_MS = 20000;
+const MAX_TRIES = 3;
 
 function ceilingFor(gap) {
   if (gap < FINE_M) return 0.07;
   if (gap < MID_M) return 0.3;
-  return 0.55;
+  if (gap < FAR_M) return 0.55;
+  return 1.1;
 }
 
 const VERT = `
 varying vec2 vUv;
+varying float vHeight;
 void main() {
   vUv = uv;
+  vHeight = position.z;
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
+// The sea is cut at the water line per pixel, so a triangle that dips
+// into the water is trimmed exactly instead of kept or dropped whole.
 const FRAG = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_map;
+uniform float u_cut;
 varying vec2 vUv;
+varying float vHeight;
 void main() {
+  if (vHeight < u_cut) discard;
   vec3 tex = texture2D(u_map, vUv).rgb;
   if (max(tex.r, max(tex.g, tex.b)) < 0.012) discard;
   vec3 wash = vec3(0.024, 0.055, 0.078);
@@ -62,7 +107,7 @@ const jsonCache = new Map();
 const jsonReady = new Map();
 const loaded = new Map();
 const inflight = new Set();
-const failed = new Set();
+const failed = new Map();
 let epoch = 0;
 let focusLL = null;
 let active = false;
@@ -82,11 +127,19 @@ function ecefToLlh(x, y, z) {
   return { lat: lat * 180 / Math.PI, lng: lon * 180 / Math.PI, h };
 }
 
+// The sphere centre never changes, and converting it is five rounds of
+// trigonometry, so it is worked out once per node.
+const spheres = new WeakMap();
 function sphereOf(node) {
+  if (spheres.has(node)) return spheres.get(node);
   const s = node?.boundingVolume?.sphere;
-  if (!s) return null;
-  const ll = ecefToLlh(s[0], s[1], s[2]);
-  return { lat: ll.lat, lng: ll.lng, r: s[3] };
+  let out = null;
+  if (s) {
+    const ll = ecefToLlh(s[0], s[1], s[2]);
+    out = { lat: ll.lat, lng: ll.lng, r: s[3] };
+  }
+  spheres.set(node, out);
+  return out;
 }
 
 function resolveUri(uri, base) {
@@ -101,23 +154,42 @@ async function loadJson(url) {
     return res.json();
   }).then(data => {
     jsonReady.set(url, data);
+    failed.delete(url);
+    visitDirty = true;
     return data;
   }).catch(err => {
     jsonCache.delete(url);
+    noteFailure(url);
     throw err;
   });
   jsonCache.set(url, p);
   return p;
 }
 
+let rootFailures = 0;
+let rootRetryAt = 0;
+
 function ensureRoot() {
-  if (root || rootP) return;
+  if (root || rootP || performance.now() < rootRetryAt) return;
   rootP = loadJson(TILESET).then(data => {
     root = data.root;
+    console.info('Helsinki 3D tiles: streaming from the city server');
   }).catch(err => {
     rootP = null;
+    rootFailures += 1;
+    rootRetryAt = performance.now() + 30000;
     console.warn('Helsinki 3D tiles unavailable', err);
   });
+}
+
+/**
+ * 'ok' once the city's tileset answered, 'failed' after it has refused
+ * twice (offline, or the server is down), otherwise 'loading'. The beach
+ * bundle is only used while this is 'failed'.
+ */
+export function helsinkiTilesStatus() {
+  if (root) return 'ok';
+  return rootFailures >= 2 ? 'failed' : 'loading';
 }
 
 function mapPool(items, limit, fn) {
@@ -133,61 +205,100 @@ function mapPool(items, limit, fn) {
   Promise.all(Array.from({ length: n }, worker));
 }
 
-function queueTile(uri, dist, sphere, ge) {
-  if (!uri || !uri.endsWith('.b3dm') || failed.has(uri)) return;
-  wanted.add(uri);
-  if (loaded.has(uri) || inflight.has(uri)) return;
-  if (pending.some(item => item.url === uri)) return;
-  pending.push({ url: uri, dist, r: sphere.r, ge, lat: sphere.lat, lng: sphere.lng });
+function urgency(item) {
+  const gap = Math.max(30, item.dist - item.r);
+  return item.ge / (gap * gap);
 }
 
-// One pass picks the tiles for this position. A coarser tile stays on
-// screen until every finer tile that replaces it has loaded, and those
-// finer tiles are not drawn while it is still up. That is what keeps a
-// building from being two copies at once.
+function noteFailure(url) {
+  const tries = (failed.get(url)?.tries || 0) + 1;
+  failed.set(url, { tries, retryAt: performance.now() + RETRY_MS * tries });
+}
+
+// Failed, and not due for another try. It leaves a hole but holds
+// nothing else back.
+function broken(url) {
+  const f = failed.get(url);
+  return !!f && (f.tries >= MAX_TRIES || performance.now() < f.retryAt);
+}
+
+function queueTile(uri, dist, sphere, ge, stand) {
+  wanted.add(uri);
+  if (loaded.has(uri) || inflight.has(uri) || pendingUrls.has(uri)) return;
+  pendingUrls.add(uri);
+  pending.push({ url: uri, dist, r: sphere.r, ge, stand, lat: sphere.lat, lng: sphere.lng });
+}
+
+const DONE = { urls: [], ready: true };
+
+// One pass picks the tiles for this position. A finer tile replaces a
+// coarser one only once all its siblings have arrived; until then the
+// coarser one stays, so a building is never drawn twice. A patch with no
+// stand-in shows whatever has arrived and passes the question to the
+// tile above. Nothing that is loaded is ever held back because some
+// other tile is late: that is what blanked the city before.
+// `showSet` still holds the previous pass's choice while this runs.
 function visit(node, base) {
   const sphere = sphereOf(node);
-  if (!sphere || !focusLL) return { urls: [], ready: true };
+  if (!sphere || !focusLL) return DONE;
   const dist = haversineMeters(sphere, focusLL);
-  if (dist > sphere.r + VIEW_M) return { urls: [], ready: true };
+  if (dist > sphere.r + VIEW_M) return DONE;
   const uri = node.content?.uri ? resolveUri(node.content.uri, base) : null;
   const kids = node.children || [];
   if (uri && uri.endsWith('.json')) {
     const ready = jsonReady.get(uri);
     if (ready?.root) return visit(ready.root, uri);
+    if (broken(uri)) return DONE;
     if (!jsonCache.has(uri)) loadJson(uri).catch(() => {});
     return { urls: [], ready: false };
   }
   const ge = node.geometricError ?? 0;
   const gap = Math.max(0, dist - sphere.r);
-  const b3dm = uri && uri.endsWith('.b3dm') ? uri : null;
+  const own = uri && uri.endsWith('.b3dm') && !broken(uri) ? uri : null;
   if (kids.length && ge > ceilingFor(gap)) {
     let ready = true;
     const urls = [];
     for (const kid of kids) {
       const sub = visit(kid, base);
       if (!sub.ready) ready = false;
-      else urls.push(...sub.urls);
+      urls.push(...sub.urls);
     }
     if (ready) return { urls, ready: true };
-    if (b3dm && sphere.r <= 400 && ge <= 1) {
-      queueTile(b3dm, dist, sphere, ge);
-      if (loaded.has(b3dm)) return { urls: [b3dm], ready: true };
-      return { urls, ready: false };
+    // This tile stands in while it is what was on screen here (the board
+    // came closer and its finer tiles are on the way), or while nothing
+    // finer has arrived at all. When finer tiles are already up and a
+    // new one has only just come into range at the far edge, they stay
+    // and the new one is a gap until it lands, as it was a moment ago.
+    // Swapping in the coarse tile there blurred everything around the board.
+    // A tile far coarser than this distance calls for is shards up close
+    // (the coarse levels smooth a whole block into a few triangles), so
+    // near the board the fine tiles come in one by one instead.
+    const drawn = urls.some(url => loaded.has(url));
+    const fits = ge <= STAND_MAX_GE && ge <= STAND_SLACK * ceilingFor(gap);
+    if (own && fits && (showSet.has(own) || !drawn)) {
+      if (loaded.has(own)) {
+        queueTile(own, dist, sphere, ge, true);
+        return { urls: [own], ready: true };
+      }
+      if (ge >= STAND_FETCH_GE) queueTile(own, dist, sphere, ge, true);
     }
     return { urls, ready: false };
   }
-  if (b3dm && gap <= VIEW_M && sphere.r <= 2000) {
-    queueTile(b3dm, dist, sphere, ge);
-    return { urls: [b3dm], ready: loaded.has(b3dm) };
+  if (own && gap <= VIEW_M && sphere.r <= 2000) {
+    queueTile(own, dist, sphere, ge, false);
+    return { urls: [own], ready: loaded.has(own) };
   }
-  return { urls: [], ready: true };
+  return DONE;
 }
 
 let pending = [];
+let pendingUrls = new Set();
 let wanted = new Set();
 let showSet = new Set();
 let shownSig = '';
+let visitDirty = true;
+let lastVisitAt = 0;
+let lastVisitLL = null;
 
 let bumpTimer = 0;
 function markDirty() {
@@ -198,81 +309,88 @@ function markDirty() {
   }, 600);
 }
 
-function disposeTile(tile) {
-  if (tile.built) {
-    tile.built.geometry.dispose();
-    tile.built.material.dispose();
-  }
-  if (tile.tex) tile.tex.dispose();
-}
-
 function dropTile(url) {
   const tile = loaded.get(url);
   if (!tile) return;
-  disposeTile(tile);
   loaded.delete(url);
   showSet.delete(url);
-  markDirty();
+  const tex = tile.tex;
+  if (tile.built) retireMesh(tile.built, () => tex && tex.dispose());
+  else if (tex) tex.dispose();
+  tile.built = null;
+  // Straight away, not on the debounce: the scene must let go of the
+  // mesh before its buffers are freed.
+  epoch += 1;
 }
 
-function evictFar() {
+// Tiles on screen stay. The rest are kept for a while in case the board
+// comes back, as long as the photos fit the budget; the oldest go first.
+function evict() {
   if (!focusLL) return;
-  for (const url of [...loaded.keys()]) {
-    if (!wanted.has(url)) dropTile(url);
-  }
-  if (loaded.size <= MAX_LOADED) return;
-  const extra = [];
+  const now = performance.now();
+  let bytes = 0;
+  const spare = [];
   for (const [url, tile] of loaded) {
-    if (showSet.has(url)) continue;
-    extra.push([tile.loadedAt || 0, haversineMeters(tile, focusLL), url]);
+    if (wanted.has(url)) {
+      tile.seenAt = now;
+      bytes += tile.bytes;
+      continue;
+    }
+    if (now - tile.seenAt > KEEP_MS || haversineMeters(tile, focusLL) > VIEW_M + 400) {
+      dropTile(url);
+      continue;
+    }
+    bytes += tile.bytes;
+    spare.push([tile.seenAt, url, tile.bytes]);
   }
-  extra.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
-  for (const [, , url] of extra) {
-    if (loaded.size <= MAX_LOADED) break;
+  if (bytes <= BUDGET_BYTES) return;
+  spare.sort((a, b) => a[0] - b[0]);
+  for (const [, url, size] of spare) {
+    if (bytes <= BUDGET_BYTES) break;
     dropTile(url);
+    bytes -= size;
   }
 }
 
-async function loadB3dm(url) {
+async function loadB3dm(url, ge) {
   const res = await fetch(url);
   if (!res.ok) throw new Error('b3dm ' + res.status);
   const buf = await res.arrayBuffer();
   const decoded = decodeB3dm(buf);
   if (!decoded) return null;
-  const img = fitImage(await loadImage(decoded.jpeg), TEX_MAX);
-  const tex = new THREE.CanvasTexture(img);
+  const { lats, lngs, ups, uv, idx, lat, lng, jpeg } = decoded;
+  const keep = keptTriangles(ups, idx);
+  // Open sea: nothing to show, so no photo is decoded and the tile costs
+  // almost nothing while it stands in.
+  if (keep.length < 3) return { lat, lng, empty: true, bytes: 0 };
+  const blobUrl = URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' }));
+  let img;
+  try {
+    img = await loadPhoto(blobUrl, ge <= 0.07 ? FINE_PX : COARSE_PX);
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
   // glTF photos are stored top-left. The default flip turns the atlas
   // upside down, so each wall samples a random patch and the black
   // padding becomes a hole.
-  tex.flipY = false;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.needsUpdate = true;
-  return { ...decoded, tex };
+  const tex = photoTexture(img, false);
+  return { lats, lngs, ups, uv, keep, lat, lng, tex, bytes: textureBytes(tex) };
 }
 
-function fitImage(img, max) {
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  if (w <= max && h <= max) return img;
-  const scale = max / Math.max(w, h);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(w * scale));
-  canvas.height = Math.max(1, Math.round(h * scale));
-  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-  return canvas;
-}
-
-function loadImage(jpeg) {
-  return new Promise((resolve, reject) => {
-    const blob = new Blob([jpeg], { type: 'image/jpeg' });
-    const url = URL.createObjectURL(blob);
-    const img = new Image();
-    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('tile image')); };
-    img.src = url;
-  });
+// Which triangles of a tile to draw. Worked out once when the tile
+// arrives, not each time the scene is rebuilt.
+function keptTriangles(ups, src) {
+  const keep = [];
+  for (let t = 0; t < src.length; t += 3) {
+    const a = src[t];
+    const b = src[t + 1];
+    const c = src[t + 2];
+    // Wholly under the water line: the shader would discard every pixel.
+    if (Math.max(ups[a], ups[b], ups[c]) < WATER_Z) continue;
+    keep.push(a, b, c);
+  }
+  const n = ups.length;
+  return n < 65536 ? new Uint16Array(keep) : new Uint32Array(keep);
 }
 
 function decodeB3dm(buf) {
@@ -354,7 +472,19 @@ export function noteHelsinkiTiles(lat, lng) {
     active = false;
     return;
   }
+  // This runs every frame. The walk, the signature and the eviction are
+  // only worth redoing when something changed.
+  const now = performance.now();
+  const moved = lastVisitLL ? haversineMeters(lastVisitLL, focusLL) : Infinity;
+  const since = now - lastVisitAt;
+  if (since < VISIT_MIN_MS) return;
+  if (!visitDirty && moved < VISIT_MOVE_M && since < VISIT_MAX_MS) return;
+  visitDirty = false;
+  lastVisitAt = now;
+  lastVisitLL = focusLL;
+
   pending = [];
+  pendingUrls = new Set();
   wanted = new Set();
   const chosen = visit(root, TILESET);
   showSet = new Set(chosen.urls);
@@ -364,40 +494,55 @@ export function noteHelsinkiTiles(lat, lng) {
     shownSig = sig;
     markDirty();
   }
-  evictFar();
+  evict();
   const want = pending;
   pending = [];
-  want.sort((a, b) => a.dist - b.dist || a.r - b.r);
+  pendingUrls = new Set();
+  // Biggest visible error first, weighted hard towards the board: a
+  // tile's error over the squared distance to its nearest edge. The big
+  // stand-ins that cover the kilometre come first, then the patch under
+  // the board and its fine tiles, and the far ring fills in after.
+  want.sort((a, b) => urgency(b) - urgency(a));
   const start = [];
   for (const item of want) {
-    if (loaded.size + inflight.size >= MAX_LOADED) break;
     if (inflight.size >= 8) break;
-    if (!wanted.has(item.url) || inflight.has(item.url)) continue;
+    if (inflight.has(item.url)) continue;
     inflight.add(item.url);
     start.push(item);
   }
   mapPool(start, 6, async item => {
     try {
-      const tile = await loadB3dm(item.url);
-      if (tile) {
-        tile.ge = item.ge;
-        tile.r = item.r;
-        tile.loadedAt = Date.now();
-        loaded.set(item.url, tile);
-        markDirty();
-      }
+      // A tile that will not decode counts as empty, so it is not
+      // fetched again on every pass.
+      const tile = await loadB3dm(item.url, item.ge)
+        || { lat: item.lat, lng: item.lng, empty: true, bytes: 0 };
+      tile.ge = item.ge;
+      tile.r = item.r;
+      tile.seenAt = performance.now();
+      loaded.set(item.url, tile);
+      failed.delete(item.url);
+      active = true;
+      markDirty();
     } catch (err) {
-      failed.add(item.url);
-      console.warn('Helsinki 3D tile', err);
+      noteFailure(item.url);
+      console.warn('Helsinki 3D tile', item.url, err);
     } finally {
       inflight.delete(item.url);
+      visitDirty = true;
     }
   });
   active = loaded.size > 0;
 }
 
 export function helsinkiTileEpoch() {
-  return active ? epoch : 0;
+  return active ? epoch + 1 : 0;
+}
+
+// Coarse stand-ins smooth the shore over metres, so their sea sits as
+// high as their error and shows as dark sheets on the water. They only
+// stand in for a few seconds, so their low ground is cut with it.
+function cutFor(ge) {
+  return Math.max(WATER_Z, (ge || 0) * 0.5);
 }
 
 function clipKey(field) {
@@ -406,50 +551,56 @@ function clipKey(field) {
   return [b.minX, b.minY, b.maxX, b.maxY].map(v => Math.round(v)).join(',');
 }
 
-function meshFor(tile, geo, project, ppm, field) {
-  const key = `${projectKey(project, ppm)}|${clipKey(field)}`;
-  if (tile.built && tile.builtKey === key) return tile.built;
+function meshFor(tile, geo, project, ppm, field, key, budget) {
+  if (tile.builtKey === key) return tile.built;
+  // Out of time this frame: keep the old mesh up and finish next frame.
+  if (!budgetLeft(budget)) return tile.built;
   if (tile.built) {
+    // Still in the scene until this pass swaps it out, before any draw.
     tile.built.geometry.dispose();
     tile.built.material.dispose();
     tile.built = null;
   }
+  tile.builtKey = key;
   const n = tile.lats.length;
   const pos = new Float32Array(n * 3);
+  const mx = new Float32Array(n);
+  const my = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const m = latLngToMeters(geo, tile.lats[i], tile.lngs[i]);
     const p = project(m.x, m.y);
+    mx[i] = m.x;
+    my[i] = m.y;
     pos[i * 3] = p.x;
     pos[i * 3 + 1] = -p.y;
     pos[i * 3 + 2] = tile.ups[i] * ppm;
   }
-  const src = tile.idx;
-  const keep = [];
-  for (let t = 0; t < src.length; t += 3) {
-    const a = src[t];
-    const b = src[t + 1];
-    const c = src[t + 2];
-    const lat = (tile.lats[a] + tile.lats[b] + tile.lats[c]) / 3;
-    const lng = (tile.lngs[a] + tile.lngs[b] + tile.lngs[c]) / 3;
-    if (bundledMeshAt(lat, lng)) continue;
-    const z0 = tile.ups[a];
-    const z1 = tile.ups[b];
-    const z2 = tile.ups[c];
-    const up = (z0 + z1 + z2) / 3;
-    const span = Math.max(z0, z1, z2) - Math.min(z0, z1, z2);
-    // The published mesh includes a flat black sheet on the sea.
-    // Courtyards and walls stay, which is what keeps a building recognizable.
-    if (span < 0.4 && up < 0.6) continue;
-    keep.push(a, b, c);
+  const onLand = field && field.isLand;
+  const src = tile.keep;
+  let idx = src;
+  if (onLand) {
+    const keep = [];
+    const ups = tile.ups;
+    for (let t = 0; t < src.length; t += 3) {
+      const a = src[t];
+      const b = src[t + 1];
+      const c = src[t + 2];
+      if (Math.max(ups[a], ups[b], ups[c]) < WATER_CUT_M
+        && onLand((mx[a] + mx[b] + mx[c]) / 3, (my[a] + my[b] + my[c]) / 3) === false) continue;
+      keep.push(a, b, c);
+    }
+    if (keep.length < 3) return null;
+    idx = n < 65536 ? new Uint16Array(keep) : new Uint32Array(keep);
   }
-  if (keep.length < 3) return null;
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geometry.setAttribute('position', releaseAfterUpload(new THREE.BufferAttribute(pos, 3)));
   geometry.setAttribute('uv', new THREE.BufferAttribute(tile.uv, 2));
-  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(keep), 1));
+  const index = new THREE.BufferAttribute(idx, 1);
+  // The tile's own list is reused for the next build; a filtered copy is not.
+  geometry.setIndex(idx === src ? index : releaseAfterUpload(index));
   geometry.computeBoundingSphere();
   const material = new THREE.ShaderMaterial({
-    uniforms: { u_map: { value: tile.tex } },
+    uniforms: { u_map: { value: tile.tex }, u_cut: { value: cutFor(tile.ge) * ppm } },
     vertexShader: VERT,
     fragmentShader: FRAG,
     side: THREE.DoubleSide,
@@ -461,15 +612,48 @@ function meshFor(tile, geo, project, ppm, field) {
   mesh.frustumCulled = true;
   mesh.renderOrder = 0;
   tile.built = mesh;
-  tile.builtKey = key;
   return mesh;
 }
 
-export function addHelsinkiTileMeshes(parent, geo, project, ppm, field) {
+export function addHelsinkiTileMeshes(parent, geo, project, ppm, field, budget) {
   if (!active || !focusLL || !loaded.size) return;
+  const key = `${projectKey(project, ppm)}|${clipKey(field)}`;
+  const near = [];
   for (const [url, tile] of loaded) {
-    if (!showSet.has(url)) continue;
-    const mesh = meshFor(tile, geo, project, ppm, field);
+    if (tile.empty || !showSet.has(url)) continue;
+    near.push([haversineMeters(tile, focusLL), tile]);
+  }
+  near.sort((a, b) => a[0] - b[0]);
+  for (const [, tile] of near) {
+    const mesh = meshFor(tile, geo, project, ppm, field, key, budget);
     if (mesh) parent.push(mesh);
   }
+}
+
+/** After a lost WebGL context: forget every tile, they load again. */
+export function resetHelsinkiTiles() {
+  loaded.clear();
+  showSet = new Set();
+  shownSig = '';
+  visitDirty = true;
+  active = false;
+  epoch += 1;
+}
+
+/** Counts for the console: `(await import('./helsinkiTiles.js')).helsinkiTilesDebug()`. */
+export function helsinkiTilesDebug() {
+  const byGe = {};
+  for (const url of showSet) {
+    const tile = loaded.get(url);
+    const ge = tile ? tile.ge : 'waiting';
+    byGe[ge] = (byGe[ge] || 0) + 1;
+  }
+  return {
+    loaded: loaded.size,
+    inflight: inflight.size,
+    failed: failed.size,
+    shown: showSet.size,
+    shownByError: byGe,
+    photoMB: Math.round([...loaded.values()].reduce((s, t) => s + (t.bytes || 0), 0) / 1e6)
+  };
 }
