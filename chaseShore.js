@@ -4,8 +4,10 @@
 // One Overpass fetch covers the water around the board. Buildings, the
 // forest canopy, and the shore pines sit on the land height. That height
 // is the worldwide elevation where a tile has it, and a short bank where
-// the shore is flat. The satellite tiles drape the same height. Nothing
-// here is saved with the track.
+// the shore is flat. The satellite photo of the land is drawn in this
+// same scene, on a depth-tested mesh, so a hill hides the blocks behind
+// it. The water stays the flat photo underneath. Nothing is saved with
+// the track.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -30,6 +32,7 @@ let job = null;
 let ready = null;
 let gpu = null;
 let gpuSig = '';
+let terrainState = null;
 let retryAt = 0;
 let genCounter = 0;
 
@@ -47,8 +50,10 @@ function setup() {
     renderer.setClearColor(0x000000, 0);
     const scene = new THREE.Scene();
     scene.fog = new THREE.Fog(0x0c1a22, 80, 800);
-    scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x6d6458, 1.55));
-    const sun = new THREE.DirectionalLight(0xfff4e4, 1.35);
+    // Kept under 1 so the beige blocks stay beige. The old sum clipped
+    // every wall to white and turned the skyline into a bright mess.
+    scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x6d6458, 0.62));
+    const sun = new THREE.DirectionalLight(0xfff4e4, 0.55);
     sun.position.set(0.45, 0.25, 0.85);
     scene.add(sun);
     const camera = new THREE.PerspectiveCamera();
@@ -132,11 +137,11 @@ function addMesh(parent, mesh, project, ppm, transparent) {
     transparent: !!transparent,
     opacity: transparent ? 0.2 : 1,
     depthWrite: !transparent,
-    fog: true
+    fog: false
   });
   const obj = new THREE.Mesh(geo, mat);
   obj.frustumCulled = false;
-  if (transparent) obj.renderOrder = 2;
+  obj.renderOrder = transparent ? 2 : 1;
   parent.push(obj);
   return obj;
 }
@@ -205,9 +210,10 @@ function pineGeometry() {
 function addTrees(parent, trees, project, ppm) {
   if (!trees.length) return;
   const geo = pineGeometry();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: true });
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false });
   const mesh = new THREE.InstancedMesh(geo, mat, trees.length);
   mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
   const m = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const s = new THREE.Vector3();
@@ -230,6 +236,10 @@ function addTrees(parent, trees, project, ppm) {
 }
 
 function dropGpu() {
+  if (terrainState) {
+    terrainState.texture.dispose();
+    terrainState = null;
+  }
   if (!view || !gpu) {
     gpu = null;
     gpuSig = '';
@@ -238,6 +248,7 @@ function dropGpu() {
   for (const obj of gpu) {
     view.scene.remove(obj);
     obj.geometry.dispose();
+    if (obj.material.map) obj.material.map.dispose();
     obj.material.dispose();
   }
   gpu = null;
@@ -251,12 +262,222 @@ function projectSig(project) {
   return [a.x, a.y, b.x, b.y, c.x, c.y].map(v => v.toFixed(2)).join(',');
 }
 
+const TERRAIN_VERT = `
+attribute float steep;
+uniform vec2 u_origin;
+uniform vec2 u_span;
+varying vec2 vUv;
+varying float vSteep;
+void main() {
+  // World pixels are far past mediump range. Normalize here, in highp,
+  // so the fragment shader only interpolates a 0..1 coordinate.
+  vUv = (uv - u_origin) / u_span;
+  vSteep = steep;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const TERRAIN_FRAG = `
+precision mediump float;
+uniform sampler2D u_map;
+varying vec2 vUv;
+varying float vSteep;
+void main() {
+  vec3 tex = texture2D(u_map, vUv).rgb;
+  vec3 rock = vec3(0.40, 0.38, 0.34);
+  // A sea cliff is a few elevation pixels stretched up the face. A light
+  // rock mix keeps that smear from reading as a pale sheet, and the photo
+  // still shows on the slope and the top.
+  vec3 rgb = mix(tex, rock, clamp(vSteep, 0.0, 1.0) * 0.22);
+  vec3 wash = vec3(0.024, 0.055, 0.078);
+  rgb = mix(rgb, wash, 0.32);
+  gl_FragColor = vec4(rgb, 1.0);
+}
+`;
+
+function addTerrain(parent, field, project, ppm) {
+  const b = field && field.bounds;
+  if (!field?.elevation || !b) return null;
+  const span = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+  const step = Math.max(8, span / 300);
+  const nx = Math.max(2, Math.round((b.maxX - b.minX) / step));
+  const ny = Math.max(2, Math.round((b.maxY - b.minY) / step));
+  const stride = nx + 1;
+  const count = stride * (ny + 1);
+  const pos = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const steepA = new Float32Array(count);
+  const heights = new Float32Array(count);
+  const sx = (b.maxX - b.minX) / nx;
+  const sy = (b.maxY - b.minY) / ny;
+  for (let j = 0; j <= ny; j++) {
+    for (let i = 0; i <= nx; i++) {
+      const x = b.minX + i * sx;
+      const y = b.minY + j * sy;
+      const h = field.sample(x, y);
+      const k = j * stride + i;
+      heights[k] = h;
+      const p = project(x, y);
+      pos[k * 3] = p.x;
+      pos[k * 3 + 1] = -p.y;
+      pos[k * 3 + 2] = h * ppm;
+      uv[k * 2] = p.x;
+      uv[k * 2 + 1] = p.y;
+    }
+  }
+  const run = Math.max(sx, sy);
+  for (let j = 0; j <= ny; j++) {
+    for (let i = 0; i <= nx; i++) {
+      const k = j * stride + i;
+      let rise = 0;
+      if (i > 0) rise = Math.max(rise, Math.abs(heights[k] - heights[k - 1]));
+      if (i < nx) rise = Math.max(rise, Math.abs(heights[k] - heights[k + 1]));
+      if (j > 0) rise = Math.max(rise, Math.abs(heights[k] - heights[k - stride]));
+      if (j < ny) rise = Math.max(rise, Math.abs(heights[k] - heights[k + stride]));
+      const slope = rise / run;
+      steepA[k] = Math.max(0, Math.min(1, (slope - 0.55) / 1.15)) * 0.9;
+    }
+  }
+  const idx = [];
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const k = j * stride + i;
+      const h00 = heights[k];
+      const h10 = heights[k + 1];
+      const h01 = heights[k + stride];
+      const h11 = heights[k + stride + 1];
+      if (h00 < 0.2 && h10 < 0.2 && h01 < 0.2 && h11 < 0.2) continue;
+      idx.push(k, k + 1, k + stride, k + 1, k + stride + 1, k + stride);
+    }
+  }
+  if (!idx.length) return null;
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('steep', new THREE.BufferAttribute(steepA, 1));
+  geo.setIndex(idx);
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048;
+  canvas.height = 2048;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.flipY = false;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      u_map: { value: texture },
+      u_origin: { value: new THREE.Vector2(0, 0) },
+      u_span: { value: new THREE.Vector2(1, 1) }
+    },
+    vertexShader: TERRAIN_VERT,
+    fragmentShader: TERRAIN_FRAG,
+    depthTest: true,
+    depthWrite: true,
+    side: THREE.DoubleSide
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 0;
+  mesh.visible = false;
+  parent.push(mesh);
+  terrainState = {
+    mesh,
+    canvas,
+    ctx: canvas.getContext('2d'),
+    texture,
+    stamp: '',
+    window: null
+  };
+  return mesh;
+}
+
+function blitWindow(blits) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const b of blits) {
+    const d = b.dest;
+    if (!d) continue;
+    if (d.x < minX) minX = d.x;
+    if (d.y < minY) minY = d.y;
+    if (d.x + d.w > maxX) maxX = d.x + d.w;
+    if (d.y + d.h > maxY) maxY = d.y + d.h;
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function blitStamp(blits) {
+  let s = blits.length;
+  for (let i = 0; i < blits.length; i++) {
+    const d = blits[i].dest;
+    s = (Math.imul(s, 33) + (d.x | 0) + (d.y | 0) + (d.w | 0)) | 0;
+  }
+  return String(s);
+}
+
+function windowCovers(inner, outer) {
+  if (!inner || !outer) return false;
+  const mx = (outer.maxX - outer.minX) * 0.08;
+  const my = (outer.maxY - outer.minY) * 0.08;
+  return inner.minX >= outer.minX + mx && inner.maxX <= outer.maxX - mx
+    && inner.minY >= outer.minY + my && inner.maxY <= outer.maxY - my;
+}
+
+function updateTerrainPaint(blits) {
+  if (!terrainState || !blits?.length) return;
+  const win = blitWindow(blits);
+  if (!win) return;
+  const stamp = blitStamp(blits);
+  if (terrainState.stamp === stamp && windowCovers(win, terrainState.window)) return;
+  const padX = (win.maxX - win.minX) * 0.22;
+  const padY = (win.maxY - win.minY) * 0.22;
+  const painted = {
+    minX: win.minX - padX,
+    minY: win.minY - padY,
+    maxX: win.maxX + padX,
+    maxY: win.maxY + padY
+  };
+  const { canvas, ctx, texture, mesh } = terrainState;
+  const w = canvas.width;
+  const h = canvas.height;
+  const sx = w / (painted.maxX - painted.minX);
+  const sy = h / (painted.maxY - painted.minY);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#0c1a22';
+  ctx.fillRect(0, 0, w, h);
+  for (const b of blits) {
+    if (!b.img || !b.dest) continue;
+    const d = b.dest;
+    const dx = (d.x - painted.minX) * sx;
+    const dy = (d.y - painted.minY) * sy;
+    const dw = d.w * sx;
+    const dh = d.h * sy;
+    const iw = b.img.width || 256;
+    const ih = b.img.height || 256;
+    const u0 = b.u0 || 0;
+    const v0 = b.v0 || 0;
+    const u1 = b.u1 == null ? 1 : b.u1;
+    const v1 = b.v1 == null ? 1 : b.v1;
+    ctx.drawImage(b.img, u0 * iw, v0 * ih, Math.max(1, (u1 - u0) * iw), Math.max(1, (v1 - v0) * ih), dx, dy, dw, dh);
+  }
+  texture.needsUpdate = true;
+  mesh.material.uniforms.u_origin.value.set(painted.minX, painted.minY);
+  mesh.material.uniforms.u_span.value.set(painted.maxX - painted.minX, painted.maxY - painted.minY);
+  mesh.visible = true;
+  terrainState.stamp = stamp;
+  terrainState.window = painted;
+}
+
 function ensureGpu(frame, model) {
   const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
   dropGpu();
   const made = [];
+  addTerrain(made, model.field, frame.project, frame.ppm);
   addMesh(made, model.shore, frame.project, frame.ppm, false);
   addMesh(made, model.woods, frame.project, frame.ppm, false);
   addMesh(made, model.blocks, frame.project, frame.ppm, false);
@@ -433,6 +654,7 @@ export function drawChaseShore(ctx, cam, frame) {
   if (renderer.domElement.width !== cam.viewW || renderer.domElement.height !== cam.viewH) {
     renderer.setSize(cam.viewW, cam.viewH, false);
   }
+  updateTerrainPaint(frame.tiles);
   setCamera(cam, near, far);
   renderer.setViewport(0, 0, cam.viewW, cam.viewH);
   renderer.setScissorTest(false);

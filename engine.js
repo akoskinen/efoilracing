@@ -817,6 +817,7 @@ function drawChaseGround() {
   const cam = viewCamera();
   const clear = geoCanvasTransform ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
   let quads = [];
+  chaseTileBlits = [];
   if (geoCanvasTransform) {
     const vis = currentGeoTilePlan(false);
     const pre = currentGeoTilePlan(true);
@@ -856,7 +857,10 @@ function drawChaseGround() {
     pruneGeoTileCache(keep);
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
-    if (landFieldReady()) {
+    chaseTileBlits = blits;
+    // Real hills are a depth-tested mesh in the shore scene. Lifting these
+    // quads as well stacked a second, shattered surface under the buildings.
+    if (landFieldReady() && !elevationActive()) {
       const ppm = pixelsPerMeter();
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);
@@ -3178,6 +3182,7 @@ let viewBearing = FLAT_BEARING;
 let viewDistance = 0;
 let zoomHintUntil = 0;
 let groundRenderer = null;
+let chaseTileBlits = [];
 
 function zoomStop(index = zoomStopIndex) {
   return ZOOM_STOPS[index] || ZOOM_STOPS[0];
@@ -6044,7 +6049,6 @@ function gameLoop(timestamp) {
     const overlay = 0.32 + 0.10 * overlayA;
     ctx.fillStyle = `rgba(6,14,20,${overlay})`;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (!flat) drawChaseHorizonFade();
     if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
   } else if (!flat) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -6061,8 +6065,12 @@ function gameLoop(timestamp) {
       focus: pixelToTrackMeters(camNow.lx, camNow.ly),
       project: trackMetersToPixel
     };
+    shoreFrame.tiles = chaseTileBlits;
     if (flat) requestChaseShore(shoreFrame);
-    else drawChaseShore(ctx, camNow, shoreFrame);
+    else {
+      drawChaseShore(ctx, camNow, shoreFrame);
+      drawChaseHorizonFade();
+    }
   }
 
   if (intro) {

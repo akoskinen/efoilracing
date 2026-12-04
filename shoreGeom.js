@@ -4,9 +4,9 @@
 // OpenStreetMap ways become a few plain meshes: building boxes for the
 // skyline, a solid canopy for woods, and a row of simple trees where
 // that wood meets the water. The coast itself is not a wall. It is a
-// height field the satellite tiles drape over: sea level at the water,
-// a short slope inland, then a low plateau. Coordinates stay in track
-// meters (x east, y north, z up).
+// height field: sea level on the water, the real elevation on land, and
+// the short bank only where a tile has no rise. Coordinates stay in
+// track meters (x east, y north, z up).
 ////////////////////////////////////////////////////////////
 
 import { latLngToMeters } from './trackSchema.js';
@@ -261,12 +261,17 @@ function wallLifted(mesh, a, b, za0, zb0, za1, zb1, color, outX, outY) {
   }
 }
 
-/** Box sitting on the land height, so a house stands on the bank. */
+/** Box sitting on the land height, so a house stands on the slope. */
 function extrudeOnLand(mesh, ring, height, color, top, field) {
   const open = ringOpen(ring);
   if (open.length < 3) return;
   const ccw = shoelace(open) > 0;
-  const baseAt = p => field.sample(p.x, p.y);
+  // A hair above the draped surface, so the wall meets the photo
+  // instead of cutting through it or hovering.
+  const baseAt = p => {
+    const h = field.sample(p.x, p.y);
+    return h > 0.05 ? h + 0.35 : 0;
+  };
   for (let i = 0; i < open.length; i++) {
     const a = open[i];
     const b = open[(i + 1) % open.length];
@@ -274,9 +279,17 @@ function extrudeOnLand(mesh, ring, height, color, top, field) {
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy) || 1;
     const sign = ccw ? 1 : -1;
-    const za = baseAt(a);
-    const zb = baseAt(b);
-    wallLifted(mesh, a, b, za, zb, za + height, zb + height, color, sign * dy / len, sign * -dx / len);
+    const parts = Math.max(1, Math.ceil(len / 8));
+    let prev = a;
+    let zPrev = baseAt(a);
+    for (let s = 1; s <= parts; s++) {
+      const t = s / parts;
+      const cur = s === parts ? b : { x: a.x + dx * t, y: a.y + dy * t };
+      const zCur = baseAt(cur);
+      wallLifted(mesh, prev, cur, zPrev, zCur, zPrev + height, zCur + height, color, sign * dy / len, sign * -dx / len);
+      prev = cur;
+      zPrev = zCur;
+    }
   }
   const tris = triangulate(open);
   for (let i = 0; i < tris.length; i += 3) {
@@ -774,6 +787,7 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], ele
     dq.push(idx);
   }
   let usedElevation = false;
+  const fromDem = new Uint8Array(n * n);
   for (let i = 0; i < mask.length; i++) {
     if (mask[i] !== 2 && mask[i] !== 3) {
       height[i] = 0;
@@ -785,24 +799,22 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], ele
       : BANK_H * smoothstep01(Math.min(1, (metres - BANK_INSET) / BANK_RUN));
     const ix = i % n;
     const iy = (i / n) | 0;
-    const dem = demNear(originX + (ix + 0.5) * cell, originY + (iy + 0.5) * cell);
+    // One reading at the cell. A neighbourhood max pulled cliff tops onto
+    // the shoreline and turned a hill into a wall of shards.
+    let dem = null;
+    if (elevationAt) {
+      const h = elevationAt(originX + (ix + 0.5) * cell, originY + (iy + 0.5) * cell);
+      if (h >= 1 && h <= 9000) dem = h;
+    }
     if (dem != null) {
       height[i] = dem;
+      fromDem[i] = 1;
       usedElevation = true;
     } else height[i] = bank;
   }
-  function demNear(x, y) {
-    if (!elevationAt) return null;
-    // One sample inland of a sea cliff is often still the toe. The highest
-    // reading within a short reach puts the face at the coastline.
-    let best = null;
-    const reach = [0, 0, 20, 0, -20, 0, 0, 20, 0, -20];
-    for (let k = 0; k < reach.length; k += 2) {
-      const h = elevationAt(x + reach[k], y + reach[k + 1]);
-      if (!(h >= 1) || h > 9000) continue;
-      if (best == null || h > best) best = h;
-    }
-    return best;
+  if (usedElevation) {
+    smoothDem(height, fromDem, n, at);
+    smoothDem(height, fromDem, n, at);
   }
 
   function heightAt(ix, iy) {
@@ -833,7 +845,35 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], ele
     return v > 0.05 ? v : 0;
   }
 
-  return { sample, elevation: usedElevation };
+  return {
+    sample,
+    elevation: usedElevation,
+    bounds: { minX: originX, minY: originY, maxX: originX + n * cell, maxY: originY + n * cell }
+  };
+}
+
+// Two light passes hide the steps of a 30 m elevation pixel without
+// pulling a cliff down onto a flat bank or out over the water.
+function smoothDem(height, fromDem, n, at) {
+  const src = height.slice();
+  for (let iy = 0; iy < n; iy++) {
+    for (let ix = 0; ix < n; ix++) {
+      const i = iy * n + ix;
+      if (!fromDem[i]) continue;
+      let sum = 0;
+      let w = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = at(ix + dx, iy + dy);
+          if (j < 0 || !fromDem[j]) continue;
+          const weight = dx === 0 && dy === 0 ? 2 : 1;
+          sum += src[j] * weight;
+          w += weight;
+        }
+      }
+      if (w > 0) height[i] = sum / w;
+    }
+  }
 }
 
 /**
@@ -959,10 +999,11 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS, ele
       // so the crown clears the green mass instead of sitting inside it.
       const stand = { x: p.x + dx / len * 7, y: p.y + dy / len * 7 };
       if ((stand.x - cx) ** 2 + (stand.y - cy) ** 2 > radius ** 2) continue;
+      const ground = field.sample(stand.x, stand.y);
       trees.push({
         x: stand.x,
         y: stand.y,
-        z: field.sample(stand.x, stand.y),
+        z: ground > 0.05 ? ground + 0.2 : 0,
         scale: 0.82 + hash01(p.x, p.y) * 0.4,
         shade: 0.85 + hash01(p.y, p.x) * 0.3
       });

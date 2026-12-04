@@ -177,5 +177,8 @@ const cliffBase = minZ(cliffModel.blocks, 30, 42, 40, 52);
 assert(cliffBase > 120, 'a house sits on the cliff, not the flat bank, got ' + cliffBase);
 const beach = buildShoreModel([coast], geo, { x: 40, y: 20 }, 400, () => 0.2);
 assert(beach.field.sample(40, 80) > 4, 'a shore with no real rise keeps the short bank');
+const graded = buildShoreModel([coast], geo, { x: 40, y: 20 }, 400, (x, y) => (y > 2 ? y * 0.4 : 0));
+const at60 = graded.field.sample(40, 60);
+assert(at60 > 18 && at60 < 30, 'a hillside follows the elevation instead of a spiked step, got ' + at60);
 
 console.log('shoreGeom tests ok', model.counts, 'trees', model.trees.length);
