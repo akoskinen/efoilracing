@@ -306,22 +306,31 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
     }
     const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
     const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
-    const step = Math.max(4, (q.behind ? 24 : 4) * ppm);
-    const cap = q.behind ? 12 : 28;
-    const nx = Math.min(cap, Math.max(1, Math.ceil(across / step)));
-    const ny = Math.min(cap, Math.max(1, Math.ceil(down / step)));
-    const probe = Math.min(8, Math.max(nx, ny, 3));
+    const probeN = 8;
     let hit = false;
-    for (let j = 0; j <= probe && !hit; j++) {
-      for (let i = 0; i <= probe; i++) {
-        const pt = corner(p, i / probe, j / probe);
-        if (heightAt(pt.x, pt.y) > 0.08) hit = true;
+    let lo = Infinity;
+    let hi = 0;
+    for (let j = 0; j <= probeN; j++) {
+      for (let i = 0; i <= probeN; i++) {
+        const pt = corner(p, i / probeN, j / probeN);
+        const hgt = heightAt(pt.x, pt.y);
+        if (hgt > 0.08) hit = true;
+        if (hgt < lo) lo = hgt;
+        if (hgt > hi) hi = hgt;
       }
     }
     if (!hit) {
       out.push(q);
       continue;
     }
+    // A cliff needs the fine grid even on a distant tile, or the face
+    // becomes one ramp. Flat land keeps the coarser backdrop.
+    const steep = hi - lo > 18;
+    const stepM = (q.behind && !steep) ? 16 : 4;
+    const capN = q.behind ? (steep ? 20 : 12) : (steep ? 36 : 28);
+    const fine = Math.max(4, stepM * ppm);
+    const nx = Math.min(capN, Math.max(1, Math.ceil(across / fine)));
+    const ny = Math.min(capN, Math.max(1, Math.ceil(down / fine)));
     const cols = nx + 1;
     const rows = ny + 1;
     const grid = new Array(cols * rows);

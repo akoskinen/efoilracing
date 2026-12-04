@@ -2,15 +2,16 @@
 // chaseShore.js — coastline, skyline and woods in the chase view.
 //
 // One Overpass fetch covers the water around the board. Buildings, the
-// forest canopy, and the shore pines sit on a land height taken from the
-// coastline. The satellite tiles drape that same height, so the photo
-// rises off the water instead of meeting it at a wall. Nothing here is
-// saved with the track.
+// forest canopy, and the shore pines sit on the land height. That height
+// is the worldwide elevation where a tile has it, and a short bank where
+// the shore is flat. The satellite tiles drape the same height. Nothing
+// here is saved with the track.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
+import { loadElevationSampler } from './elevation.js';
 
 const SERVERS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -276,7 +277,7 @@ function bboxAround(lat, lng, radiusM) {
   return [lng - dLng, lat - dLat, lng + dLng, lat + dLat];
 }
 
-async function fetchOverpass(geo, center) {
+async function fetchOverpass(geo, center, elevationP) {
   const r = SHORE_RADIUS_M;
   const around = `(around:${r},${center.lat},${center.lng})`;
   const q = `[out:json][timeout:20];(` +
@@ -299,8 +300,9 @@ async function fetchOverpass(geo, center) {
     if (!res.ok) throw new Error('shore ' + res.status);
     const json = await res.json();
     const focus = latLngToMeters(geo, center.lat, center.lng);
+    const elevationAt = elevationP ? await elevationP : null;
     return {
-      model: buildShoreModel(json.elements || [], geo, focus, r),
+      model: buildShoreModel(json.elements || [], geo, focus, r, elevationAt),
       radius: r,
       source: 'overpass'
     };
@@ -329,7 +331,7 @@ async function fetchOsmBox(lat, lng, radiusM, depth) {
   return osmMapToElements(await res.text());
 }
 
-async function fetchOsm(geo, center) {
+async function fetchOsm(geo, center, elevationP) {
   const elements = await fetchOsmBox(center.lat, center.lng, OSM_RADIUS_M, 0);
   const seen = new Set();
   const unique = [];
@@ -339,8 +341,9 @@ async function fetchOsm(geo, center) {
     unique.push(el);
   }
   const focus = latLngToMeters(geo, center.lat, center.lng);
+  const elevationAt = elevationP ? await elevationP : null;
   return {
-    model: buildShoreModel(unique, geo, focus, OSM_RADIUS_M + 40),
+    model: buildShoreModel(unique, geo, focus, OSM_RADIUS_M + 40, elevationAt),
     radius: OSM_RADIUS_M,
     source: 'osm'
   };
@@ -362,6 +365,8 @@ function syncModel(frame) {
   if (retryAt && performance.now() < retryAt) return;
   const gen = ++genCounter;
   const center = { lat: ll.lat, lng: ll.lng };
+  const focus = latLngToMeters(frame.geo, center.lat, center.lng);
+  const elevationP = loadElevationSampler(frame.geo, focus, SHORE_RADIUS_M);
   job = { gen, key, center, pending: 2 };
   const adopt = (loaded) => {
     if (!job || job.gen !== gen) return;
@@ -371,7 +376,7 @@ function syncModel(frame) {
     retryAt = 0;
     const c = loaded.model.counts;
     console.info(
-      `Chase shore (${loaded.source}): ${c.coasts} coasts, ${c.islands} islands, ${c.buildings} buildings, ${c.forests} woods, ${c.trees} trees`
+      `Chase shore (${loaded.source}): ${c.coasts} coasts, ${c.islands} islands, ${c.buildings} buildings, ${c.forests} woods, ${c.trees} trees${c.elevation ? ', terrain' : ''}`
     );
   };
   const settle = (loaded, err) => {
@@ -387,8 +392,13 @@ function syncModel(frame) {
   };
   // The map extract is the reliable path. Overpass, when it answers,
   // covers a wider circle and replaces the extract.
-  fetchOsm(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
-  fetchOverpass(frame.geo, center).then(loaded => settle(loaded)).catch(err => settle(null, err));
+  fetchOsm(frame.geo, center, elevationP).then(loaded => settle(loaded)).catch(err => settle(null, err));
+  fetchOverpass(frame.geo, center, elevationP).then(loaded => settle(loaded)).catch(err => settle(null, err));
+}
+
+/** True once a loaded shore is using worldwide elevation, not only the bank. */
+export function elevationActive() {
+  return !!(ready && ready.model && ready.model.counts && ready.model.counts.elevation);
 }
 
 /** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */

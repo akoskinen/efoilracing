@@ -1,5 +1,6 @@
 import { metersToLatLng } from './trackSchema.js';
 import { triangulate, simplifyPolyline, buildShoreModel, osmMapToElements } from './shoreGeom.js';
+import { terrariumMeters } from './elevation.js';
 
 const geo = { origin: { lat: 60.185, lng: 25.04 }, rotationDeg: 0 };
 
@@ -165,5 +166,16 @@ const fromXml = buildShoreModel(parsed, geo, { x: 20, y: 10 }, 500);
 assert(fromXml.blocks.pos.length > 0, 'map extract builds a building');
 assert(fromXml.field.sample(20, 40) > 3, 'map extract lifts the land side');
 assert(fromXml.field.sample(20, -20) < 0.25, 'map extract leaves the sea flat');
+
+assert(Math.abs(terrariumMeters(128, 200, 0) - 200) < 0.01, 'terrarium bytes decode to metres');
+const cliff = () => 140;
+const cliffModel = buildShoreModel([coast, house], geo, { x: 40, y: 20 }, 400, cliff);
+assert(cliffModel.counts.elevation, 'a real elevation sample is recorded');
+assert(cliffModel.field.sample(40, -40) < 0.05, 'sea stays flat even when the elevation tile has a height there');
+assert(cliffModel.field.sample(40, 60) > 120, 'a cliff keeps its real height, got ' + cliffModel.field.sample(40, 60));
+const cliffBase = minZ(cliffModel.blocks, 30, 42, 40, 52);
+assert(cliffBase > 120, 'a house sits on the cliff, not the flat bank, got ' + cliffBase);
+const beach = buildShoreModel([coast], geo, { x: 40, y: 20 }, 400, () => 0.2);
+assert(beach.field.sample(40, 80) > 4, 'a shore with no real rise keeps the short bank');
 
 console.log('shoreGeom tests ok', model.counts, 'trees', model.trees.length);

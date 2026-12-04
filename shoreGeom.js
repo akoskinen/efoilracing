@@ -462,10 +462,11 @@ function insideRing(p, ring) {
 /**
  * Land height in meters. Water stays at 0. The nearest shoreline decides
  * which side a cell is on, so a bay stays flat even when a harbor wiggle
- * would claim it as land. Inland of a real shoreline the ground climbs to
- * BANK_H across BANK_RUN, then holds.
+ * would claim it as land. Where a worldwide elevation sample is present
+ * and above the water, that height replaces the short bank, so a cliff
+ * stands at its real height. A flat shore with no sample keeps the bank.
  */
-function buildLandField(coasts, islands, waters, cx, cy, radius, flats = []) {
+function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], elevationAt = null) {
   if (!coasts.length && !islands.length && !waters.length) {
     return { sample() { return 0; } };
   }
@@ -772,15 +773,36 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = []) {
     distGrid[idx] = next;
     dq.push(idx);
   }
+  let usedElevation = false;
   for (let i = 0; i < mask.length; i++) {
     if (mask[i] !== 2 && mask[i] !== 3) {
       height[i] = 0;
       continue;
     }
     const metres = distGrid[i] * cell;
-    height[i] = metres <= BANK_INSET
+    const bank = metres <= BANK_INSET
       ? 0
       : BANK_H * smoothstep01(Math.min(1, (metres - BANK_INSET) / BANK_RUN));
+    const ix = i % n;
+    const iy = (i / n) | 0;
+    const dem = demNear(originX + (ix + 0.5) * cell, originY + (iy + 0.5) * cell);
+    if (dem != null) {
+      height[i] = dem;
+      usedElevation = true;
+    } else height[i] = bank;
+  }
+  function demNear(x, y) {
+    if (!elevationAt) return null;
+    // One sample inland of a sea cliff is often still the toe. The highest
+    // reading within a short reach puts the face at the coastline.
+    let best = null;
+    const reach = [0, 0, 20, 0, -20, 0, 0, 20, 0, -20];
+    for (let k = 0; k < reach.length; k += 2) {
+      const h = elevationAt(x + reach[k], y + reach[k + 1]);
+      if (!(h >= 1) || h > 9000) continue;
+      if (best == null || h > best) best = h;
+    }
+    return best;
   }
 
   function heightAt(ix, iy) {
@@ -811,14 +833,14 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = []) {
     return v > 0.05 ? v : 0;
   }
 
-  return { sample };
+  return { sample, elevation: usedElevation };
 }
 
 /**
  * Turn Overpass `way` elements into mesh buffers and tree positions.
  * `center` is track meters. Anything outside `radius` is dropped.
  */
-export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
+export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS, elevationAt = null) {
   const shore = new Mesh();
   const pads = new Mesh();
   const woods = new Mesh();
@@ -906,7 +928,7 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
     if (line.length >= 2) flatLines.push(line.length > 2 && isClosed(pts) ? line.concat(line[0]) : line);
   }
 
-  const field = buildLandField(coastLines, islandRings, waterRings, cx, cy, radius, flatLines);
+  const field = buildLandField(coastLines, islandRings, waterRings, cx, cy, radius, flatLines, elevationAt);
   const index = new ShoreIndex(shorePts, 36);
 
   const forestKept = forests
@@ -976,7 +998,8 @@ export function buildShoreModel(elements, geo, center, radius = LOAD_RADIUS) {
       waters: waters.length,
       forests: forestKept.length,
       buildings: blocksKept.length,
-      trees: trees.length
+      trees: trees.length,
+      elevation: !!field.elevation
     }
   };
 }

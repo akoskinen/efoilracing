@@ -21,7 +21,7 @@ import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
-import { drawChaseShore, landFieldReady, landHeightAt, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -330,6 +330,9 @@ function updateGeoAttribution(show) {
     div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
     document.body.appendChild(div);
   }
+  div.textContent = elevationActive()
+    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Terrain \u00A9 Mapzen, AWS Terrain Tiles'
+    : 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
   div.style.display = show ? 'block' : 'none';
 }
 
