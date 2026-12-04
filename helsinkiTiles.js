@@ -13,6 +13,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { haversineMeters, latLngToMeters } from './trackSchema.js';
 import { helsinkiCovers, projectKey } from './helsinkiMesh.js';
 import { budgetLeft, loadPhoto, photoTexture, releaseAfterUpload, retireMesh, textureBytes } from './helsinkiGpu.js';
+import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, FADE_GLSL } from './chaseAir.js';
 
 const TILESET = 'https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json';
 // Ellipsoid height minus this is N2000 (sea level) at Helsinki. Measured
@@ -73,29 +74,40 @@ function ceilingFor(gap) {
 const VERT = `
 varying vec2 vUv;
 varying float vHeight;
+${CITY_AIR_VERT}
 void main() {
   vUv = uv;
   vHeight = position.z;
+  airVertex(position);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
 // The sea is cut at the water line per pixel, so a triangle that dips
 // into the water is trimmed exactly instead of kept or dropped whole.
+// Then the game's wash and the distance haze (chaseAir.js), and a tile
+// that has just arrived fades in.
 const FRAG = `
 precision highp float;
 uniform sampler2D u_map;
 uniform float u_cut;
 varying vec2 vUv;
 varying float vHeight;
+${CITY_AIR_FRAG}
+${FADE_GLSL}
 void main() {
   if (vHeight < u_cut) discard;
+  if (fadeOut()) discard;
   vec3 tex = texture2D(u_map, vUv).rgb;
   if (max(tex.r, max(tex.g, tex.b)) < 0.012) discard;
-  vec3 wash = vec3(0.024, 0.055, 0.078);
-  gl_FragColor = vec4(mix(tex, wash, 0.32), 1.0);
+  gl_FragColor = vec4(cityAir(tex), 1.0);
 }
 `;
+
+// A tile that arrives in open air fades in over this long. One that takes
+// over from a coarser or finer copy of the same patch swaps at once, or
+// the patch would flash see-through.
+const FADE_MS = 900;
 
 const A = 6378137.0;
 const F = 1 / 298.257223563;
@@ -289,6 +301,46 @@ function visit(node, base) {
     return { urls: [own], ready: loaded.has(own) };
   }
   return DONE;
+}
+
+// Quadtree path in a tile's name: a child's digits extend its parent's.
+function quadDigits(url) {
+  const m = /L\d+_(\d+)\.b3dm$/.exec(url);
+  return m ? m[1] : null;
+}
+
+// Newly shown tiles that take over from a relative that was up a moment
+// ago (finer replacing a stand-in, or a coarser one taking the patch back).
+let noFade = new Set();
+function noteSwaps(prev, next) {
+  const exact = new Set();
+  const prefixes = new Set();
+  for (const url of prev) {
+    const d = quadDigits(url);
+    if (!d) continue;
+    exact.add(d);
+    for (let i = 1; i < d.length; i++) prefixes.add(d.slice(0, i));
+  }
+  if (noFade.size > 4000) noFade = new Set();
+  for (const url of next) {
+    if (prev.has(url)) continue;
+    const d = quadDigits(url);
+    if (!d) continue;
+    if (prefixes.has(d)) {
+      noFade.add(url);
+      continue;
+    }
+    for (let i = 1; i < d.length; i++) {
+      if (exact.has(d.slice(0, i))) {
+        noFade.add(url);
+        break;
+      }
+    }
+  }
+}
+
+function fadeOf(tile) {
+  return Math.min(1, Math.max(0, (performance.now() - tile.fadeFrom) / FADE_MS));
 }
 
 let pending = [];
@@ -487,11 +539,13 @@ export function noteHelsinkiTiles(lat, lng) {
   pendingUrls = new Set();
   wanted = new Set();
   const chosen = visit(root, TILESET);
+  const prevShow = showSet;
   showSet = new Set(chosen.urls);
   for (const url of showSet) wanted.add(url);
   const sig = chosen.urls.slice().sort().join('|');
   if (sig !== shownSig) {
     shownSig = sig;
+    noteSwaps(prevShow, showSet);
     markDirty();
   }
   evict();
@@ -600,7 +654,12 @@ function meshFor(tile, geo, project, ppm, field, key, budget) {
   geometry.setIndex(idx === src ? index : releaseAfterUpload(index));
   geometry.computeBoundingSphere();
   const material = new THREE.ShaderMaterial({
-    uniforms: { u_map: { value: tile.tex }, u_cut: { value: cutFor(tile.ge) * ppm } },
+    uniforms: {
+      u_map: { value: tile.tex },
+      u_cut: { value: cutFor(tile.ge) * ppm },
+      u_fade: { value: fadeOf(tile) },
+      ...airUniforms
+    },
     vertexShader: VERT,
     fragmentShader: FRAG,
     side: THREE.DoubleSide,
@@ -611,6 +670,10 @@ function meshFor(tile, geo, project, ppm, field, key, budget) {
   mesh.userData.keepMap = true;
   mesh.frustumCulled = true;
   mesh.renderOrder = 0;
+  const fade = material.uniforms.u_fade;
+  mesh.onBeforeRender = () => {
+    if (fade.value < 1) fade.value = fadeOf(tile);
+  };
   tile.built = mesh;
   return mesh;
 }
@@ -619,8 +682,13 @@ export function addHelsinkiTileMeshes(parent, geo, project, ppm, field, budget) 
   if (!active || !focusLL || !loaded.size) return;
   const key = `${projectKey(project, ppm)}|${clipKey(field)}`;
   const near = [];
+  const now = performance.now();
   for (const [url, tile] of loaded) {
     if (tile.empty || !showSet.has(url)) continue;
+    if (tile.fadeFrom === undefined) {
+      tile.fadeFrom = noFade.has(url) ? -Infinity : now;
+      noFade.delete(url);
+    }
     near.push([haversineMeters(tile, focusLL), tile]);
   }
   near.sort((a, b) => a[0] - b[0]);

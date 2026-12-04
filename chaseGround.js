@@ -4,6 +4,7 @@
 ////////////////////////////////////////////////////////////
 
 import { depthAt, viewDepth } from './chaseCam.js';
+import { AIR_GLSL } from './chaseAir.js';
 
 const VERT = `
 attribute vec2 a_delta;
@@ -18,6 +19,7 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 varying vec2 v_uv;
+varying vec2 v_delta;
 void main() {
   vec3 d = vec3(a_delta, a_z - u_eyeZ);
   float vx = dot(d, u_r3);
@@ -29,15 +31,90 @@ void main() {
   float clipY = 1.0 - (sy / u_view.y) * 2.0;
   gl_Position = vec4(clipX * vd, clipY * vd, 0.0, vd);
   v_uv = a_uv;
+  v_delta = a_delta;
 }
 `;
 
+// The game's dark wash and the haze are applied here, per pixel, so the
+// far water fades into exactly the colour the sky has at the horizon.
 const FRAG = `
-precision mediump float;
+precision highp float;
 varying vec2 v_uv;
+varying vec2 v_delta;
 uniform sampler2D u_tex;
+uniform float u_ppm;
+uniform float u_dim;
+${AIR_GLSL}
 void main() {
-  gl_FragColor = texture2D(u_tex, v_uv);
+  vec3 c = texture2D(u_tex, v_uv).rgb;
+  c = mix(c, WASH, u_dim);
+  c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
+  gl_FragColor = vec4(c, 1.0);
+}
+`;
+
+const SKY_VERT = `
+attribute vec2 a_pos;
+void main() {
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`;
+
+// One pass over the whole screen, under the ground. Each pixel's ray is
+// worked out from the chase camera: blue overhead, the haze colour at the
+// horizon, and a deck of drifting clouds at CLOUD_M where the ray meets it.
+const SKY_FRAG = `
+precision highp float;
+uniform vec3 u_r3;
+uniform vec3 u_u3;
+uniform vec2 u_f;
+uniform float u_sp;
+uniform float u_cp;
+uniform float u_focal;
+uniform vec2 u_view;
+uniform vec3 u_eyeM;
+uniform float u_time;
+${AIR_GLSL}
+const float CLOUD_M = 1600.0;
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+  float s = 0.0;
+  float a = 0.5;
+  for (int k = 0; k < 5; k++) {
+    s += a * noise(p);
+    p = p * 2.03 + vec2(17.1, 9.2);
+    a *= 0.5;
+  }
+  return s;
+}
+void main() {
+  float vx = gl_FragCoord.x - u_view.x * 0.5;
+  float vu = gl_FragCoord.y - u_view.y * 0.5;
+  vec3 fwd = vec3(u_f.x * u_sp, u_f.y * u_sp, -u_cp);
+  vec3 dir = normalize(u_r3 * vx + u_u3 * vu + fwd * u_focal);
+  float up = max(dir.z, 0.0);
+  vec3 col = mix(HAZE, ZENITH, pow(smoothstep(0.0, 0.6, up), 0.6));
+  if (up > 0.003) {
+    float t = max(CLOUD_M - u_eyeM.z, 100.0) / up;
+    vec2 q = (u_eyeM.xy + dir.xy * t) / 2200.0 + vec2(u_time * 0.004, u_time * 0.0015);
+    float cover = smoothstep(0.52, 0.78, fbm(q));
+    float lit = smoothstep(0.45, 0.9, fbm(q * 1.9 + 3.7));
+    vec3 cloud = mix(vec3(0.78, 0.81, 0.86), vec3(0.99, 0.99, 1.0), lit);
+    // Far clouds sink into the haze along with everything else.
+    col = mix(col, cloud, cover * 0.92 * exp(-t / 30000.0));
+  }
+  gl_FragColor = vec4(col, 1.0);
 }
 `;
 
@@ -70,6 +147,38 @@ export function createGroundRenderer(canvas) {
     throw new Error(gl.getProgramInfoLog(program) || 'link');
   }
 
+  const sky = gl.createProgram();
+  gl.attachShader(sky, compile(gl, gl.VERTEX_SHADER, SKY_VERT));
+  gl.attachShader(sky, compile(gl, gl.FRAGMENT_SHADER, SKY_FRAG));
+  gl.linkProgram(sky);
+  if (!gl.getProgramParameter(sky, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(sky) || 'link');
+  }
+  const skyBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+
+  function drawSky(camera, air) {
+    gl.useProgram(sky);
+    const loc = name => gl.getUniformLocation(sky, name);
+    gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
+    gl.uniform3f(loc('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
+    gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
+    gl.uniform1f(loc('u_sp'), camera.sp);
+    gl.uniform1f(loc('u_cp'), camera.cp);
+    gl.uniform1f(loc('u_focal'), camera.f);
+    gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
+    gl.uniform3f(loc('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
+    gl.uniform1f(loc('u_time'), air.time);
+    gl.uniform1f(loc('u_hazeThin'), air.thin);
+    gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
+    const posLoc = gl.getAttribLocation(sky, 'a_pos');
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.disableVertexAttribArray(posLoc);
+  }
+
   const buf = gl.createBuffer();
   const texOf = new Map();
   let scratch = new Float32Array(6 * 5);
@@ -100,13 +209,18 @@ export function createGroundRenderer(canvas) {
   }
 
   return {
-    draw(camera, quads, clear) {
+    /**
+     * `air` (optional) draws the sky first and hazes and washes the ground:
+     * { ppm, dim, thin, eyeM: [x, y, z] metres, time: seconds }.
+     */
+    draw(camera, quads, clear, air) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
+      if (air) drawSky(camera, air);
       if (!quads.length) return;
 
       gl.useProgram(program);
@@ -120,6 +234,9 @@ export function createGroundRenderer(canvas) {
       gl.uniform1f(loc('u_cp'), camera.cp);
       gl.uniform1f(loc('u_focal'), camera.f);
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
+      gl.uniform1f(loc('u_ppm'), air ? air.ppm : 1);
+      gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
+      gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
 
       const posLoc = gl.getAttribLocation(program, 'a_delta');
       const zLoc = gl.getAttribLocation(program, 'a_z');
@@ -162,6 +279,9 @@ export function createGroundRenderer(canvas) {
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.drawArrays(gl.TRIANGLES, 0, count);
       }
+      gl.disableVertexAttribArray(posLoc);
+      gl.disableVertexAttribArray(zLoc);
+      gl.disableVertexAttribArray(uvLoc);
       forgetUnused(live);
     }
   };

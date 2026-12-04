@@ -14,6 +14,7 @@ import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.j
 import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus, resetHelsinkiBundle, retireHelsinkiBundle } from './helsinkiMesh.js';
 import { addHelsinkiTileMeshes, helsinkiTileEpoch, helsinkiTilesStatus, noteHelsinkiTiles, resetHelsinkiTiles } from './helsinkiTiles.js';
 import { frameBudget } from './helsinkiGpu.js';
+import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, fogDensity, HAZE_RGB } from './chaseAir.js';
 
 // Milliseconds per frame for turning arrived Helsinki patches into meshes.
 const CITY_BUILD_MS = 4;
@@ -56,7 +57,9 @@ function setup() {
     renderer.setPixelRatio(1);
     renderer.setClearColor(0x000000, 0);
     const scene = new THREE.Scene();
-    scene.fog = new THREE.Fog(0x0c1a22, 80, 800);
+    // The plain shore materials take the haze through three's own fog;
+    // the density follows the camera height each frame (chaseAir.js).
+    scene.fog = new THREE.FogExp2(new THREE.Color(...HAZE_RGB), 0);
     // Kept under 1 so the beige blocks stay beige. The old sum clipped
     // every wall to white and turned the skyline into a bright mess.
     scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x6d6458, 0.62));
@@ -151,7 +154,7 @@ function addMesh(parent, mesh, project, ppm, transparent) {
     transparent: !!transparent,
     opacity: transparent ? 0.2 : 1,
     depthWrite: !transparent,
-    fog: false
+    fog: true
   });
   const obj = new THREE.Mesh(geo, mat);
   obj.frustumCulled = false;
@@ -224,7 +227,7 @@ function pineGeometry() {
 function addTrees(parent, trees, project, ppm) {
   if (!trees.length) return;
   const geo = pineGeometry();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false });
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: true });
   const mesh = new THREE.InstancedMesh(geo, mat, trees.length);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
@@ -318,20 +321,23 @@ uniform vec2 u_origin;
 uniform vec2 u_span;
 varying vec2 vUv;
 varying float vSteep;
+${CITY_AIR_VERT}
 void main() {
   // World pixels are far past mediump range. Normalize here, in highp,
   // so the fragment shader only interpolates a 0..1 coordinate.
   vUv = (uv - u_origin) / u_span;
   vSteep = steep;
+  airVertex(position);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
 const TERRAIN_FRAG = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_map;
 varying vec2 vUv;
 varying float vSteep;
+${CITY_AIR_FRAG}
 void main() {
   vec3 tex = texture2D(u_map, vUv).rgb;
   vec3 rock = vec3(0.40, 0.38, 0.34);
@@ -339,9 +345,7 @@ void main() {
   // rock mix keeps that smear from reading as a pale sheet, and the photo
   // still shows on the slope and the top.
   vec3 rgb = mix(tex, rock, clamp(vSteep, 0.0, 1.0) * 0.22);
-  vec3 wash = vec3(0.024, 0.055, 0.078);
-  rgb = mix(rgb, wash, 0.32);
-  gl_FragColor = vec4(rgb, 1.0);
+  gl_FragColor = vec4(cityAir(rgb), 1.0);
 }
 `;
 
@@ -418,7 +422,8 @@ function addTerrain(parent, field, project, ppm) {
     uniforms: {
       u_map: { value: texture },
       u_origin: { value: new THREE.Vector2(0, 0) },
-      u_span: { value: new THREE.Vector2(1, 1) }
+      u_span: { value: new THREE.Vector2(1, 1) },
+      ...airUniforms
     },
     vertexShader: TERRAIN_VERT,
     fragmentShader: TERRAIN_FRAG,
@@ -815,8 +820,12 @@ export function drawChaseShore(ctx, cam, frame) {
   if (!gl) return;
   const { renderer, scene, camera } = gl;
   const ppm = frame.ppm;
-  scene.fog.near = 70 * ppm;
-  scene.fog.far = 820 * ppm;
+  // Wash and haze shared with the ground under the city (chaseAir.js).
+  const air = frame.air || { dim: 0.32, thin: 0 };
+  airUniforms.u_dim.value = air.dim;
+  airUniforms.u_hazeThin.value = air.thin;
+  airUniforms.u_ppm.value = ppm;
+  scene.fog.density = fogDensity(ppm, air.thin);
   const near = Math.max(0.6 * ppm, 0.5);
   // The wide camera looks several kilometres. The mesh has to stay in
   // frame there, or the city ends in a hard edge while the photo continues.
@@ -831,4 +840,14 @@ export function drawChaseShore(ctx, cam, frame) {
   renderer.setScissorTest(false);
   renderer.render(scene, camera);
   ctx.drawImage(renderer.domElement, 0, 0, cam.viewW, cam.viewH);
+}
+
+/** For the console: `(await import('./chaseShore.js')).chaseShoreDebug()`. */
+export function chaseShoreDebug() {
+  return {
+    coastField: !!clip,
+    coastLoading: !!clipJob,
+    coastRetryInMs: Math.max(0, Math.round(clipRetryAt - performance.now())),
+    shore: ready ? ready.model.counts : null
+  };
 }
