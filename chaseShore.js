@@ -477,7 +477,7 @@ function ensureGpu(frame, model) {
   dropGpu();
   const made = [];
   if (city) {
-    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm);
+    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, model && model.field);
   } else if (model) {
     addTerrain(made, model.field, frame.project, frame.ppm);
     addMesh(made, model.shore, frame.project, frame.ppm, false);
@@ -627,7 +627,7 @@ export function elevationActive() {
 
 /** True while the Helsinki reality mesh is what the chase view is drawing. */
 export function realityMeshActive() {
-  return helsinkiEpoch() === 1;
+  return helsinkiEpoch() > 0;
 }
 
 /** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */

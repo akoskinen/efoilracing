@@ -2,15 +2,15 @@
 // helsinkiMesh.js — City of Helsinki 2017 reality mesh.
 //
 // The mesh is the photogrammetry model of the city (about 7.5 cm imagery,
-// CC BY 4.0). It is bundled for the Tuorinniemi shore only; the rest of
-// the city, and the rest of the world, stay on the short bank and the
-// building boxes. Water triangles are already cut out of the files, so
-// the flat satellite water shows through. The city host does not send
-// CORS headers, which is why the tiles live in data/helsinki/.
+// CC BY 4.0), bundled for the shore around Tuorinniemi. Patches load
+// around the rider, so the model continues as you ride instead of
+// stopping at the first tile. Triangles over the water are left out.
+// The city host does not send CORS headers, which is why the tiles
+// live in data/helsinki/.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
-import { latLngToMeters } from './trackSchema.js';
+import { haversineMeters, latLngToMeters } from './trackSchema.js';
 
 const BASE = 'data/helsinki/';
 // Coarse gate so a ride in Miami never fetches the Helsinki files.
@@ -27,10 +27,20 @@ const E6 = E4 * E2;
 const LON0 = 25 * Math.PI / 180;
 const FALSE_E = 25500000;
 
+// Tiles are fetched around the rider and kept, so riding along the shore
+// pulls in the next patch instead of stopping at the first one.
+const FETCH_M = 1100;
+const DRAW_M = 1500;
+const COVER_M = 700;
+
 let manifest = null;
-let parts = null;
-let status = 'idle';
+let manifestP = null;
+const loaded = new Map();
+const inflight = new Set();
+const failed = new Set();
 let active = false;
+let epoch = 0;
+let focusLL = null;
 
 const CITY_VERT = `
 varying vec2 vUv;
@@ -94,24 +104,47 @@ function coarseHit(lat, lng) {
   return inBox(lat, lng, COARSE, 0);
 }
 
+function partPlace(part) {
+  if (Number.isFinite(part.lat) && Number.isFinite(part.lng)) return part;
+  const file = part.file || '';
+  const col = parseInt(file.slice(1, 4), 10);
+  const row = parseInt(file.slice(6, 9), 10);
+  const x = 12000 + (col - 55) * 250 + 125;
+  const y = (row - 1) * 250 + 125;
+  return gk25ToLatLng(ORIGIN_E + x, ORIGIN_N + y);
+}
+
+function partDist(part, lat, lng) {
+  const ll = partPlace(part);
+  return haversineMeters(ll, { lat, lng });
+}
+
 export function noteHelsinkiFocus(lat, lng) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || !coarseHit(lat, lng)) {
     active = false;
+    focusLL = null;
     return;
   }
-  ensureLoad();
-  if (status !== 'ready' || !manifest) {
+  focusLL = { lat, lng };
+  ensureManifest();
+  if (!manifest) {
     active = false;
     return;
   }
-  // A little past the baked tiles still counts, so the mesh does not
-  // pop off while the camera looks at the edge of the shore.
-  active = inBox(lat, lng, manifest.bounds, 0.002);
+  queueNear(lat, lng);
+  let nearest = Infinity;
+  for (const part of manifest.parts || []) {
+    const d = partDist(part, lat, lng);
+    if (d < nearest) nearest = d;
+  }
+  // On the bundled shore the mesh replaces the boxes, including while the
+  // next tiles are still arriving. Past the last tile, the bank returns.
+  active = nearest < COVER_M && loaded.size > 0;
 }
 
-/** 1 when the reality mesh should replace the bank and the building boxes. */
+/** Changes when another patch has arrived, so the scene rebuilds. */
 export function helsinkiEpoch() {
-  return active && parts && parts.length ? 1 : 0;
+  return active ? epoch : 0;
 }
 
 function loadImage(url) {
@@ -135,37 +168,63 @@ async function mapPool(items, limit, fn) {
   await Promise.all(Array.from({ length: n }, worker));
 }
 
-function ensureLoad() {
-  if (status !== 'idle') return;
-  status = 'loading';
-  loadAll().then(() => {
-    status = 'ready';
-    console.info(`Helsinki reality mesh: ${parts.length} parts`);
+function ensureManifest() {
+  if (manifest || manifestP) return;
+  manifestP = fetch(BASE + 'manifest.json').then(res => {
+    if (!res.ok) throw new Error('mesh manifest ' + res.status);
+    return res.json();
+  }).then(data => {
+    manifest = data;
+    console.info(`Helsinki reality mesh: ${(data.parts || []).length} parts on disk`);
   }).catch(err => {
-    status = 'failed';
-    parts = null;
+    manifestP = null;
     console.warn('Helsinki reality mesh unavailable', err);
   });
 }
 
-async function loadAll() {
-  const res = await fetch(BASE + 'manifest.json');
-  if (!res.ok) throw new Error('mesh manifest ' + res.status);
-  manifest = await res.json();
-  const loaded = [];
-  await mapPool(manifest.parts || [], 6, async part => {
-    const [buf, img] = await Promise.all([
-      fetch(BASE + part.file).then(r => {
-        if (!r.ok) throw new Error('mesh bin ' + part.file);
-        return r.arrayBuffer();
-      }),
-      loadImage(BASE + part.tex)
-    ]);
-    const mesh = decodePart(buf, img);
-    if (mesh) loaded.push(mesh);
+let bumpTimer = 0;
+function markDirty() {
+  if (bumpTimer) return;
+  bumpTimer = setTimeout(() => {
+    bumpTimer = 0;
+    epoch = loaded.size;
+  }, 800);
+}
+
+function queueNear(lat, lng) {
+  const want = [];
+  for (const part of manifest.parts || []) {
+    if (loaded.has(part.file) || inflight.has(part.file) || failed.has(part.file)) continue;
+    if (partDist(part, lat, lng) > FETCH_M) continue;
+    inflight.add(part.file);
+    want.push(part);
+  }
+  if (!want.length) return;
+  want.sort((a, b) => partDist(a, lat, lng) - partDist(b, lat, lng));
+  mapPool(want, 6, async part => {
+    try {
+      const [buf, img] = await Promise.all([
+        fetch(BASE + part.file).then(r => {
+          if (!r.ok) throw new Error('mesh bin ' + part.file);
+          return r.arrayBuffer();
+        }),
+        loadImage(BASE + part.tex)
+      ]);
+      const mesh = decodePart(buf, img);
+      if (mesh) {
+        const place = partPlace(part);
+        mesh.lat = place.lat;
+        mesh.lng = place.lng;
+        loaded.set(part.file, mesh);
+        markDirty();
+      }
+    } catch (err) {
+      failed.add(part.file);
+      console.warn('Helsinki reality mesh', err);
+    } finally {
+      inflight.delete(part.file);
+    }
   });
-  loaded.sort((a, b) => (a.name < b.name ? -1 : 1));
-  parts = loaded;
 }
 
 function decodePart(buf, img) {
@@ -197,17 +256,20 @@ function decodePart(buf, img) {
   return { xyz, uv, idx, tex };
 }
 
-export function addHelsinkiMeshes(parent, geo, project, ppm) {
-  if (!active || !parts) return;
-  for (const part of parts) {
-    const mesh = meshFromPart(part, geo, project, ppm);
+export function addHelsinkiMeshes(parent, geo, project, ppm, field) {
+  if (!active || !focusLL || !loaded.size) return;
+  for (const part of loaded.values()) {
+    if (haversineMeters(part, focusLL) > DRAW_M) continue;
+    const mesh = meshFromPart(part, geo, project, ppm, field);
     if (mesh) parent.push(mesh);
   }
 }
 
-function meshFromPart(part, geo, project, ppm) {
+function meshFromPart(part, geo, project, ppm, field) {
   const n = part.xyz.length / 3;
   const pos = new Float32Array(n * 3);
+  const mx = new Float32Array(n);
+  const my = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const x = part.xyz[i * 3];
     const y = part.xyz[i * 3 + 1];
@@ -215,14 +277,31 @@ function meshFromPart(part, geo, project, ppm) {
     const ll = gk25ToLatLng(ORIGIN_E + x, ORIGIN_N + y);
     const m = latLngToMeters(geo, ll.lat, ll.lng);
     const p = project(m.x, m.y);
+    mx[i] = m.x;
+    my[i] = m.y;
     pos[i * 3] = p.x;
     pos[i * 3 + 1] = -p.y;
     pos[i * 3 + 2] = z * ppm;
   }
+  const src = part.idx;
+  const keep = [];
+  const onLand = field && field.isLand;
+  for (let t = 0; t < src.length; t += 3) {
+    const a = src[t];
+    const b = src[t + 1];
+    const c = src[t + 2];
+    if (onLand) {
+      const land = onLand((mx[a] + mx[b] + mx[c]) / 3, (my[a] + my[b] + my[c]) / 3);
+      // null means this shore field does not cover the point. Keep it.
+      if (land === false) continue;
+    }
+    keep.push(a, b, c);
+  }
+  if (keep.length < 3) return null;
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
-  geometry.setIndex(new THREE.BufferAttribute(part.idx, 1));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(keep), 1));
   const material = new THREE.ShaderMaterial({
     uniforms: { u_map: { value: part.tex } },
     vertexShader: CITY_VERT,

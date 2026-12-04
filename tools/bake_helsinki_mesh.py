@@ -26,10 +26,10 @@ ZIP_URL = (
 )
 OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data', 'helsinki')
 
-# Tile_+CCC_+RRR names. Cols 55–57 and rows 26–29 cover the Tullisaari shore
-# and the blocks inland of it, inside this one 2 km sheet.
-COLS = range(55, 58)
-ROWS = range(26, 30)
+# Tuorinniemi, in the same local metres as the OBJ files. Tiles whose
+# centre is inside this radius of the beach are the rideable shore.
+ORIGIN_LOCAL = (12241.43, 6705.68)
+MAX_DIST_M = 1100
 LOD = 'L18'
 WATER_Z = 0.5
 ORIGIN_E = 25490000.0
@@ -242,14 +242,22 @@ def pack_bin(xyz, uv, indices):
     return bytes(out)
 
 
+def tile_center(col, row):
+    # Tile_+055_+027 is x 12000–12250, y 6500–6750.
+    return 12000 + (col - 55) * 250 + 125, (row - 1) * 250 + 125
+
+
 def selected_objs(entries):
     names = []
-    for col in COLS:
-        for row in ROWS:
-            prefix = f'Tile_+{col:03d}_+{row:03d}_{LOD}_'
-            for name in entries:
-                if name.startswith(prefix) and name.endswith('.obj'):
-                    names.append(name)
+    for name in entries:
+        if not (name.startswith('Tile_+') and f'_{LOD}_' in name and name.endswith('.obj')):
+            continue
+        col = int(name[6:9])
+        row = int(name[11:14])
+        x, y = tile_center(col, row)
+        if math.hypot(x - ORIGIN_LOCAL[0], y - ORIGIN_LOCAL[1]) > MAX_DIST_M:
+            continue
+        names.append(name)
     names.sort()
     return names
 
@@ -320,9 +328,15 @@ def main():
             max_lat = max(max_lat, lat)
             min_lng = min(min_lng, lng)
             max_lng = max(max_lng, lng)
+        col = int(base[1:4])
+        row = int(base[6:9])
+        cx, cy = tile_center(col, row)
+        lat, lng = gk_inv(ORIGIN_E + cx, ORIGIN_N + cy)
         parts.append({
             'file': base + '.bin',
             'tex': base + '.jpg',
+            'lat': lat,
+            'lng': lng,
             'verts': vc,
             'tris': ic // 3
         })

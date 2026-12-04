@@ -481,7 +481,7 @@ function insideRing(p, ring) {
  */
 function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], elevationAt = null) {
   if (!coasts.length && !islands.length && !waters.length) {
-    return { sample() { return 0; } };
+    return { sample() { return 0; }, isLand() { return null; } };
   }
   let cell = 5;
   const span = radius + 56;
@@ -845,8 +845,57 @@ function buildLandField(coasts, islands, waters, cx, cy, radius, flats = [], ele
     return v > 0.05 ? v : 0;
   }
 
+  // Land cells and the painted water band only cover a strip along the
+  // coast. Everything past that is classified by which of those is closer,
+  // so open water stays water and the ground inland of the strip stays land.
+  const distL = new Int32Array(n * n);
+  const distW = new Int32Array(n * n);
+  distL.fill(1e9);
+  distW.fill(1e9);
+  const qL = [];
+  const qW = [];
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === 2 || mask[i] === 3) {
+      distL[i] = 0;
+      qL.push(i);
+    } else if (mask[i] === 1) {
+      distW[i] = 0;
+      qW.push(i);
+    }
+  }
+  function spread(queue, dist) {
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const next = dist[cur] + 1;
+      const cx0 = cur % n;
+      const cy0 = (cur / n) | 0;
+      const stepTo = (idx) => {
+        if (dist[idx] <= next) return;
+        dist[idx] = next;
+        queue.push(idx);
+      };
+      if (cx0 > 0) stepTo(cur - 1);
+      if (cx0 + 1 < n) stepTo(cur + 1);
+      if (cy0 > 0) stepTo(cur - n);
+      if (cy0 + 1 < n) stepTo(cur + n);
+    }
+  }
+  spread(qL, distL);
+  spread(qW, distW);
+
+  // true on land, false on water, null outside this field.
+  function isLand(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const i = at(ixOf(x), iyOf(y));
+    if (i < 0) return null;
+    if (distL[i] === 1e9 && distW[i] === 1e9) return null;
+    return distL[i] < distW[i];
+  }
+
   return {
     sample,
+    isLand,
     elevation: usedElevation,
     bounds: { minX: originX, minY: originY, maxX: originX + n * cell, maxY: originY + n * cell }
   };
