@@ -20,7 +20,8 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
-import { createGroundRenderer, groundQuads } from "./chaseGround.js";
+import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
+import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -329,6 +330,9 @@ function updateGeoAttribution(show) {
     div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
     document.body.appendChild(div);
   }
+  div.textContent = realityMeshActive()
+    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0'
+    : 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
   div.style.display = show ? 'block' : 'none';
 }
 
@@ -813,6 +817,7 @@ function drawChaseGround() {
   const cam = viewCamera();
   const clear = geoCanvasTransform ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
   let quads = [];
+  chaseTileBlits = [];
   if (geoCanvasTransform) {
     const vis = currentGeoTilePlan(false);
     const pre = currentGeoTilePlan(true);
@@ -852,6 +857,17 @@ function drawChaseGround() {
     pruneGeoTileCache(keep);
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
+    chaseTileBlits = blits;
+    // The short bank lifts the satellite where there is no reality mesh.
+    // On the Helsinki shore the mesh is the land, so the photo stays flat
+    // and shows through only as water.
+    if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
+      const ppm = pixelsPerMeter();
+      quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
+        const m = pixelToTrackMeters(x, y);
+        return landHeightAt(m.x, m.y);
+      });
+    }
   } else {
     updateGeoAttribution(false);
   }
@@ -908,9 +924,29 @@ const AudioManager = {
     
     ensureWindPlaying() {
         const wind = this.sounds.wind;
-        if (wind.paused) {
-            this.playSound('wind').catch(err => console.warn('Failed to resume wind sound:', err));
-        }
+        // Until the page has had a click or a key press the browser refuses
+        // to play sound. Asking again every frame filled the console with
+        // thousands of warnings, so wait for that gesture instead.
+        if (!wind.paused || this.windWaitsForGesture) return;
+        this.playSound('wind').catch(err => {
+            if (err && err.name === 'NotAllowedError') {
+                this.waitForGesture();
+                return;
+            }
+            console.warn('Failed to resume wind sound:', err);
+        });
+    },
+
+    waitForGesture() {
+        if (this.windWaitsForGesture) return;
+        this.windWaitsForGesture = true;
+        const resume = () => {
+            this.windWaitsForGesture = false;
+            window.removeEventListener('pointerdown', resume, true);
+            window.removeEventListener('keydown', resume, true);
+        };
+        window.addEventListener('pointerdown', resume, true);
+        window.addEventListener('keydown', resume, true);
     },
     
     playSound(soundId, options = {}) {
@@ -937,7 +973,10 @@ const AudioManager = {
                     playPromise
                         .then(() => resolve())
                         .catch(error => {
-                            console.warn(`Failed to play ${soundId}:`, error);
+                            // Blocked until the first click or key press: expected, not worth a warning.
+                            if (!(error && error.name === 'NotAllowedError')) {
+                                console.warn(`Failed to play ${soundId}:`, error);
+                            }
                             reject(error);
                         });
       } else {
@@ -3167,6 +3206,7 @@ let viewBearing = FLAT_BEARING;
 let viewDistance = 0;
 let zoomHintUntil = 0;
 let groundRenderer = null;
+let chaseTileBlits = [];
 
 function zoomStop(index = zoomStopIndex) {
   return ZOOM_STOPS[index] || ZOOM_STOPS[0];
@@ -6033,14 +6073,33 @@ function gameLoop(timestamp) {
     const overlay = 0.32 + 0.10 * overlayA;
     ctx.fillStyle = `rgba(6,14,20,${overlay})`;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (!flat) drawChaseHorizonFade();
     if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
   } else if (!flat) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     drawChaseHorizonFade();
   }
 
-  if (!flat) ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // The shore blit fills the screen, so it is drawn with no camera
+  // transform. The flat overview then has to put that transform back:
+  // the board and the buoys are in world pixels, and without it they
+  // sit in the corner and grow as the zoom goes out.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  if (hasGeo(currentTrack) && geoCanvasTransform) {
+    const camNow = viewCamera();
+    const shoreFrame = {
+      geo: currentTrack.geo,
+      ppm: pixelsPerMeter(),
+      focus: pixelToTrackMeters(camNow.lx, camNow.ly),
+      project: trackMetersToPixel
+    };
+    shoreFrame.tiles = chaseTileBlits;
+    // Chase, race zoom, and the overhead views. The mesh has to be in the
+    // wide camera too, or the city looks like it stops at the beach.
+    drawChaseShore(ctx, camNow, shoreFrame);
+    if (!flat) drawChaseHorizonFade();
+  }
+  if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
 
   if (intro) {
     ctx.save();
