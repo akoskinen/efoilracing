@@ -345,7 +345,7 @@ function clipKey(field) {
   return [b.minX, b.minY, b.maxX, b.maxY].map(v => Math.round(v)).join(',');
 }
 
-function projectKey(project, ppm) {
+export function projectKey(project, ppm) {
   const a = project(0, 0);
   const b = project(100, 0);
   return `${ppm.toFixed(3)}|${a.x.toFixed(1)},${a.y.toFixed(1)}|${b.x.toFixed(1)},${b.y.toFixed(1)}`;

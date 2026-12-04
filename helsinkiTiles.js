@@ -2,30 +2,35 @@
 // helsinkiTiles.js — the rest of the Helsinki reality mesh.
 //
 // The bundled OBJ tiles stop where the city's zip is an empty file. The
-// same 2017 model is published as 3D tiles the browser can fetch. The
-// coarse levels of that set are already torn buildings, so they are not
-// drawn. Only the fine tiles are kept, the closest ones first, and the
-// ones left behind are dropped. Where a bundled tile already covers the
-// ground, the sharper bundle wins.
+// same 2017 model is published as 3D tiles the browser can fetch. Close
+// to the board the fine tiles are drawn. Farther out, within a kilometre,
+// a coarser level of the same model stands in, and it stays until every
+// finer tile that replaces it has arrived. Where a bundled tile already
+// covers the ground, the sharper bundle wins.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { haversineMeters, latLngToMeters } from './trackSchema.js';
-import { bundledMeshAt, helsinkiCovers } from './helsinkiMesh.js';
+import { bundledMeshAt, helsinkiCovers, projectKey } from './helsinkiMesh.js';
 
 const TILESET = 'https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json';
 // Ellipsoid height minus this is about N2000 at Helsinki. The lowest
 // percentiles of a shore tile sit on the water once this is taken off.
 const GEOID_M = 19;
-// Fine tiles only (geometric error 0.0625). Each one is a whole piece of
-// a building. Coarser levels are the torn shells and are skipped. A full
-// kilometre of these textures does not fit, so the closest few hundred
-// stay and the rest are dropped as the board moves on.
+// Distance from the rider to the nearest point of a tile. Inside FINE_M
+// the finest tiles are used. Out to MID_M, the level that matches the
+// beach bundle. The rest of the kilometre stays one step coarser.
 const VIEW_M = 1000;
-const DROP_M = 1200;
-const FINE_GE = 0.07;
-const MAX_LOADED = 320;
+const FINE_M = 200;
+const MID_M = 500;
+const MAX_LOADED = 720;
 const TEX_MAX = 512;
+
+function ceilingFor(gap) {
+  if (gap < FINE_M) return 0.07;
+  if (gap < MID_M) return 0.3;
+  return 0.55;
+}
 
 const VERT = `
 varying vec2 vUv;
@@ -129,47 +134,67 @@ function mapPool(items, limit, fn) {
 }
 
 function queueTile(uri, dist, sphere, ge) {
-  if (!uri || !uri.endsWith('.b3dm')) return;
-  if (loaded.has(uri) || inflight.has(uri) || failed.has(uri)) return;
+  if (!uri || !uri.endsWith('.b3dm') || failed.has(uri)) return;
+  wanted.add(uri);
+  if (loaded.has(uri) || inflight.has(uri)) return;
   if (pending.some(item => item.url === uri)) return;
   pending.push({ url: uri, dist, r: sphere.r, ge, lat: sphere.lat, lng: sphere.lng });
 }
 
-function consider(node, base) {
+// One pass picks the tiles for this position. A coarser tile stays on
+// screen until every finer tile that replaces it has loaded, and those
+// finer tiles are not drawn while it is still up. That is what keeps a
+// building from being two copies at once.
+function visit(node, base) {
   const sphere = sphereOf(node);
-  if (!sphere || !focusLL) return;
+  if (!sphere || !focusLL) return { urls: [], ready: true };
   const dist = haversineMeters(sphere, focusLL);
-  if (dist > sphere.r + VIEW_M) return;
+  if (dist > sphere.r + VIEW_M) return { urls: [], ready: true };
   const uri = node.content?.uri ? resolveUri(node.content.uri, base) : null;
   const kids = node.children || [];
   if (uri && uri.endsWith('.json')) {
     const ready = jsonReady.get(uri);
-    if (ready?.root) consider(ready.root, uri);
-    else if (!jsonCache.has(uri)) {
-      loadJson(uri).then(data => {
-        if (focusLL && data?.root) consider(data.root, uri);
-      }).catch(() => {});
-    }
-    return;
+    if (ready?.root) return visit(ready.root, uri);
+    if (!jsonCache.has(uri)) loadJson(uri).catch(() => {});
+    return { urls: [], ready: false };
   }
   const ge = node.geometricError ?? 0;
-  if (kids.length && ge > FINE_GE) {
-    for (const child of kids) consider(child, base);
-    return;
+  const gap = Math.max(0, dist - sphere.r);
+  const b3dm = uri && uri.endsWith('.b3dm') ? uri : null;
+  if (kids.length && ge > ceilingFor(gap)) {
+    let ready = true;
+    const urls = [];
+    for (const kid of kids) {
+      const sub = visit(kid, base);
+      if (!sub.ready) ready = false;
+      else urls.push(...sub.urls);
+    }
+    if (ready) return { urls, ready: true };
+    if (b3dm && sphere.r <= 400 && ge <= 1) {
+      queueTile(b3dm, dist, sphere, ge);
+      if (loaded.has(b3dm)) return { urls: [b3dm], ready: true };
+      return { urls, ready: false };
+    }
+    return { urls, ready: false };
   }
-  if (ge > FINE_GE) return;
-  if (dist > VIEW_M) return;
-  queueTile(uri, dist, sphere, ge);
+  if (b3dm && gap <= VIEW_M && sphere.r <= 2000) {
+    queueTile(b3dm, dist, sphere, ge);
+    return { urls: [b3dm], ready: loaded.has(b3dm) };
+  }
+  return { urls: [], ready: true };
 }
 
 let pending = [];
+let wanted = new Set();
+let showSet = new Set();
+let shownSig = '';
 
 let bumpTimer = 0;
 function markDirty() {
   if (bumpTimer) return;
   bumpTimer = setTimeout(() => {
     bumpTimer = 0;
-    epoch = loaded.size;
+    epoch += 1;
   }, 600);
 }
 
@@ -181,25 +206,30 @@ function disposeTile(tile) {
   if (tile.tex) tile.tex.dispose();
 }
 
+function dropTile(url) {
+  const tile = loaded.get(url);
+  if (!tile) return;
+  disposeTile(tile);
+  loaded.delete(url);
+  showSet.delete(url);
+  markDirty();
+}
+
 function evictFar() {
   if (!focusLL) return;
-  const keep = [];
-  for (const [url, tile] of loaded) {
-    const dist = haversineMeters(tile, focusLL);
-    if (dist > DROP_M || (tile.ge ?? 1) > FINE_GE) {
-      disposeTile(tile);
-      loaded.delete(url);
-      markDirty();
-    } else keep.push([dist, url]);
+  for (const url of [...loaded.keys()]) {
+    if (!wanted.has(url)) dropTile(url);
   }
-  if (keep.length <= MAX_LOADED) return;
-  keep.sort((a, b) => b[0] - a[0]);
-  for (const [, url] of keep.slice(0, keep.length - MAX_LOADED)) {
-    const tile = loaded.get(url);
-    if (!tile) continue;
-    disposeTile(tile);
-    loaded.delete(url);
-    markDirty();
+  if (loaded.size <= MAX_LOADED) return;
+  const extra = [];
+  for (const [url, tile] of loaded) {
+    if (showSet.has(url)) continue;
+    extra.push([tile.loadedAt || 0, haversineMeters(tile, focusLL), url]);
+  }
+  extra.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  for (const [, , url] of extra) {
+    if (loaded.size <= MAX_LOADED) break;
+    dropTile(url);
   }
 }
 
@@ -324,17 +354,25 @@ export function noteHelsinkiTiles(lat, lng) {
     active = false;
     return;
   }
-  evictFar();
   pending = [];
-  consider(root, TILESET);
+  wanted = new Set();
+  const chosen = visit(root, TILESET);
+  showSet = new Set(chosen.urls);
+  for (const url of showSet) wanted.add(url);
+  const sig = chosen.urls.slice().sort().join('|');
+  if (sig !== shownSig) {
+    shownSig = sig;
+    markDirty();
+  }
+  evictFar();
   const want = pending;
   pending = [];
   want.sort((a, b) => a.dist - b.dist || a.r - b.r);
   const start = [];
   for (const item of want) {
     if (loaded.size + inflight.size >= MAX_LOADED) break;
-    if (inflight.size >= 12) break;
-    if (inflight.has(item.url)) continue;
+    if (inflight.size >= 8) break;
+    if (!wanted.has(item.url) || inflight.has(item.url)) continue;
     inflight.add(item.url);
     start.push(item);
   }
@@ -344,6 +382,7 @@ export function noteHelsinkiTiles(lat, lng) {
       if (tile) {
         tile.ge = item.ge;
         tile.r = item.r;
+        tile.loadedAt = Date.now();
         loaded.set(item.url, tile);
         markDirty();
       }
@@ -368,7 +407,7 @@ function clipKey(field) {
 }
 
 function meshFor(tile, geo, project, ppm, field) {
-  const key = `${ppm.toFixed(3)}|${clipKey(field)}`;
+  const key = `${projectKey(project, ppm)}|${clipKey(field)}`;
   if (tile.built && tile.builtKey === key) return tile.built;
   if (tile.built) {
     tile.built.geometry.dispose();
@@ -428,9 +467,8 @@ function meshFor(tile, geo, project, ppm, field) {
 
 export function addHelsinkiTileMeshes(parent, geo, project, ppm, field) {
   if (!active || !focusLL || !loaded.size) return;
-  for (const tile of loaded.values()) {
-    if ((tile.ge ?? 1) > FINE_GE) continue;
-    if (haversineMeters(tile, focusLL) > VIEW_M) continue;
+  for (const [url, tile] of loaded) {
+    if (!showSet.has(url)) continue;
     const mesh = meshFor(tile, geo, project, ppm, field);
     if (mesh) parent.push(mesh);
   }
