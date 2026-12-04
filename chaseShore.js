@@ -12,6 +12,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
 import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus } from './helsinkiMesh.js';
+import { addHelsinkiTileMeshes, helsinkiTileEpoch, noteHelsinkiTiles } from './helsinkiTiles.js';
 
 const SERVERS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -477,11 +478,16 @@ function updateTerrainPaint(blits) {
 }
 
 function ensureGpu(frame, model) {
-  const city = helsinkiEpoch();
+  // Both epochs belong in the signature. The bundle count stays put while
+  // the live tiles are still arriving, and `||` would hide that and leave
+  // the scene frozen on the beach mesh.
+  const bundle = helsinkiEpoch();
+  const tiles = helsinkiTileEpoch();
+  const city = bundle || tiles;
   // The drawn disc follows the rider. A tenth of a degree is about 100 m,
   // so the scene is not rebuilt on every frame of a ride.
   const follow = city ? `|${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lat.toFixed(3)},${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lng.toFixed(3)}` : '';
-  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${city}${follow}`;
+  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${bundle}|${tiles}${follow}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
   dropGpu();
@@ -489,6 +495,7 @@ function ensureGpu(frame, model) {
   if (city) {
     const mask = (clip && clip.field) || (model && model.field);
     addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm, mask);
+    addHelsinkiTileMeshes(made, frame.geo, frame.project, frame.ppm, mask);
   } else if (model) {
     addTerrain(made, model.field, frame.project, frame.ppm);
     addMesh(made, model.shore, frame.project, frame.ppm, false);
@@ -652,6 +659,7 @@ function ensureClip(frame, ll) {
 function syncModel(frame) {
   const ll = metersToLatLng(frame.geo, frame.focus.x, frame.focus.y);
   noteHelsinkiFocus(ll.lat, ll.lng);
+  noteHelsinkiTiles(ll.lat, ll.lng);
   ensureClip(frame, ll);
   const key = originKey(frame.geo);
   if (ready && ready.key !== key) {
@@ -704,7 +712,7 @@ export function elevationActive() {
 
 /** True while the Helsinki reality mesh is what the chase view is drawing. */
 export function realityMeshActive() {
-  return helsinkiEpoch() > 0;
+  return helsinkiEpoch() > 0 || helsinkiTileEpoch() > 0;
 }
 
 /** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */
@@ -737,7 +745,7 @@ export function drawChaseShore(ctx, cam, frame) {
   const near = Math.max(0.6 * ppm, 0.5);
   // The wide camera looks several kilometres. The mesh has to stay in
   // frame there, or the city ends in a hard edge while the photo continues.
-  const reach = helsinkiEpoch() ? 8000 : 3200;
+  const reach = realityMeshActive() ? 8000 : 3200;
   const far = Math.max(near * 4, reach * ppm);
   if (renderer.domElement.width !== cam.viewW || renderer.domElement.height !== cam.viewH) {
     renderer.setSize(cam.viewW, cam.viewH, false);

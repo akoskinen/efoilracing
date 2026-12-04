@@ -27,15 +27,17 @@ const E6 = E4 * E2;
 const LON0 = 25 * Math.PI / 180;
 const FALSE_E = 25500000;
 
-// Fetch ahead of the rider and draw a wide enough disc that the chase
-// view and the 5 km overview stay on the mesh. Past the last bundled
-// tile the short bank comes back.
-const FETCH_M = 4200;
-const DRAW_M = 3600;
+// The bundled tiles are the sharp mesh on this shore. Keep the disc
+// local: a 4 km fetch was pulling the city centre in while the blocks
+// next to the beach were still missing. Past this disc the live city
+// tiles take over, and further out the short bank returns.
+const FETCH_M = 1700;
+const DRAW_M = 1900;
 const COVER_M = 900;
 
 let manifest = null;
 let manifestP = null;
+let bundleCells = null;
 const loaded = new Map();
 const inflight = new Set();
 const failed = new Set();
@@ -103,6 +105,23 @@ export function gk25ToLatLng(east, north) {
 
 function coarseHit(lat, lng) {
   return inBox(lat, lng, COARSE, 0);
+}
+
+// The beach origin the tile grid is measured from. Same point the bake uses.
+const GRID_LAT = 60.185185;
+const GRID_LNG = 25.040395;
+const GRID_X = 12241.43;
+const GRID_Y = 6705.68;
+
+/** True when this spot already has a bundled mesh tile, so a streamed tile should leave it alone. */
+export function bundledMeshAt(lat, lng) {
+  if (!bundleCells || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+  const cos = Math.cos(GRID_LAT * Math.PI / 180);
+  const x = GRID_X + (lng - GRID_LNG) * 111320 * cos;
+  const y = GRID_Y + (lat - GRID_LAT) * 111320;
+  const col = 55 + Math.floor((x - 12000) / 250);
+  const row = Math.floor(y / 250) + 1;
+  return bundleCells.has(`${col},${row}`);
 }
 
 /** The ride is inside the city the reality mesh was published for. */
@@ -181,6 +200,13 @@ function ensureManifest() {
     return res.json();
   }).then(data => {
     manifest = data;
+    bundleCells = new Set();
+    for (const part of data.parts || []) {
+      const file = part.file || '';
+      const col = parseInt(file.slice(1, 4), 10);
+      const row = parseInt(file.slice(6, 9), 10);
+      if (Number.isFinite(col) && Number.isFinite(row)) bundleCells.add(`${col},${row}`);
+    }
     console.info(`Helsinki reality mesh: ${(data.parts || []).length} parts on disk`);
   }).catch(err => {
     manifestP = null;
