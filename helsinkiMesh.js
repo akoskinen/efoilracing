@@ -13,6 +13,7 @@
 import * as THREE from './lib/three/three.module.min.js';
 import { haversineMeters, latLngToMeters } from './trackSchema.js';
 import { budgetLeft, loadPhoto, photoTexture, releaseAfterUpload, retireMesh } from './helsinkiGpu.js';
+import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT } from './chaseAir.js';
 
 const BASE = 'data/helsinki/';
 // Coarse gate so a ride in Miami never fetches the Helsinki files.
@@ -69,25 +70,26 @@ let workers = 0;
 
 const CITY_VERT = `
 varying vec2 vUv;
+${CITY_AIR_VERT}
 void main() {
   vUv = uv;
+  airVertex(position);
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 }
 `;
 
 const CITY_FRAG = `
-precision mediump float;
+precision highp float;
 uniform sampler2D u_map;
 varying vec2 vUv;
+${CITY_AIR_FRAG}
 void main() {
   vec3 tex = texture2D(u_map, vUv).rgb;
   // Unused atlas texels are pure black. Drop them so a chart edge does
   // not draw a black crack over the shore.
   if (max(tex.r, max(tex.g, tex.b)) < 0.04) discard;
-  // Same wash the game canvas lays over the satellite, so the mesh sits
-  // in the same light as the water around it.
-  vec3 wash = vec3(0.024, 0.055, 0.078);
-  gl_FragColor = vec4(mix(tex, wash, 0.32), 1.0);
+  // The same wash and haze as the ground around it (chaseAir.js).
+  gl_FragColor = vec4(cityAir(tex), 1.0);
 }
 `;
 
@@ -489,7 +491,7 @@ function meshFromPart(part, geo, project, ppm, field, key, budget) {
   geometry.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2));
   geometry.setIndex(releaseAfterUpload(new THREE.BufferAttribute(new Uint32Array(keep), 1)));
   const material = new THREE.ShaderMaterial({
-    uniforms: { u_map: { value: part.tex } },
+    uniforms: { u_map: { value: part.tex }, ...airUniforms },
     vertexShader: CITY_VERT,
     fragmentShader: CITY_FRAG,
     side: THREE.DoubleSide,

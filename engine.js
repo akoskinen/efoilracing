@@ -21,6 +21,7 @@ import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
+import { hazeThin } from "./chaseAir.js";
 import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
@@ -812,7 +813,40 @@ function drawChaseHorizonFade() {
   ctx.restore();
 }
 
-function drawChaseGround() {
+// Sky and haze for the chase ground. `dim` is the game's dark wash, which
+// the ground shader lays under the haze so far water meets the sky.
+function chaseAirFor(cam, dim) {
+  const ppm = pixelsPerMeter();
+  const eyeM = cam.eyeZ / ppm;
+  // Cloud positions only need to be continuous near the rider.
+  const wrap = v => ((v % 50000) + 50000) % 50000;
+  return {
+    ppm,
+    dim,
+    thin: hazeThin(eyeM),
+    eyeM: [wrap(cam.eyeX / ppm), wrap(cam.eyeY / ppm), eyeM],
+    time: performance.now() / 1000
+  };
+}
+
+/**
+ * `dim` (the wash strength) turns on the sky and haze; pass null for the
+ * old dark backdrop. Returns the air it drew with, or null.
+ */
+// A soft shade along the top of the screen, so the labels up there still
+// read against the bright sky. Screen-fixed, like the labels.
+function drawSkyScrim() {
+  const h = canvas.height;
+  const band = h * 0.24;
+  const g = ctx.createLinearGradient(0, 0, 0, band);
+  g.addColorStop(0, 'rgba(6,14,20,0.5)');
+  g.addColorStop(0.55, 'rgba(6,14,20,0.2)');
+  g.addColorStop(1, 'rgba(6,14,20,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, canvas.width, band);
+}
+
+function drawChaseGround(dim) {
   syncGroundSize();
   const cam = viewCamera();
   const clear = geoCanvasTransform ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
@@ -871,7 +905,7 @@ function drawChaseGround() {
   } else {
     updateGeoAttribution(false);
   }
-  if (!groundCanvas) return;
+  if (!groundCanvas) return null;
   if (groundRenderer == null) {
     try {
       groundRenderer = createGroundRenderer(groundCanvas) || false;
@@ -886,9 +920,11 @@ function drawChaseGround() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = geoCanvasTransform ? '#0c1a22' : '#222';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    return;
+    return null;
   }
-  groundRenderer.draw(cam, quads, clear);
+  const air = dim != null ? chaseAirFor(cam, dim) : null;
+  groundRenderer.draw(cam, quads, clear, air);
+  return air;
 }
 
 // --- Audio Manager ---
@@ -6055,6 +6091,12 @@ function gameLoop(timestamp) {
   const camS = followCam.scale || 1;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const intro = rideIntroFrame;
+  const reveal = rideOverlay;
+  const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
+  // On a real-world track the tilted view gets a sky, and the ground
+  // shader lays the wash itself, under the haze.
+  let air = null;
   if (flat) {
     setGroundVisible(false);
     ctx.fillStyle = geoCanvasTransform ? '#0c1a22' : '#222';
@@ -6063,16 +6105,14 @@ function gameLoop(timestamp) {
     drawGeoTiles();
   } else {
     setGroundVisible(true);
-    drawChaseGround();
+    air = drawChaseGround(geoCanvasTransform ? overlay : null);
   }
-  const intro = rideIntroFrame;
-  const reveal = rideOverlay;
   if (geoCanvasTransform) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const overlayA = intro ? intro.gates : reveal;
-    const overlay = 0.32 + 0.10 * overlayA;
-    ctx.fillStyle = `rgba(6,14,20,${overlay})`;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (!air) {
+      ctx.fillStyle = `rgba(6,14,20,${overlay})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
   } else if (!flat) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -6094,10 +6134,13 @@ function gameLoop(timestamp) {
       project: trackMetersToPixel
     };
     shoreFrame.tiles = chaseTileBlits;
+    // The city takes the same wash and haze as the ground under it.
+    shoreFrame.air = air ? { dim: air.dim, thin: air.thin } : { dim: 0.32, thin: 0 };
     // Chase, race zoom, and the overhead views. The mesh has to be in the
     // wide camera too, or the city looks like it stops at the beach.
     drawChaseShore(ctx, camNow, shoreFrame);
-    if (!flat) drawChaseHorizonFade();
+    if (!flat && !air) drawChaseHorizonFade();
+    if (air) drawSkyScrim();
   }
   if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
 
