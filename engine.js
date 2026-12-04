@@ -6056,6 +6056,10 @@ function gameLoop(timestamp) {
     drawChaseHorizonFade();
   }
 
+  // The shore blit fills the screen, so it is drawn with no camera
+  // transform. The flat overview then has to put that transform back:
+  // the board and the buoys are in world pixels, and without it they
+  // sit in the corner and grow as the zoom goes out.
   ctx.setTransform(1, 0, 0, 1, 0, 0);
 
   if (hasGeo(currentTrack) && geoCanvasTransform) {
@@ -6072,6 +6076,7 @@ function gameLoop(timestamp) {
     drawChaseShore(ctx, camNow, shoreFrame);
     if (!flat) drawChaseHorizonFade();
   }
+  if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
 
   if (intro) {
     ctx.save();

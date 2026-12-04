@@ -17,9 +17,9 @@ const TILESET = 'https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json';
 // Ellipsoid height minus this is about N2000 at Helsinki. The lowest
 // percentiles of a shore tile sit on the water once this is taken off.
 const GEOID_M = 19;
-// Fine tiles close to the board, a coarser ring just beyond, nothing
-// from the far side of the city.
-const FINE_M = 750;
+// Nothing from the far side of the city. Close to the camera the
+// tileset still has finer levels (down to a few centimetres), and the
+// coarse one is what was tearing the buildings open.
 const FAR_M = 1600;
 const DROP_M = 2300;
 
@@ -124,6 +124,41 @@ function mapPool(items, limit, fn) {
   Promise.all(Array.from({ length: n }, worker));
 }
 
+// Parent tile → the child tiles that replace it. The coarse one stays
+// on screen until those children have arrived.
+const refineOf = new Map();
+
+function b3dmOf(node, base) {
+  const uri = node.content?.uri ? resolveUri(node.content.uri, base) : null;
+  if (!uri) return null;
+  if (uri.endsWith('.b3dm')) return uri;
+  if (!uri.endsWith('.json')) return null;
+  const inner = jsonReady.get(uri)?.root?.content?.uri;
+  if (!inner) return null;
+  const abs = resolveUri(inner, uri);
+  return abs && abs.endsWith('.b3dm') ? abs : null;
+}
+
+function refinedAway(url) {
+  const kids = refineOf.get(url);
+  if (!kids || !kids.length) return false;
+  // One arrived child is enough to retire the parent. Waiting for every
+  // sibling kept the coarse shell drawn over the buildings that had
+  // already come in.
+  return kids.some(k => loaded.has(k) || refinedAway(k));
+}
+
+function queueTile(uri, dist, sphere) {
+  if (!uri || !uri.endsWith('.b3dm')) return;
+  if (dist > FAR_M + sphere.r * 0.5) return;
+  // The top of the tree is one shell for the whole city. It is not a
+  // useful stand-in while the nearby tiles load.
+  if (sphere.r > 2000) return;
+  if (loaded.has(uri) || inflight.has(uri) || failed.has(uri)) return;
+  if (pending.some(item => item.url === uri)) return;
+  pending.push({ url: uri, dist, lat: sphere.lat, lng: sphere.lng });
+}
+
 function consider(node, base) {
   const sphere = sphereOf(node);
   if (!sphere || !focusLL) return;
@@ -141,16 +176,28 @@ function consider(node, base) {
     }
     return;
   }
+  // Geometric error is in metres. A building 40 m away still needs the
+  // finest tiles; a kilometre away the coarser ones are enough.
   const ge = node.geometricError ?? 0;
-  const closer = dist - sphere.r * 0.25 < FINE_M;
-  if (kids.length && (closer ? ge > 1 : ge > 2)) {
-    for (const child of kids) consider(child, base);
+  const allow = Math.max(0.08, dist / 400);
+  if (kids.length && ge > allow) {
+    let contentKids = 0;
+    const childUrls = [];
+    for (const child of kids) {
+      if (child.content?.uri) {
+        contentKids++;
+        const b = b3dmOf(child, base);
+        if (b) childUrls.push(b);
+      }
+      consider(child, base);
+    }
+    if (uri && uri.endsWith('.b3dm') && contentKids > 0 && childUrls.length === contentKids) {
+      refineOf.set(uri, childUrls);
+    }
+    if (!refinedAway(uri)) queueTile(uri, dist, sphere);
     return;
   }
-  if (!uri || !uri.endsWith('.b3dm')) return;
-  if (dist > FAR_M + sphere.r * 0.5) return;
-  if (loaded.has(uri) || inflight.has(uri) || failed.has(uri)) return;
-  pending.push({ url: uri, dist, lat: sphere.lat, lng: sphere.lng });
+  queueTile(uri, dist, sphere);
 }
 
 let pending = [];
@@ -290,7 +337,7 @@ export function noteHelsinkiTiles(lat, lng) {
   pending = [];
   want.sort((a, b) => a.dist - b.dist);
   for (const item of want) inflight.add(item.url);
-  mapPool(want.slice(0, 48), 3, async item => {
+  mapPool(want.slice(0, 48), 4, async item => {
     try {
       const tile = await loadB3dm(item.url);
       if (tile) {
@@ -349,12 +396,12 @@ function meshFor(tile, geo, project, ppm, field) {
     const lng = (tile.lngs[a] + tile.lngs[b] + tile.lngs[c]) / 3;
     if (bundledMeshAt(lat, lng)) continue;
     const up = (tile.ups[a] + tile.ups[b] + tile.ups[c]) / 3;
-    // Water in this mesh sits near sea level and a noisy triangle can stand
-    // a couple of metres above it. Land and roofs are well clear of that.
-    if (up < 2.5) continue;
     if (onLand) {
       const land = onLand((mx[a] + mx[b] + mx[c]) / 3, (my[a] + my[b] + my[c]) / 3);
+      // Keep the ground floor. Cutting it off opens the buildings.
       if (land === false) continue;
+    } else if (up < 0.4) {
+      continue;
     }
     keep.push(a, b, c);
   }
@@ -383,7 +430,8 @@ function meshFor(tile, geo, project, ppm, field) {
 
 export function addHelsinkiTileMeshes(parent, geo, project, ppm, field) {
   if (!active || !focusLL || !loaded.size) return;
-  for (const tile of loaded.values()) {
+  for (const [url, tile] of loaded) {
+    if (refinedAway(url)) continue;
     if (haversineMeters(tile, focusLL) > FAR_M + 400) continue;
     const mesh = meshFor(tile, geo, project, ppm, field);
     if (mesh) parent.push(mesh);
