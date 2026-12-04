@@ -1,12 +1,12 @@
 ////////////////////////////////////////////////////////////
 // helsinkiTiles.js — the rest of the Helsinki reality mesh.
 //
-// The bundled OBJ tiles stop at the published zip. The sheet immediately
-// west of Herttoniemenranta is an empty file, so that shore never arrived
-// while tiles several kilometres toward the city centre did. The city
-// also publishes the same 2017 mesh as Cesium 3D tiles, with CORS open.
-// Those stream around the rider and fill the gap. Where a bundled tile
-// already covers the ground, the sharper bundle wins.
+// The bundled OBJ tiles stop where the city's zip is an empty file. The
+// same 2017 model is published as 3D tiles the browser can fetch. The
+// coarse levels of that set are already torn buildings, so they are not
+// drawn. Only the fine tiles are kept, the closest ones first, and the
+// ones left behind are dropped. Where a bundled tile already covers the
+// ground, the sharper bundle wins.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -17,11 +17,15 @@ const TILESET = 'https://kartta.hel.fi/3d/mesh/Helsinki_2017/tileset.json';
 // Ellipsoid height minus this is about N2000 at Helsinki. The lowest
 // percentiles of a shore tile sit on the water once this is taken off.
 const GEOID_M = 19;
-// Nothing from the far side of the city. Close to the camera the
-// tileset still has finer levels (down to a few centimetres), and the
-// coarse one is what was tearing the buildings open.
-const FAR_M = 1600;
-const DROP_M = 2300;
+// Fine tiles only (geometric error 0.0625). Each one is a whole piece of
+// a building. Coarser levels are the torn shells and are skipped. A full
+// kilometre of these textures does not fit, so the closest few hundred
+// stay and the rest are dropped as the board moves on.
+const VIEW_M = 1000;
+const DROP_M = 1200;
+const FINE_GE = 0.07;
+const MAX_LOADED = 320;
+const TEX_MAX = 512;
 
 const VERT = `
 varying vec2 vUv;
@@ -124,22 +128,18 @@ function mapPool(items, limit, fn) {
   Promise.all(Array.from({ length: n }, worker));
 }
 
-function queueTile(uri, dist, sphere) {
+function queueTile(uri, dist, sphere, ge) {
   if (!uri || !uri.endsWith('.b3dm')) return;
-  if (dist > FAR_M + sphere.r * 0.5) return;
-  // The top of the tree is one shell for the whole city. It is not a
-  // useful stand-in while the nearby tiles load.
-  if (sphere.r > 2000) return;
   if (loaded.has(uri) || inflight.has(uri) || failed.has(uri)) return;
   if (pending.some(item => item.url === uri)) return;
-  pending.push({ url: uri, dist, r: sphere.r, lat: sphere.lat, lng: sphere.lng });
+  pending.push({ url: uri, dist, r: sphere.r, ge, lat: sphere.lat, lng: sphere.lng });
 }
 
 function consider(node, base) {
   const sphere = sphereOf(node);
   if (!sphere || !focusLL) return;
   const dist = haversineMeters(sphere, focusLL);
-  if (dist > sphere.r + FAR_M) return;
+  if (dist > sphere.r + VIEW_M) return;
   const uri = node.content?.uri ? resolveUri(node.content.uri, base) : null;
   const kids = node.children || [];
   if (uri && uri.endsWith('.json')) {
@@ -152,16 +152,14 @@ function consider(node, base) {
     }
     return;
   }
-  // Only the chosen level is fetched. Drawing the coarser shells at
-  // the same time is what tore the buildings into overlapping scraps.
   const ge = node.geometricError ?? 0;
-  const gap = Math.max(0, dist - sphere.r);
-  const allow = Math.max(0.05, gap / 1400);
-  if (kids.length && ge > allow) {
+  if (kids.length && ge > FINE_GE) {
     for (const child of kids) consider(child, base);
     return;
   }
-  queueTile(uri, dist, sphere);
+  if (ge > FINE_GE) return;
+  if (dist > VIEW_M) return;
+  queueTile(uri, dist, sphere, ge);
 }
 
 let pending = [];
@@ -175,15 +173,31 @@ function markDirty() {
   }, 600);
 }
 
+function disposeTile(tile) {
+  if (tile.built) {
+    tile.built.geometry.dispose();
+    tile.built.material.dispose();
+  }
+  if (tile.tex) tile.tex.dispose();
+}
+
 function evictFar() {
   if (!focusLL) return;
+  const keep = [];
   for (const [url, tile] of loaded) {
-    if (haversineMeters(tile, focusLL) < DROP_M) continue;
-    if (tile.built) {
-      tile.built.geometry.dispose();
-      tile.built.material.dispose();
-    }
-    if (tile.tex) tile.tex.dispose();
+    const dist = haversineMeters(tile, focusLL);
+    if (dist > DROP_M || (tile.ge ?? 1) > FINE_GE) {
+      disposeTile(tile);
+      loaded.delete(url);
+      markDirty();
+    } else keep.push([dist, url]);
+  }
+  if (keep.length <= MAX_LOADED) return;
+  keep.sort((a, b) => b[0] - a[0]);
+  for (const [, url] of keep.slice(0, keep.length - MAX_LOADED)) {
+    const tile = loaded.get(url);
+    if (!tile) continue;
+    disposeTile(tile);
     loaded.delete(url);
     markDirty();
   }
@@ -195,13 +209,25 @@ async function loadB3dm(url) {
   const buf = await res.arrayBuffer();
   const decoded = decodeB3dm(buf);
   if (!decoded) return null;
-  const img = await loadImage(decoded.jpeg);
+  const img = fitImage(await loadImage(decoded.jpeg), TEX_MAX);
   const tex = new THREE.CanvasTexture(img);
   tex.generateMipmaps = false;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return { ...decoded, tex };
+}
+
+function fitImage(img, max) {
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (w <= max && h <= max) return img;
+  const scale = max / Math.max(w, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 function loadImage(jpeg) {
@@ -300,20 +326,20 @@ export function noteHelsinkiTiles(lat, lng) {
   const want = pending;
   pending = [];
   want.sort((a, b) => a.dist - b.dist || a.r - b.r);
-  // Only the tiles we actually start are in flight. Marking the rest
-  // used to leave them stuck, so the building arrived as a few scraps
-  // and the courtyard around it never filled in.
   const start = [];
   for (const item of want) {
-    if (inflight.size >= 8) break;
+    if (loaded.size + inflight.size >= MAX_LOADED) break;
+    if (inflight.size >= 12) break;
     if (inflight.has(item.url)) continue;
     inflight.add(item.url);
     start.push(item);
   }
-  mapPool(start, 4, async item => {
+  mapPool(start, 6, async item => {
     try {
       const tile = await loadB3dm(item.url);
       if (tile) {
+        tile.ge = item.ge;
+        tile.r = item.r;
         loaded.set(item.url, tile);
         markDirty();
       }
@@ -399,7 +425,8 @@ function meshFor(tile, geo, project, ppm, field) {
 export function addHelsinkiTileMeshes(parent, geo, project, ppm, field) {
   if (!active || !focusLL || !loaded.size) return;
   for (const tile of loaded.values()) {
-    if (haversineMeters(tile, focusLL) > FAR_M + 400) continue;
+    if ((tile.ge ?? 1) > FINE_GE) continue;
+    if (haversineMeters(tile, focusLL) > VIEW_M) continue;
     const mesh = meshFor(tile, geo, project, ppm, field);
     if (mesh) parent.push(mesh);
   }
