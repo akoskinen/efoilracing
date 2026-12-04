@@ -1,19 +1,17 @@
 ////////////////////////////////////////////////////////////
 // chaseShore.js — coastline, skyline and woods in the chase view.
 //
-// One Overpass fetch covers the water around the board. Buildings, the
-// forest canopy, and the shore pines sit on the land height. That height
-// is the worldwide elevation where a tile has it, and a short bank where
-// the shore is flat. The satellite photo of the land is drawn in this
-// same scene, on a depth-tested mesh, so a hill hides the blocks behind
-// it. The water stays the flat photo underneath. Nothing is saved with
-// the track.
+// One Overpass fetch covers the water around the board. Everywhere except
+// the bundled Helsinki shore, the land is a short bank up from flat water
+// and the buildings are the gray boxes. On the Tuorinniemi shore the
+// Helsinki reality mesh replaces that bank and those boxes. The water
+// stays the flat photo underneath. Nothing is saved with the track.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
-import { loadElevationSampler } from './elevation.js';
+import { addHelsinkiMeshes, helsinkiEpoch, noteHelsinkiFocus } from './helsinkiMesh.js';
 
 const SERVERS = [
   'https://overpass.openstreetmap.fr/api/interpreter',
@@ -248,7 +246,7 @@ function dropGpu() {
   for (const obj of gpu) {
     view.scene.remove(obj);
     obj.geometry.dispose();
-    if (obj.material.map) obj.material.map.dispose();
+    if (obj.material.map && !obj.userData.keepMap) obj.material.map.dispose();
     obj.material.dispose();
   }
   gpu = null;
@@ -472,17 +470,22 @@ function updateTerrainPaint(blits) {
 }
 
 function ensureGpu(frame, model) {
-  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}`;
+  const city = helsinkiEpoch();
+  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${city}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
   dropGpu();
   const made = [];
-  addTerrain(made, model.field, frame.project, frame.ppm);
-  addMesh(made, model.shore, frame.project, frame.ppm, false);
-  addMesh(made, model.woods, frame.project, frame.ppm, false);
-  addMesh(made, model.blocks, frame.project, frame.ppm, false);
-  addMesh(made, model.pads, frame.project, frame.ppm, true);
-  addTrees(made, model.trees, frame.project, frame.ppm);
+  if (city) {
+    addHelsinkiMeshes(made, frame.geo, frame.project, frame.ppm);
+  } else if (model) {
+    addTerrain(made, model.field, frame.project, frame.ppm);
+    addMesh(made, model.shore, frame.project, frame.ppm, false);
+    addMesh(made, model.woods, frame.project, frame.ppm, false);
+    addMesh(made, model.blocks, frame.project, frame.ppm, false);
+    addMesh(made, model.pads, frame.project, frame.ppm, true);
+    addTrees(made, model.trees, frame.project, frame.ppm);
+  }
   for (const obj of made) view.scene.add(obj);
   gpu = made;
   gpuSig = sig;
@@ -572,6 +575,7 @@ async function fetchOsm(geo, center, elevationP) {
 
 function syncModel(frame) {
   const ll = metersToLatLng(frame.geo, frame.focus.x, frame.focus.y);
+  noteHelsinkiFocus(ll.lat, ll.lng);
   const key = originKey(frame.geo);
   if (ready && ready.key !== key) {
     ready = null;
@@ -582,12 +586,11 @@ function syncModel(frame) {
     ensureGpu(frame, ready.model);
     return;
   }
+  if (helsinkiEpoch()) ensureGpu(frame, ready && ready.model);
   if (job && job.key === key && haversineMeters(ll, job.center) < 220) return;
   if (retryAt && performance.now() < retryAt) return;
   const gen = ++genCounter;
   const center = { lat: ll.lat, lng: ll.lng };
-  const focus = latLngToMeters(frame.geo, center.lat, center.lng);
-  const elevationP = loadElevationSampler(frame.geo, focus, SHORE_RADIUS_M);
   job = { gen, key, center, pending: 2 };
   const adopt = (loaded) => {
     if (!job || job.gen !== gen) return;
@@ -613,13 +616,18 @@ function syncModel(frame) {
   };
   // The map extract is the reliable path. Overpass, when it answers,
   // covers a wider circle and replaces the extract.
-  fetchOsm(frame.geo, center, elevationP).then(loaded => settle(loaded)).catch(err => settle(null, err));
-  fetchOverpass(frame.geo, center, elevationP).then(loaded => settle(loaded)).catch(err => settle(null, err));
+  fetchOsm(frame.geo, center, null).then(loaded => settle(loaded)).catch(err => settle(null, err));
+  fetchOverpass(frame.geo, center, null).then(loaded => settle(loaded)).catch(err => settle(null, err));
 }
 
 /** True once a loaded shore is using worldwide elevation, not only the bank. */
 export function elevationActive() {
   return !!(ready && ready.model && ready.model.counts && ready.model.counts.elevation);
+}
+
+/** True while the Helsinki reality mesh is what the chase view is drawing. */
+export function realityMeshActive() {
+  return helsinkiEpoch() === 1;
 }
 
 /** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */
@@ -642,7 +650,7 @@ export function requestChaseShore(frame) {
 /** Draw the loaded shore into the game canvas. Safe to call every frame. */
 export function drawChaseShore(ctx, cam, frame) {
   requestChaseShore(frame);
-  if (!ready || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
+  if ((!ready && !helsinkiEpoch()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
   const gl = setup();
   if (!gl) return;
   const { renderer, scene, camera } = gl;

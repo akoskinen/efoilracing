@@ -4,9 +4,9 @@
 // OpenStreetMap ways become a few plain meshes: building boxes for the
 // skyline, a solid canopy for woods, and a row of simple trees where
 // that wood meets the water. The coast itself is not a wall. It is a
-// height field: sea level on the water, the real elevation on land, and
-// the short bank only where a tile has no rise. Coordinates stay in
-// track meters (x east, y north, z up).
+// height field: sea level on the water, then the short bank inland. A
+// caller may pass an elevation function instead of that bank. Coordinates
+// stay in track meters (x east, y north, z up).
 ////////////////////////////////////////////////////////////
 
 import { latLngToMeters } from './trackSchema.js';

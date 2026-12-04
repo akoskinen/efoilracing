@@ -21,7 +21,7 @@ import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
-import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -330,8 +330,8 @@ function updateGeoAttribution(show) {
     div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
     document.body.appendChild(div);
   }
-  div.textContent = elevationActive()
-    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Terrain \u00A9 Mapzen, AWS Terrain Tiles'
+  div.textContent = realityMeshActive()
+    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0'
     : 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
   div.style.display = show ? 'block' : 'none';
 }
@@ -858,9 +858,10 @@ function drawChaseGround() {
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
     chaseTileBlits = blits;
-    // Real hills are a depth-tested mesh in the shore scene. Lifting these
-    // quads as well stacked a second, shattered surface under the buildings.
-    if (landFieldReady() && !elevationActive()) {
+    // The short bank lifts the satellite where there is no reality mesh.
+    // On the Helsinki shore the mesh is the land, so the photo stays flat
+    // and shows through only as water.
+    if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
       const ppm = pixelsPerMeter();
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);

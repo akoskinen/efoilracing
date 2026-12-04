@@ -1,0 +1,1026 @@
+{
+  "attribution": "Helsinki 3D mesh \u00a9 City of Helsinki, CC BY 4.0 (2017)",
+  "source": "https://kartta.hel.fi/3d/",
+  "srs": "EPSG:3879",
+  "origin": [
+    25490000.0,
+    6668000.0
+  ],
+  "waterZ": 0.5,
+  "bounds": {
+    "minLat": 60.18109196790234,
+    "maxLat": 60.19007174556683,
+    "minLng": 25.036039443716323,
+    "maxLng": 25.049567755850113
+  },
+  "parts": [
+    {
+      "file": "c055_r026_s00000.bin",
+      "tex": "c055_r026_s00000.jpg",
+      "verts": 1549,
+      "tris": 1672
+    },
+    {
+      "file": "c055_r026_s00001.bin",
+      "tex": "c055_r026_s00001.jpg",
+      "verts": 124,
+      "tris": 110
+    },
+    {
+      "file": "c055_r026_s00002.bin",
+      "tex": "c055_r026_s00002.jpg",
+      "verts": 3806,
+      "tris": 3837
+    },
+    {
+      "file": "c055_r026_s00003.bin",
+      "tex": "c055_r026_s00003.jpg",
+      "verts": 141,
+      "tris": 153
+    },
+    {
+      "file": "c055_r026_s00012.bin",
+      "tex": "c055_r026_s00012.jpg",
+      "verts": 46,
+      "tris": 42
+    },
+    {
+      "file": "c055_r026_s00020.bin",
+      "tex": "c055_r026_s00020.jpg",
+      "verts": 7399,
+      "tris": 7372
+    },
+    {
+      "file": "c055_r026_s00021.bin",
+      "tex": "c055_r026_s00021.jpg",
+      "verts": 583,
+      "tris": 732
+    },
+    {
+      "file": "c055_r026_s00022.bin",
+      "tex": "c055_r026_s00022.jpg",
+      "verts": 6059,
+      "tris": 6016
+    },
+    {
+      "file": "c055_r026_s00023.bin",
+      "tex": "c055_r026_s00023.jpg",
+      "verts": 155,
+      "tris": 201
+    },
+    {
+      "file": "c055_r026_s00030.bin",
+      "tex": "c055_r026_s00030.jpg",
+      "verts": 68,
+      "tris": 60
+    },
+    {
+      "file": "c055_r027_s00000.bin",
+      "tex": "c055_r027_s00000.jpg",
+      "verts": 4102,
+      "tris": 3949
+    },
+    {
+      "file": "c055_r027_s00002.bin",
+      "tex": "c055_r027_s00002.jpg",
+      "verts": 351,
+      "tris": 327
+    },
+    {
+      "file": "c055_r027_s00020.bin",
+      "tex": "c055_r027_s00020.jpg",
+      "verts": 83,
+      "tris": 75
+    },
+    {
+      "file": "c055_r027_s00021.bin",
+      "tex": "c055_r027_s00021.jpg",
+      "verts": 126,
+      "tris": 101
+    },
+    {
+      "file": "c055_r027_s00022.bin",
+      "tex": "c055_r027_s00022.jpg",
+      "verts": 401,
+      "tris": 430
+    },
+    {
+      "file": "c055_r027_s00023.bin",
+      "tex": "c055_r027_s00023.jpg",
+      "verts": 69,
+      "tris": 57
+    },
+    {
+      "file": "c055_r027_s00030.bin",
+      "tex": "c055_r027_s00030.jpg",
+      "verts": 24,
+      "tris": 27
+    },
+    {
+      "file": "c055_r027_s00031.bin",
+      "tex": "c055_r027_s00031.jpg",
+      "verts": 341,
+      "tris": 256
+    },
+    {
+      "file": "c055_r027_s00032.bin",
+      "tex": "c055_r027_s00032.jpg",
+      "verts": 185,
+      "tris": 162
+    },
+    {
+      "file": "c055_r027_s00033.bin",
+      "tex": "c055_r027_s00033.jpg",
+      "verts": 310,
+      "tris": 234
+    },
+    {
+      "file": "c055_r028_s00000.bin",
+      "tex": "c055_r028_s00000.jpg",
+      "verts": 1824,
+      "tris": 1865
+    },
+    {
+      "file": "c055_r028_s00001.bin",
+      "tex": "c055_r028_s00001.jpg",
+      "verts": 648,
+      "tris": 639
+    },
+    {
+      "file": "c055_r028_s00002.bin",
+      "tex": "c055_r028_s00002.jpg",
+      "verts": 2929,
+      "tris": 2867
+    },
+    {
+      "file": "c055_r028_s00003.bin",
+      "tex": "c055_r028_s00003.jpg",
+      "verts": 2732,
+      "tris": 2676
+    },
+    {
+      "file": "c055_r028_s00010.bin",
+      "tex": "c055_r028_s00010.jpg",
+      "verts": 614,
+      "tris": 640
+    },
+    {
+      "file": "c055_r028_s00011.bin",
+      "tex": "c055_r028_s00011.jpg",
+      "verts": 3136,
+      "tris": 3002
+    },
+    {
+      "file": "c055_r028_s00012.bin",
+      "tex": "c055_r028_s00012.jpg",
+      "verts": 2722,
+      "tris": 2754
+    },
+    {
+      "file": "c055_r028_s00013.bin",
+      "tex": "c055_r028_s00013.jpg",
+      "verts": 1992,
+      "tris": 2143
+    },
+    {
+      "file": "c055_r028_s00020.bin",
+      "tex": "c055_r028_s00020.jpg",
+      "verts": 2456,
+      "tris": 2480
+    },
+    {
+      "file": "c055_r028_s00021.bin",
+      "tex": "c055_r028_s00021.jpg",
+      "verts": 2053,
+      "tris": 1964
+    },
+    {
+      "file": "c055_r028_s00022.bin",
+      "tex": "c055_r028_s00022.jpg",
+      "verts": 2796,
+      "tris": 2753
+    },
+    {
+      "file": "c055_r028_s00023.bin",
+      "tex": "c055_r028_s00023.jpg",
+      "verts": 2709,
+      "tris": 2648
+    },
+    {
+      "file": "c055_r028_s00030.bin",
+      "tex": "c055_r028_s00030.jpg",
+      "verts": 2274,
+      "tris": 2269
+    },
+    {
+      "file": "c055_r028_s00031.bin",
+      "tex": "c055_r028_s00031.jpg",
+      "verts": 4828,
+      "tris": 4892
+    },
+    {
+      "file": "c055_r028_s00032.bin",
+      "tex": "c055_r028_s00032.jpg",
+      "verts": 3608,
+      "tris": 3507
+    },
+    {
+      "file": "c055_r028_s00033.bin",
+      "tex": "c055_r028_s00033.jpg",
+      "verts": 3130,
+      "tris": 3147
+    },
+    {
+      "file": "c055_r029_s00000.bin",
+      "tex": "c055_r029_s00000.jpg",
+      "verts": 2978,
+      "tris": 2953
+    },
+    {
+      "file": "c055_r029_s00001.bin",
+      "tex": "c055_r029_s00001.jpg",
+      "verts": 3119,
+      "tris": 3058
+    },
+    {
+      "file": "c055_r029_s00002.bin",
+      "tex": "c055_r029_s00002.jpg",
+      "verts": 3902,
+      "tris": 3837
+    },
+    {
+      "file": "c055_r029_s00003.bin",
+      "tex": "c055_r029_s00003.jpg",
+      "verts": 2974,
+      "tris": 2985
+    },
+    {
+      "file": "c055_r029_s00010.bin",
+      "tex": "c055_r029_s00010.jpg",
+      "verts": 3462,
+      "tris": 3289
+    },
+    {
+      "file": "c055_r029_s00011.bin",
+      "tex": "c055_r029_s00011.jpg",
+      "verts": 3017,
+      "tris": 2928
+    },
+    {
+      "file": "c055_r029_s00012.bin",
+      "tex": "c055_r029_s00012.jpg",
+      "verts": 2992,
+      "tris": 3019
+    },
+    {
+      "file": "c055_r029_s00013.bin",
+      "tex": "c055_r029_s00013.jpg",
+      "verts": 2289,
+      "tris": 2298
+    },
+    {
+      "file": "c055_r029_s00020.bin",
+      "tex": "c055_r029_s00020.jpg",
+      "verts": 3014,
+      "tris": 3036
+    },
+    {
+      "file": "c055_r029_s00021.bin",
+      "tex": "c055_r029_s00021.jpg",
+      "verts": 2760,
+      "tris": 2809
+    },
+    {
+      "file": "c055_r029_s00022.bin",
+      "tex": "c055_r029_s00022.jpg",
+      "verts": 3448,
+      "tris": 3437
+    },
+    {
+      "file": "c055_r029_s00023.bin",
+      "tex": "c055_r029_s00023.jpg",
+      "verts": 3721,
+      "tris": 3548
+    },
+    {
+      "file": "c055_r029_s00030.bin",
+      "tex": "c055_r029_s00030.jpg",
+      "verts": 3181,
+      "tris": 3054
+    },
+    {
+      "file": "c055_r029_s00031.bin",
+      "tex": "c055_r029_s00031.jpg",
+      "verts": 2566,
+      "tris": 2570
+    },
+    {
+      "file": "c055_r029_s00032.bin",
+      "tex": "c055_r029_s00032.jpg",
+      "verts": 3089,
+      "tris": 3152
+    },
+    {
+      "file": "c055_r029_s00033.bin",
+      "tex": "c055_r029_s00033.jpg",
+      "verts": 2893,
+      "tris": 2801
+    },
+    {
+      "file": "c056_r026_s00012.bin",
+      "tex": "c056_r026_s00012.jpg",
+      "verts": 262,
+      "tris": 209
+    },
+    {
+      "file": "c056_r026_s00013.bin",
+      "tex": "c056_r026_s00013.jpg",
+      "verts": 73,
+      "tris": 72
+    },
+    {
+      "file": "c056_r026_s00023.bin",
+      "tex": "c056_r026_s00023.jpg",
+      "verts": 158,
+      "tris": 128
+    },
+    {
+      "file": "c056_r026_s00030.bin",
+      "tex": "c056_r026_s00030.jpg",
+      "verts": 104,
+      "tris": 88
+    },
+    {
+      "file": "c056_r026_s00031.bin",
+      "tex": "c056_r026_s00031.jpg",
+      "verts": 679,
+      "tris": 670
+    },
+    {
+      "file": "c056_r026_s00032.bin",
+      "tex": "c056_r026_s00032.jpg",
+      "verts": 1562,
+      "tris": 1552
+    },
+    {
+      "file": "c056_r026_s00033.bin",
+      "tex": "c056_r026_s00033.jpg",
+      "verts": 51,
+      "tris": 51
+    },
+    {
+      "file": "c056_r027_s00001.bin",
+      "tex": "c056_r027_s00001.jpg",
+      "verts": 3449,
+      "tris": 3179
+    },
+    {
+      "file": "c056_r027_s00002.bin",
+      "tex": "c056_r027_s00002.jpg",
+      "verts": 219,
+      "tris": 159
+    },
+    {
+      "file": "c056_r027_s00003.bin",
+      "tex": "c056_r027_s00003.jpg",
+      "verts": 2597,
+      "tris": 2540
+    },
+    {
+      "file": "c056_r027_s00010.bin",
+      "tex": "c056_r027_s00010.jpg",
+      "verts": 3949,
+      "tris": 3819
+    },
+    {
+      "file": "c056_r027_s00011.bin",
+      "tex": "c056_r027_s00011.jpg",
+      "verts": 6920,
+      "tris": 6770
+    },
+    {
+      "file": "c056_r027_s00012.bin",
+      "tex": "c056_r027_s00012.jpg",
+      "verts": 4323,
+      "tris": 4178
+    },
+    {
+      "file": "c056_r027_s00013.bin",
+      "tex": "c056_r027_s00013.jpg",
+      "verts": 3208,
+      "tris": 3363
+    },
+    {
+      "file": "c056_r027_s00020.bin",
+      "tex": "c056_r027_s00020.jpg",
+      "verts": 47,
+      "tris": 33
+    },
+    {
+      "file": "c056_r027_s00021.bin",
+      "tex": "c056_r027_s00021.jpg",
+      "verts": 718,
+      "tris": 539
+    },
+    {
+      "file": "c056_r027_s00022.bin",
+      "tex": "c056_r027_s00022.jpg",
+      "verts": 1728,
+      "tris": 1297
+    },
+    {
+      "file": "c056_r027_s00023.bin",
+      "tex": "c056_r027_s00023.jpg",
+      "verts": 486,
+      "tris": 390
+    },
+    {
+      "file": "c056_r027_s00030.bin",
+      "tex": "c056_r027_s00030.jpg",
+      "verts": 5054,
+      "tris": 5015
+    },
+    {
+      "file": "c056_r027_s00031.bin",
+      "tex": "c056_r027_s00031.jpg",
+      "verts": 4015,
+      "tris": 3910
+    },
+    {
+      "file": "c056_r027_s00032.bin",
+      "tex": "c056_r027_s00032.jpg",
+      "verts": 3125,
+      "tris": 2814
+    },
+    {
+      "file": "c056_r027_s00033.bin",
+      "tex": "c056_r027_s00033.jpg",
+      "verts": 3786,
+      "tris": 3786
+    },
+    {
+      "file": "c056_r028_s00000.bin",
+      "tex": "c056_r028_s00000.jpg",
+      "verts": 6530,
+      "tris": 6360
+    },
+    {
+      "file": "c056_r028_s00001.bin",
+      "tex": "c056_r028_s00001.jpg",
+      "verts": 4709,
+      "tris": 4380
+    },
+    {
+      "file": "c056_r028_s00002.bin",
+      "tex": "c056_r028_s00002.jpg",
+      "verts": 5024,
+      "tris": 5111
+    },
+    {
+      "file": "c056_r028_s00003.bin",
+      "tex": "c056_r028_s00003.jpg",
+      "verts": 5969,
+      "tris": 5953
+    },
+    {
+      "file": "c056_r028_s00010.bin",
+      "tex": "c056_r028_s00010.jpg",
+      "verts": 1696,
+      "tris": 1417
+    },
+    {
+      "file": "c056_r028_s00011.bin",
+      "tex": "c056_r028_s00011.jpg",
+      "verts": 1936,
+      "tris": 1909
+    },
+    {
+      "file": "c056_r028_s00012.bin",
+      "tex": "c056_r028_s00012.jpg",
+      "verts": 2253,
+      "tris": 2276
+    },
+    {
+      "file": "c056_r028_s00013.bin",
+      "tex": "c056_r028_s00013.jpg",
+      "verts": 3274,
+      "tris": 3291
+    },
+    {
+      "file": "c056_r028_s00020.bin",
+      "tex": "c056_r028_s00020.jpg",
+      "verts": 5218,
+      "tris": 5302
+    },
+    {
+      "file": "c056_r028_s00021.bin",
+      "tex": "c056_r028_s00021.jpg",
+      "verts": 3286,
+      "tris": 3337
+    },
+    {
+      "file": "c056_r028_s00022.bin",
+      "tex": "c056_r028_s00022.jpg",
+      "verts": 3529,
+      "tris": 3668
+    },
+    {
+      "file": "c056_r028_s00023.bin",
+      "tex": "c056_r028_s00023.jpg",
+      "verts": 3454,
+      "tris": 3552
+    },
+    {
+      "file": "c056_r028_s00030.bin",
+      "tex": "c056_r028_s00030.jpg",
+      "verts": 2877,
+      "tris": 2846
+    },
+    {
+      "file": "c056_r028_s00031.bin",
+      "tex": "c056_r028_s00031.jpg",
+      "verts": 4369,
+      "tris": 4511
+    },
+    {
+      "file": "c056_r028_s00032.bin",
+      "tex": "c056_r028_s00032.jpg",
+      "verts": 2375,
+      "tris": 2631
+    },
+    {
+      "file": "c056_r028_s00033.bin",
+      "tex": "c056_r028_s00033.jpg",
+      "verts": 2415,
+      "tris": 2632
+    },
+    {
+      "file": "c056_r029_s00000.bin",
+      "tex": "c056_r029_s00000.jpg",
+      "verts": 1504,
+      "tris": 1522
+    },
+    {
+      "file": "c056_r029_s00001.bin",
+      "tex": "c056_r029_s00001.jpg",
+      "verts": 4420,
+      "tris": 4441
+    },
+    {
+      "file": "c056_r029_s00002.bin",
+      "tex": "c056_r029_s00002.jpg",
+      "verts": 4286,
+      "tris": 4243
+    },
+    {
+      "file": "c056_r029_s00003.bin",
+      "tex": "c056_r029_s00003.jpg",
+      "verts": 6387,
+      "tris": 6317
+    },
+    {
+      "file": "c056_r029_s00010.bin",
+      "tex": "c056_r029_s00010.jpg",
+      "verts": 5786,
+      "tris": 5832
+    },
+    {
+      "file": "c056_r029_s00011.bin",
+      "tex": "c056_r029_s00011.jpg",
+      "verts": 5510,
+      "tris": 5490
+    },
+    {
+      "file": "c056_r029_s00012.bin",
+      "tex": "c056_r029_s00012.jpg",
+      "verts": 7098,
+      "tris": 7027
+    },
+    {
+      "file": "c056_r029_s00013.bin",
+      "tex": "c056_r029_s00013.jpg",
+      "verts": 6017,
+      "tris": 6149
+    },
+    {
+      "file": "c056_r029_s00020.bin",
+      "tex": "c056_r029_s00020.jpg",
+      "verts": 3285,
+      "tris": 3416
+    },
+    {
+      "file": "c056_r029_s00021.bin",
+      "tex": "c056_r029_s00021.jpg",
+      "verts": 4244,
+      "tris": 4390
+    },
+    {
+      "file": "c056_r029_s00022.bin",
+      "tex": "c056_r029_s00022.jpg",
+      "verts": 3297,
+      "tris": 3494
+    },
+    {
+      "file": "c056_r029_s00023.bin",
+      "tex": "c056_r029_s00023.jpg",
+      "verts": 2894,
+      "tris": 2935
+    },
+    {
+      "file": "c056_r029_s00030.bin",
+      "tex": "c056_r029_s00030.jpg",
+      "verts": 7360,
+      "tris": 7121
+    },
+    {
+      "file": "c056_r029_s00031.bin",
+      "tex": "c056_r029_s00031.jpg",
+      "verts": 5993,
+      "tris": 5991
+    },
+    {
+      "file": "c056_r029_s00032.bin",
+      "tex": "c056_r029_s00032.jpg",
+      "verts": 6190,
+      "tris": 6207
+    },
+    {
+      "file": "c056_r029_s00033.bin",
+      "tex": "c056_r029_s00033.jpg",
+      "verts": 5495,
+      "tris": 5582
+    },
+    {
+      "file": "c057_r026_s00000.bin",
+      "tex": "c057_r026_s00000.jpg",
+      "verts": 1423,
+      "tris": 1131
+    },
+    {
+      "file": "c057_r026_s00001.bin",
+      "tex": "c057_r026_s00001.jpg",
+      "verts": 4482,
+      "tris": 4678
+    },
+    {
+      "file": "c057_r026_s00002.bin",
+      "tex": "c057_r026_s00002.jpg",
+      "verts": 4716,
+      "tris": 3569
+    },
+    {
+      "file": "c057_r026_s00003.bin",
+      "tex": "c057_r026_s00003.jpg",
+      "verts": 4405,
+      "tris": 4131
+    },
+    {
+      "file": "c057_r026_s00010.bin",
+      "tex": "c057_r026_s00010.jpg",
+      "verts": 7418,
+      "tris": 7489
+    },
+    {
+      "file": "c057_r026_s00011.bin",
+      "tex": "c057_r026_s00011.jpg",
+      "verts": 5639,
+      "tris": 5726
+    },
+    {
+      "file": "c057_r026_s00012.bin",
+      "tex": "c057_r026_s00012.jpg",
+      "verts": 6837,
+      "tris": 6917
+    },
+    {
+      "file": "c057_r026_s00013.bin",
+      "tex": "c057_r026_s00013.jpg",
+      "verts": 4589,
+      "tris": 4600
+    },
+    {
+      "file": "c057_r026_s00020.bin",
+      "tex": "c057_r026_s00020.jpg",
+      "verts": 1626,
+      "tris": 1241
+    },
+    {
+      "file": "c057_r026_s00021.bin",
+      "tex": "c057_r026_s00021.jpg",
+      "verts": 1569,
+      "tris": 1348
+    },
+    {
+      "file": "c057_r026_s00022.bin",
+      "tex": "c057_r026_s00022.jpg",
+      "verts": 2384,
+      "tris": 2143
+    },
+    {
+      "file": "c057_r026_s00023.bin",
+      "tex": "c057_r026_s00023.jpg",
+      "verts": 3252,
+      "tris": 3021
+    },
+    {
+      "file": "c057_r026_s00030.bin",
+      "tex": "c057_r026_s00030.jpg",
+      "verts": 3688,
+      "tris": 3859
+    },
+    {
+      "file": "c057_r026_s00031.bin",
+      "tex": "c057_r026_s00031.jpg",
+      "verts": 3775,
+      "tris": 3894
+    },
+    {
+      "file": "c057_r026_s00032.bin",
+      "tex": "c057_r026_s00032.jpg",
+      "verts": 4732,
+      "tris": 4876
+    },
+    {
+      "file": "c057_r026_s00033.bin",
+      "tex": "c057_r026_s00033.jpg",
+      "verts": 3380,
+      "tris": 3490
+    },
+    {
+      "file": "c057_r027_s00000.bin",
+      "tex": "c057_r027_s00000.jpg",
+      "verts": 3158,
+      "tris": 3140
+    },
+    {
+      "file": "c057_r027_s00001.bin",
+      "tex": "c057_r027_s00001.jpg",
+      "verts": 3486,
+      "tris": 3438
+    },
+    {
+      "file": "c057_r027_s00002.bin",
+      "tex": "c057_r027_s00002.jpg",
+      "verts": 4453,
+      "tris": 4455
+    },
+    {
+      "file": "c057_r027_s00003.bin",
+      "tex": "c057_r027_s00003.jpg",
+      "verts": 3394,
+      "tris": 3424
+    },
+    {
+      "file": "c057_r027_s00010.bin",
+      "tex": "c057_r027_s00010.jpg",
+      "verts": 3041,
+      "tris": 3187
+    },
+    {
+      "file": "c057_r027_s00011.bin",
+      "tex": "c057_r027_s00011.jpg",
+      "verts": 3713,
+      "tris": 3758
+    },
+    {
+      "file": "c057_r027_s00012.bin",
+      "tex": "c057_r027_s00012.jpg",
+      "verts": 1598,
+      "tris": 1632
+    },
+    {
+      "file": "c057_r027_s00013.bin",
+      "tex": "c057_r027_s00013.jpg",
+      "verts": 4567,
+      "tris": 4577
+    },
+    {
+      "file": "c057_r027_s00020.bin",
+      "tex": "c057_r027_s00020.jpg",
+      "verts": 3914,
+      "tris": 3939
+    },
+    {
+      "file": "c057_r027_s00021.bin",
+      "tex": "c057_r027_s00021.jpg",
+      "verts": 967,
+      "tris": 980
+    },
+    {
+      "file": "c057_r027_s00022.bin",
+      "tex": "c057_r027_s00022.jpg",
+      "verts": 1365,
+      "tris": 1348
+    },
+    {
+      "file": "c057_r027_s00023.bin",
+      "tex": "c057_r027_s00023.jpg",
+      "verts": 3645,
+      "tris": 3546
+    },
+    {
+      "file": "c057_r027_s00030.bin",
+      "tex": "c057_r027_s00030.jpg",
+      "verts": 4886,
+      "tris": 4742
+    },
+    {
+      "file": "c057_r027_s00031.bin",
+      "tex": "c057_r027_s00031.jpg",
+      "verts": 4276,
+      "tris": 4178
+    },
+    {
+      "file": "c057_r027_s00032.bin",
+      "tex": "c057_r027_s00032.jpg",
+      "verts": 5632,
+      "tris": 5506
+    },
+    {
+      "file": "c057_r027_s00033.bin",
+      "tex": "c057_r027_s00033.jpg",
+      "verts": 3583,
+      "tris": 3382
+    },
+    {
+      "file": "c057_r028_s00000.bin",
+      "tex": "c057_r028_s00000.jpg",
+      "verts": 3385,
+      "tris": 3332
+    },
+    {
+      "file": "c057_r028_s00001.bin",
+      "tex": "c057_r028_s00001.jpg",
+      "verts": 3870,
+      "tris": 3916
+    },
+    {
+      "file": "c057_r028_s00002.bin",
+      "tex": "c057_r028_s00002.jpg",
+      "verts": 336,
+      "tris": 265
+    },
+    {
+      "file": "c057_r028_s00003.bin",
+      "tex": "c057_r028_s00003.jpg",
+      "verts": 1443,
+      "tris": 1422
+    },
+    {
+      "file": "c057_r028_s00010.bin",
+      "tex": "c057_r028_s00010.jpg",
+      "verts": 3691,
+      "tris": 3544
+    },
+    {
+      "file": "c057_r028_s00011.bin",
+      "tex": "c057_r028_s00011.jpg",
+      "verts": 4813,
+      "tris": 4644
+    },
+    {
+      "file": "c057_r028_s00012.bin",
+      "tex": "c057_r028_s00012.jpg",
+      "verts": 2992,
+      "tris": 2871
+    },
+    {
+      "file": "c057_r028_s00013.bin",
+      "tex": "c057_r028_s00013.jpg",
+      "verts": 3970,
+      "tris": 3942
+    },
+    {
+      "file": "c057_r028_s00020.bin",
+      "tex": "c057_r028_s00020.jpg",
+      "verts": 2417,
+      "tris": 2414
+    },
+    {
+      "file": "c057_r028_s00021.bin",
+      "tex": "c057_r028_s00021.jpg",
+      "verts": 195,
+      "tris": 208
+    },
+    {
+      "file": "c057_r028_s00022.bin",
+      "tex": "c057_r028_s00022.jpg",
+      "verts": 5693,
+      "tris": 5635
+    },
+    {
+      "file": "c057_r028_s00023.bin",
+      "tex": "c057_r028_s00023.jpg",
+      "verts": 233,
+      "tris": 205
+    },
+    {
+      "file": "c057_r028_s00030.bin",
+      "tex": "c057_r028_s00030.jpg",
+      "verts": 94,
+      "tris": 69
+    },
+    {
+      "file": "c057_r028_s00031.bin",
+      "tex": "c057_r028_s00031.jpg",
+      "verts": 85,
+      "tris": 78
+    },
+    {
+      "file": "c057_r028_s00033.bin",
+      "tex": "c057_r028_s00033.jpg",
+      "verts": 130,
+      "tris": 100
+    },
+    {
+      "file": "c057_r029_s00000.bin",
+      "tex": "c057_r029_s00000.jpg",
+      "verts": 6636,
+      "tris": 6637
+    },
+    {
+      "file": "c057_r029_s00001.bin",
+      "tex": "c057_r029_s00001.jpg",
+      "verts": 4419,
+      "tris": 4376
+    },
+    {
+      "file": "c057_r029_s00002.bin",
+      "tex": "c057_r029_s00002.jpg",
+      "verts": 7439,
+      "tris": 7289
+    },
+    {
+      "file": "c057_r029_s00003.bin",
+      "tex": "c057_r029_s00003.jpg",
+      "verts": 7914,
+      "tris": 7641
+    },
+    {
+      "file": "c057_r029_s00010.bin",
+      "tex": "c057_r029_s00010.jpg",
+      "verts": 112,
+      "tris": 105
+    },
+    {
+      "file": "c057_r029_s00012.bin",
+      "tex": "c057_r029_s00012.jpg",
+      "verts": 4708,
+      "tris": 4506
+    },
+    {
+      "file": "c057_r029_s00013.bin",
+      "tex": "c057_r029_s00013.jpg",
+      "verts": 20,
+      "tris": 20
+    },
+    {
+      "file": "c057_r029_s00020.bin",
+      "tex": "c057_r029_s00020.jpg",
+      "verts": 7399,
+      "tris": 7073
+    },
+    {
+      "file": "c057_r029_s00021.bin",
+      "tex": "c057_r029_s00021.jpg",
+      "verts": 7964,
+      "tris": 7642
+    },
+    {
+      "file": "c057_r029_s00022.bin",
+      "tex": "c057_r029_s00022.jpg",
+      "verts": 5523,
+      "tris": 5549
+    },
+    {
+      "file": "c057_r029_s00023.bin",
+      "tex": "c057_r029_s00023.jpg",
+      "verts": 5402,
+      "tris": 5420
+    },
+    {
+      "file": "c057_r029_s00030.bin",
+      "tex": "c057_r029_s00030.jpg",
+      "verts": 6284,
+      "tris": 6077
+    },
+    {
+      "file": "c057_r029_s00031.bin",
+      "tex": "c057_r029_s00031.jpg",
+      "verts": 881,
+      "tris": 1057
+    },
+    {
+      "file": "c057_r029_s00032.bin",
+      "tex": "c057_r029_s00032.jpg",
+      "verts": 3941,
+      "tris": 3920
+    },
+    {
+      "file": "c057_r029_s00033.bin",
+      "tex": "c057_r029_s00033.jpg",
+      "verts": 3296,
+      "tris": 3366
+    }
+  ]
+}
