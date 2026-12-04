@@ -37,7 +37,7 @@ uniform sampler2D u_map;
 varying vec2 vUv;
 void main() {
   vec3 tex = texture2D(u_map, vUv).rgb;
-  if (max(tex.r, max(tex.g, tex.b)) < 0.04) discard;
+  if (max(tex.r, max(tex.g, tex.b)) < 0.012) discard;
   vec3 wash = vec3(0.024, 0.055, 0.078);
   gl_FragColor = vec4(mix(tex, wash, 0.32), 1.0);
 }
@@ -124,30 +124,6 @@ function mapPool(items, limit, fn) {
   Promise.all(Array.from({ length: n }, worker));
 }
 
-// Parent tile → the child tiles that replace it. The coarse one stays
-// on screen until those children have arrived.
-const refineOf = new Map();
-
-function b3dmOf(node, base) {
-  const uri = node.content?.uri ? resolveUri(node.content.uri, base) : null;
-  if (!uri) return null;
-  if (uri.endsWith('.b3dm')) return uri;
-  if (!uri.endsWith('.json')) return null;
-  const inner = jsonReady.get(uri)?.root?.content?.uri;
-  if (!inner) return null;
-  const abs = resolveUri(inner, uri);
-  return abs && abs.endsWith('.b3dm') ? abs : null;
-}
-
-function refinedAway(url) {
-  const kids = refineOf.get(url);
-  if (!kids || !kids.length) return false;
-  // One arrived child is enough to retire the parent. Waiting for every
-  // sibling kept the coarse shell drawn over the buildings that had
-  // already come in.
-  return kids.some(k => loaded.has(k) || refinedAway(k));
-}
-
 function queueTile(uri, dist, sphere) {
   if (!uri || !uri.endsWith('.b3dm')) return;
   if (dist > FAR_M + sphere.r * 0.5) return;
@@ -156,7 +132,7 @@ function queueTile(uri, dist, sphere) {
   if (sphere.r > 2000) return;
   if (loaded.has(uri) || inflight.has(uri) || failed.has(uri)) return;
   if (pending.some(item => item.url === uri)) return;
-  pending.push({ url: uri, dist, lat: sphere.lat, lng: sphere.lng });
+  pending.push({ url: uri, dist, r: sphere.r, lat: sphere.lat, lng: sphere.lng });
 }
 
 function consider(node, base) {
@@ -176,25 +152,13 @@ function consider(node, base) {
     }
     return;
   }
-  // Geometric error is in metres. A building 40 m away still needs the
-  // finest tiles; a kilometre away the coarser ones are enough.
+  // Only the chosen level is fetched. Drawing the coarser shells at
+  // the same time is what tore the buildings into overlapping scraps.
   const ge = node.geometricError ?? 0;
-  const allow = Math.max(0.08, dist / 400);
+  const gap = Math.max(0, dist - sphere.r);
+  const allow = Math.max(0.05, gap / 1400);
   if (kids.length && ge > allow) {
-    let contentKids = 0;
-    const childUrls = [];
-    for (const child of kids) {
-      if (child.content?.uri) {
-        contentKids++;
-        const b = b3dmOf(child, base);
-        if (b) childUrls.push(b);
-      }
-      consider(child, base);
-    }
-    if (uri && uri.endsWith('.b3dm') && contentKids > 0 && childUrls.length === contentKids) {
-      refineOf.set(uri, childUrls);
-    }
-    if (!refinedAway(uri)) queueTile(uri, dist, sphere);
+    for (const child of kids) consider(child, base);
     return;
   }
   queueTile(uri, dist, sphere);
@@ -335,9 +299,18 @@ export function noteHelsinkiTiles(lat, lng) {
   consider(root, TILESET);
   const want = pending;
   pending = [];
-  want.sort((a, b) => a.dist - b.dist);
-  for (const item of want) inflight.add(item.url);
-  mapPool(want.slice(0, 48), 4, async item => {
+  want.sort((a, b) => a.dist - b.dist || a.r - b.r);
+  // Only the tiles we actually start are in flight. Marking the rest
+  // used to leave them stuck, so the building arrived as a few scraps
+  // and the courtyard around it never filled in.
+  const start = [];
+  for (const item of want) {
+    if (inflight.size >= 8) break;
+    if (inflight.has(item.url)) continue;
+    inflight.add(item.url);
+    start.push(item);
+  }
+  mapPool(start, 4, async item => {
     try {
       const tile = await loadB3dm(item.url);
       if (tile) {
@@ -374,20 +347,15 @@ function meshFor(tile, geo, project, ppm, field) {
   }
   const n = tile.lats.length;
   const pos = new Float32Array(n * 3);
-  const mx = new Float32Array(n);
-  const my = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const m = latLngToMeters(geo, tile.lats[i], tile.lngs[i]);
     const p = project(m.x, m.y);
-    mx[i] = m.x;
-    my[i] = m.y;
     pos[i * 3] = p.x;
     pos[i * 3 + 1] = -p.y;
     pos[i * 3 + 2] = tile.ups[i] * ppm;
   }
   const src = tile.idx;
   const keep = [];
-  const onLand = field && field.isLand;
   for (let t = 0; t < src.length; t += 3) {
     const a = src[t];
     const b = src[t + 1];
@@ -395,14 +363,14 @@ function meshFor(tile, geo, project, ppm, field) {
     const lat = (tile.lats[a] + tile.lats[b] + tile.lats[c]) / 3;
     const lng = (tile.lngs[a] + tile.lngs[b] + tile.lngs[c]) / 3;
     if (bundledMeshAt(lat, lng)) continue;
-    const up = (tile.ups[a] + tile.ups[b] + tile.ups[c]) / 3;
-    if (onLand) {
-      const land = onLand((mx[a] + mx[b] + mx[c]) / 3, (my[a] + my[b] + my[c]) / 3);
-      // Keep the ground floor. Cutting it off opens the buildings.
-      if (land === false) continue;
-    } else if (up < 0.4) {
-      continue;
-    }
+    const z0 = tile.ups[a];
+    const z1 = tile.ups[b];
+    const z2 = tile.ups[c];
+    const up = (z0 + z1 + z2) / 3;
+    const span = Math.max(z0, z1, z2) - Math.min(z0, z1, z2);
+    // The published mesh includes a flat black sheet on the sea.
+    // Courtyards and walls stay, which is what keeps a building recognizable.
+    if (span < 0.4 && up < 0.6) continue;
     keep.push(a, b, c);
   }
   if (keep.length < 3) return null;
@@ -430,8 +398,7 @@ function meshFor(tile, geo, project, ppm, field) {
 
 export function addHelsinkiTileMeshes(parent, geo, project, ppm, field) {
   if (!active || !focusLL || !loaded.size) return;
-  for (const [url, tile] of loaded) {
-    if (refinedAway(url)) continue;
+  for (const tile of loaded.values()) {
     if (haversineMeters(tile, focusLL) > FAR_M + 400) continue;
     const mesh = meshFor(tile, geo, project, ppm, field);
     if (mesh) parent.push(mesh);
