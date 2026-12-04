@@ -211,6 +211,10 @@ async function loadB3dm(url) {
   if (!decoded) return null;
   const img = fitImage(await loadImage(decoded.jpeg), TEX_MAX);
   const tex = new THREE.CanvasTexture(img);
+  // glTF photos are stored top-left. The default flip turns the atlas
+  // upside down, so each wall samples a random patch and the black
+  // padding becomes a hole.
+  tex.flipY = false;
   tex.generateMipmaps = false;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
