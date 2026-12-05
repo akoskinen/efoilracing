@@ -16,12 +16,14 @@
 // POST /auth/dev             local worker only. { nickname }
 // POST /auth/logout
 // GET  /me
-// PATCH /me                  { nickname } updates every lap of that rider
+// GET  /me/profile           nickname, how often they ride, places on each course
+// PATCH /me                  { nickname } updates every lap of that rider.
+//                            The nickname is unique.
 ////////////////////////////////////////////////////////////
 
 import {
   authConfig, currentRider, ensureSchema, logout, ownedLap, purgeExpired,
-  renameRider, sessionRider, signInApple, signInDev, signInGoogle
+  renameRider, riderProfile, sessionRider, signInApple, signInDev, signInGoogle
 } from './auth.js';
 
 const CORS = {
@@ -245,7 +247,7 @@ export default {
     const path = url.pathname.replace(/\/$/, '') || '/';
     try {
       await ensureSchema(env);
-      if (path === '/laps' || path.startsWith('/laps/') || path === '/me' || path.startsWith('/auth/')) {
+      if (path === '/laps' || path.startsWith('/laps/') || path === '/me' || path.startsWith('/me/') || path.startsWith('/auth/')) {
         await purgeExpired(env);
       }
       if (path === '/auth/config' && request.method === 'GET') return json(authConfig(request, env));
@@ -259,6 +261,7 @@ export default {
         return authResponse(await signInDev(request, env, await readBody(request)));
       }
       if (path === '/auth/logout' && request.method === 'POST') return json(await logout(request, env));
+      if (path === '/me/profile' && request.method === 'GET') return authResponse(await riderProfile(request, env));
       if (path === '/me' && request.method === 'GET') return authResponse(await currentRider(request, env));
       if (path === '/me' && request.method === 'PATCH') {
         return authResponse(await renameRider(request, env, await readBody(request)));

@@ -254,6 +254,20 @@ export async function signInApple(idToken, user) {
   return { rider: riderFrom(sent.data), claimed: sent.data.claimed || [] };
 }
 
+export async function fetchProfile() {
+  const sent = await cloudSend('/me/profile');
+  if (sent.status === 401) {
+    setSession('');
+    return null;
+  }
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'could not open the profile');
+    err.status = sent.status;
+    throw err;
+  }
+  return sent.data;
+}
+
 export async function saveNickname(nickname) {
   const sent = await cloudSend('/me', {
     method: 'PATCH',

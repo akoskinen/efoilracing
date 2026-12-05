@@ -1,7 +1,7 @@
 import { pauseGame, resumeGame } from './engine.js';
 import {
   SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
-  normalizeLap, lapMatches, fetchAuthConfig, fetchMe, signInDev, signInGoogle,
+  normalizeLap, lapMatches,   fetchAuthConfig, fetchMe, fetchProfile, signInDev, signInGoogle,
   signInApple, saveNickname, signOut
 } from './cloud.js';
 
@@ -19,6 +19,43 @@ function formatWhen(iso) {
   return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear()
     ? { day: 'numeric', month: 'short' }
     : { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function placeWord(rank) {
+  const n = Number(rank) || 0;
+  const teen = n % 100;
+  if (teen >= 11 && teen <= 13) return `${n}th`;
+  if (n % 10 === 1) return `${n}st`;
+  if (n % 10 === 2) return `${n}nd`;
+  if (n % 10 === 3) return `${n}rd`;
+  return `${n}th`;
+}
+
+function formatDay(isoDay) {
+  const [year, month, day] = String(isoDay || '').split('-').map(Number);
+  if (!year || !month || !day) return '';
+  return new Date(year, month - 1, day).toLocaleDateString(undefined, {
+    day: 'numeric', month: 'short', year: 'numeric'
+  });
+}
+
+function ridingSentence(riding) {
+  if (!riding || !riding.laps) return 'No laps under this name yet.';
+  const times = riding.laps === 1 ? '1 lap' : `${riding.laps} laps`;
+  const days = riding.days === 1 ? '1 day' : `${riding.days} days`;
+  const when = riding.days > 1 && riding.firstAt && riding.lastAt
+    ? `, from ${formatDay(riding.firstAt)} to ${formatDay(riding.lastAt)}`
+    : (riding.lastAt ? `, on ${formatDay(riding.lastAt)}` : '');
+  const parts = [];
+  if (riding.sim) parts.push(riding.sim === 1 ? '1 in the simulator' : `${riding.sim} in the simulator`);
+  if (riding.real) parts.push(riding.real === 1 ? '1 on the water' : `${riding.real} on the water`);
+  return `${times} on ${days}${when}. ${parts.join(', ')}.`;
+}
+
+function courseLabel(pos) {
+  const local = window.trackConfigs && window.trackConfigs[pos.trackKey];
+  const name = (local && local.name) || pos.trackName || 'Course';
+  return pos.country ? `${name}, ${pos.country}` : name;
 }
 
 function el(tag, className, text) {
@@ -65,6 +102,7 @@ export class HighScoreManager {
     this.overlay = this.createOverlay();
     this.inputForm = this.createInputForm();
     this.board = this.createBoard();
+    this.profile = this.createProfile();
     this.isVisible = false;
     this.transitionTimer = null;
     this.gamePaused = false;
@@ -178,11 +216,14 @@ export class HighScoreManager {
         font-size: 14px;
         cursor: pointer;
       }
-      .lb-account-name, .lb-signin input {
+      .lb-account-name, .lb-signin input, .lb-profile-nick {
         min-width: 10rem;
         background: #0c1216;
         cursor: text;
       }
+      .lb-profile-name-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 8px; }
+      .lb-profile-riding { margin: 8px 0 18px; font-size: 16px; line-height: 1.45; }
+      .lb-profile-places .lb-row { grid-template-columns: 4.5rem minmax(0, 1fr) auto; }
       .lb-google-slot { min-height: 44px; }
 
       .lb {
@@ -363,6 +404,10 @@ export class HighScoreManager {
         .lb-time { grid-area: time; font-size: 18px; }
         .lb-race, .lb-norace { grid-area: race; justify-self: end; }
         .lb h2 { font-size: 24px; }
+        .lb-profile-places .lb-row {
+          grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+          grid-template-areas: "rank who time";
+        }
       }
     `;
     document.head.appendChild(styleEl);
@@ -453,9 +498,8 @@ export class HighScoreManager {
         this.render();
       } else if (btn.classList.contains('lb-edit-delete')) {
         this.deleteSelected();
-      } else if (btn.classList.contains('lb-account-save')) {
-        const input = board.querySelector('.lb-account-name');
-        this.commitNickname(input && input.value);
+      } else if (btn.classList.contains('lb-account-profile')) {
+        this.openProfile();
       } else if (btn.classList.contains('lb-account-out')) {
         this.signOutHere();
       } else if (btn.classList.contains('lb-account-google')) {
@@ -667,16 +711,12 @@ export class HighScoreManager {
       return;
     }
     if (this.rider) {
-      note.textContent = 'This name is on every lap of yours.';
-      const input = el('input', 'lb-account-name');
-      input.maxLength = 24;
-      input.value = this.rider.nickname;
-      input.setAttribute('aria-label', 'Name on the board');
-      const save = el('button', 'lb-account-save', 'Save name');
-      save.type = 'button';
+      const open = el('button', 'lb-account-profile', this.rider.nickname);
+      open.type = 'button';
       const out = el('button', 'lb-account-out', 'Sign out');
       out.type = 'button';
-      bar.append(input, save, out, note);
+      note.textContent = 'Your profile has your name, how often you ride, and your place on each course.';
+      bar.append(open, out, note);
       return;
     }
     note.textContent = 'Without an account a lap is kept for one week on this browser. Sign in to keep it.';
@@ -787,27 +827,125 @@ export class HighScoreManager {
     if (this.overlay.contains(this.board)) this.loadCloud();
   }
 
-  async commitNickname(value) {
-    const nickname = String(value || '').trim();
-    if (!nickname) {
-      this.accountNote('Type the name you want on the board.');
+  createProfile() {
+    const view = el('div', 'lb lb-profile');
+    const head = el('div', 'lb-head');
+    const titles = el('div');
+    titles.append(el('p', 'lb-kicker', 'Profile'));
+    const title = el('h2', 'lb-profile-name', 'Rider');
+    titles.append(title);
+    head.append(titles);
+    const back = el('button', 'lb-close lb-profile-back', 'Board');
+    back.type = 'button';
+    head.append(back);
+    view.append(head);
+    const row = el('div', 'lb-profile-name-row');
+    const input = el('input', 'lb-profile-nick');
+    input.maxLength = 24;
+    input.setAttribute('aria-label', 'Nickname');
+    const save = el('button', 'lb-profile-save', 'Save name');
+    save.type = 'button';
+    row.append(input, save);
+    view.append(row);
+    view.append(el('p', 'lb-account-note lb-profile-note', 'This nickname is unique. Changing it updates every lap of yours.'));
+    view.append(el('p', 'lb-profile-riding', ''));
+    view.append(el('p', 'lb-kicker', 'Places'));
+    const scroll = el('div', 'lb-scroll');
+    scroll.append(el('ol', 'lb-profile-places lb-rows'));
+    view.append(scroll);
+    view.addEventListener('click', (e) => {
+      const btn = e.target.closest('button');
+      if (!btn || !view.contains(btn)) return;
+      if (btn.classList.contains('lb-profile-back')) this.closeProfile();
+      else if (btn.classList.contains('lb-profile-save')) this.saveProfileName();
+    });
+    return view;
+  }
+
+  async openProfile() {
+    if (!this.rider) return;
+    this.overlay.innerHTML = '';
+    this.overlay.appendChild(this.profile);
+    this.overlay.style.display = 'flex';
+    this.profile.querySelector('.lb-profile-name').textContent = this.rider.nickname;
+    this.profile.querySelector('.lb-profile-nick').value = this.rider.nickname;
+    this.profile.querySelector('.lb-profile-riding').textContent = 'Loading…';
+    this.profile.querySelector('.lb-profile-places').replaceChildren();
+    try {
+      const data = await fetchProfile();
+      if (!data) {
+        this.rider = null;
+        this.closeProfile();
+        return;
+      }
+      this.rider = data.rider;
+      this.paintProfile(data);
+    } catch (err) {
+      this.profile.querySelector('.lb-profile-riding').textContent = err.message || 'Could not open the profile.';
+    }
+  }
+
+  closeProfile() {
+    this.overlay.innerHTML = '';
+    this.overlay.appendChild(this.board);
+    this.paintAccount();
+    this.render();
+  }
+
+  paintProfile(data) {
+    const rider = data.rider || this.rider;
+    this.profile.querySelector('.lb-profile-name').textContent = rider.nickname;
+    this.profile.querySelector('.lb-profile-nick').value = rider.nickname;
+    const note = this.profile.querySelector('.lb-profile-note');
+    const real = rider.realName && rider.realName !== rider.nickname ? rider.realName : '';
+    note.textContent = real
+      ? `Signed in as ${real}. This nickname is unique, and changing it updates every lap of yours.`
+      : 'This nickname is unique. Changing it updates every lap of yours.';
+    this.profile.querySelector('.lb-profile-riding').textContent = ridingSentence(data.riding);
+    const list = this.profile.querySelector('.lb-profile-places');
+    list.replaceChildren();
+    const positions = data.positions || [];
+    if (!positions.length) {
+      const empty = el('li', 'lb-empty');
+      empty.textContent = 'No places yet. A lap on a course puts you on its board.';
+      list.append(empty);
       return;
     }
+    for (const pos of positions) {
+      const li = el('li', 'lb-row');
+      li.append(el('span', 'lb-rank', placeWord(pos.rank)));
+      const who = el('div', 'lb-who');
+      who.append(el('span', 'lb-name', courseLabel(pos)));
+      const field = pos.field === 1 ? 'Only rider' : `${pos.field} riders`;
+      who.append(el('span', 'lb-board', field));
+      li.append(who);
+      li.append(el('span', 'lb-time', formatLap(pos.best)));
+      list.append(li);
+    }
+  }
+
+  async saveProfileName() {
+    const input = this.profile.querySelector('.lb-profile-nick');
+    const note = this.profile.querySelector('.lb-profile-note');
     try {
-      const saved = await saveNickname(nickname);
+      const saved = await saveNickname(input.value);
       this.rider = saved.rider;
       this.rewriteNames(saved.ids, saved.rider.nickname);
-      this.paintAccount();
+      const data = await fetchProfile();
+      if (data) this.paintProfile(data);
     } catch (err) {
-      this.accountNote(err.message || 'Could not save the name.');
+      if (note) note.textContent = err.message || 'Could not save the name.';
     }
   }
 
   async signOutHere() {
     try { await signOut(); } catch {}
     this.rider = null;
-    this.paintAccount();
-    this.fillSaveName();
+    if (this.overlay.contains(this.profile)) this.closeProfile();
+    else {
+      this.paintAccount();
+      this.fillSaveName();
+    }
   }
 
   async startDev(name) {

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  WEEK_MS, cleanNickname, anonymousExpiry, devLoginAllowed,
-  googleIssuerOk, appleIssuerOk, audienceOk, tokenFresh, claimable, validBrowserId
+  WEEK_MS, cleanNickname, nicknameKey, anonymousExpiry, devLoginAllowed,
+  googleIssuerOk, appleIssuerOk, audienceOk, tokenFresh, claimable, validBrowserId,
+  ridingFrom, standings
 } from './accounts.js';
 
 test('a nickname is the trimmed display name, at most 24 characters', () => {
@@ -34,6 +35,40 @@ test('google and apple tokens must be from that provider and this app', () => {
   assert.equal(audienceOk('app.client', ''), false);
   assert.equal(tokenFresh({ exp: 1_000 }, 1_000), true);
   assert.equal(tokenFresh({ exp: 1_000 }, 2_000), false);
+});
+
+test('two spellings of one nickname are the same name', () => {
+  assert.equal(nicknameKey('  Ada '), nicknameKey('ada'));
+  assert.notEqual(nicknameKey('Ada'), nicknameKey('Ada 2'));
+});
+
+test('riding counts laps and the days they fell on', () => {
+  const summary = ridingFrom([
+    { kind: 'sim', ridden_at: '2026-12-01T10:00:00.000Z' },
+    { kind: 'sim', ridden_at: '2026-12-01T18:00:00.000Z' },
+    { kind: 'real', ridden_at: '2026-12-05T08:00:00.000Z' }
+  ]);
+  assert.deepEqual(summary, {
+    laps: 3, days: 2, sim: 2, real: 1, firstAt: '2026-12-01', lastAt: '2026-12-05'
+  });
+});
+
+test('a rider holds one place per course, and a tie shares it', () => {
+  const mine = [
+    { trackKey: 'helsinki', best: 80, laps: 2 },
+    { trackKey: 'menton', best: 70, laps: 1 }
+  ];
+  const competitors = [
+    { trackKey: 'helsinki', best: 80 },
+    { trackKey: 'helsinki', best: 75 },
+    { trackKey: 'helsinki', best: 80 },
+    { trackKey: 'menton', best: 70 }
+  ];
+  const places = standings(mine, competitors);
+  assert.equal(places[0].rank, 2);
+  assert.equal(places[0].field, 3);
+  assert.equal(places[1].rank, 1);
+  assert.equal(places[1].field, 1);
 });
 
 test('only this browser can claim its own unexpired anonymous laps', () => {

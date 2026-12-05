@@ -12,9 +12,13 @@ CREATE TABLE IF NOT EXISTS riders (
   provider_sub TEXT NOT NULL,
   real_name TEXT NOT NULL DEFAULT '',
   nickname TEXT NOT NULL,
+  nickname_key TEXT,
   created_at TEXT NOT NULL,
   UNIQUE (provider, provider_sub)
 );
+
+ALTER TABLE riders ADD COLUMN nickname_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS riders_nickname_key ON riders (nickname_key);
 
 CREATE TABLE IF NOT EXISTS sessions (
   token TEXT PRIMARY KEY,

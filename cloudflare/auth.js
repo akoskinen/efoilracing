@@ -8,7 +8,8 @@
 
 import {
   anonymousExpiry, appleIssuerOk, audienceOk, claimable, cleanNickname, cleanText,
-  devLoginAllowed, googleIssuerOk, sessionExpiry, tokenFresh, validBrowserId, validSessionToken
+  devLoginAllowed, googleIssuerOk, nicknameKey, ridingFrom, sessionExpiry, standings,
+  tokenFresh, validBrowserId, validSessionToken
 } from './accounts.js';
 
 let schemaReady = null;
@@ -57,6 +58,7 @@ async function migrate(env) {
       provider_sub TEXT NOT NULL,
       real_name TEXT NOT NULL DEFAULT '',
       nickname TEXT NOT NULL,
+      nickname_key TEXT,
       created_at TEXT NOT NULL,
       UNIQUE (provider, provider_sub)
     )`
@@ -75,6 +77,51 @@ async function migrate(env) {
   if (!names.has('expires_at')) await env.DB.prepare(`ALTER TABLE laps ADD COLUMN expires_at TEXT`).run();
   await env.DB.prepare(`CREATE INDEX IF NOT EXISTS laps_rider ON laps (rider_id)`).run();
   await env.DB.prepare(`CREATE INDEX IF NOT EXISTS laps_anon ON laps (anon_id)`).run();
+  const riders = await env.DB.prepare(`PRAGMA table_info(riders)`).all();
+  const riderCols = new Set((riders.results || []).map(col => col.name));
+  if (!riderCols.has('nickname_key')) {
+    await env.DB.prepare(`ALTER TABLE riders ADD COLUMN nickname_key TEXT`).run();
+  }
+  await assignNicknameKeys(env);
+  await env.DB.prepare(
+    `CREATE UNIQUE INDEX IF NOT EXISTS riders_nickname_key ON riders (nickname_key)`
+  ).run();
+}
+
+async function assignNicknameKeys(env) {
+  const rows = await env.DB.prepare(`SELECT id, nickname, nickname_key FROM riders`).all();
+  const used = new Set();
+  for (const row of rows.results || []) {
+    const current = row.nickname_key || '';
+    if (current && !used.has(current)) {
+      used.add(current);
+      continue;
+    }
+    const free = freeKey(row.nickname, used);
+    used.add(free.key);
+    await env.DB.prepare(
+      `UPDATE riders SET nickname = ?, nickname_key = ? WHERE id = ?`
+    ).bind(free.nickname, free.key, row.id).run();
+  }
+}
+
+function freeKey(preferred, used) {
+  const base = cleanNickname(preferred) || 'Rider';
+  for (let i = 0; i < 50; i++) {
+    const nickname = i === 0 ? base : cleanNickname(`${base} ${i + 1}`);
+    const key = nicknameKey(nickname);
+    if (key && !used.has(key)) return { nickname, key };
+  }
+  const nickname = cleanNickname(`${base} ${used.size + 2}`) || `Rider ${used.size + 2}`;
+  return { nickname, key: nicknameKey(nickname) };
+}
+
+async function takeNickname(env, preferred, exceptId = '') {
+  const rows = await env.DB.prepare(
+    `SELECT nickname_key FROM riders WHERE id != ?`
+  ).bind(exceptId || '').all();
+  const used = new Set((rows.results || []).map(row => row.nickname_key).filter(Boolean));
+  return freeKey(preferred, used);
 }
 
 export async function purgeExpired(env, now = new Date()) {
@@ -134,15 +181,21 @@ async function findRider(env, provider, sub) {
   ).bind(provider, sub).first();
 }
 
-async function createRider(env, provider, sub, realName) {
+async function createRider(env, provider, sub, realName, exact = false) {
   const id = crypto.randomUUID();
   const real = cleanText(realName, 80);
-  const nickname = cleanNickname(real) || 'Rider';
+  const preferred = cleanNickname(real) || 'Rider';
+  const key = nicknameKey(preferred);
+  const clash = await env.DB.prepare(
+    `SELECT id FROM riders WHERE nickname_key = ?`
+  ).bind(key).first();
+  if (clash && exact) return { error: 'That name is already taken.', status: 409 };
+  const taken = clash ? await takeNickname(env, preferred) : { nickname: preferred, key };
   await env.DB.prepare(
-    `INSERT INTO riders (id, provider, provider_sub, real_name, nickname, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).bind(id, provider, sub, real, nickname, new Date().toISOString()).run();
-  return findRider(env, provider, sub);
+    `INSERT INTO riders (id, provider, provider_sub, real_name, nickname, nickname_key, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(id, provider, sub, real, taken.nickname, taken.key, new Date().toISOString()).run();
+  return { rider: await findRider(env, provider, sub) };
 }
 
 export async function sessionRider(request, env) {
@@ -173,11 +226,14 @@ export async function signInDev(request, env, body) {
   const nickname = cleanNickname(body.nickname || body.name);
   if (!nickname) return { error: 'name required', status: 400 };
   let rider = await findRider(env, 'dev', anon);
-  if (!rider) rider = await createRider(env, 'dev', anon, nickname);
-  else if (rider.nickname !== nickname) {
-    await env.DB.prepare(`UPDATE riders SET nickname = ? WHERE id = ?`).bind(nickname, rider.id).run();
-    await env.DB.prepare(`UPDATE laps SET nickname = ? WHERE rider_id = ?`).bind(nickname, rider.id).run();
-    rider = { ...rider, nickname };
+  if (!rider) {
+    const made = await createRider(env, 'dev', anon, nickname, true);
+    if (made.error) return made;
+    rider = made.rider;
+  } else if (nicknameKey(rider.nickname) !== nicknameKey(nickname)) {
+    const renamed = await setNickname(env, rider, nickname);
+    if (renamed.error) return renamed;
+    rider = { ...rider, nickname: renamed.rider.nickname };
   }
   return { result: await signInResult(env, request, rider) };
 }
@@ -197,7 +253,10 @@ export async function signInGoogle(request, env, body) {
   }
   if (!payload.sub) return { error: 'google sign-in failed', status: 401 };
   let rider = await findRider(env, 'google', payload.sub);
-  if (!rider) rider = await createRider(env, 'google', payload.sub, payload.name || payload.given_name || '');
+  if (!rider) {
+    const made = await createRider(env, 'google', payload.sub, payload.name || payload.given_name || '');
+    rider = made.rider;
+  }
   return { result: await signInResult(env, request, rider) };
 }
 
@@ -220,7 +279,8 @@ export async function signInApple(request, env, body) {
     const user = body.user && typeof body.user === 'object' ? body.user : {};
     const person = user.name && typeof user.name === 'object' ? user.name : {};
     const fromToken = [person.firstName, person.lastName].filter(Boolean).join(' ');
-    rider = await createRider(env, 'apple', payload.sub, fromToken);
+    const made = await createRider(env, 'apple', payload.sub, fromToken);
+    rider = made.rider;
   }
   return { result: await signInResult(env, request, rider) };
 }
@@ -240,20 +300,86 @@ export async function currentRider(request, env) {
   return { result: { rider: publicRider(rider), claimed } };
 }
 
+async function setNickname(env, rider, nickname) {
+  const name = cleanNickname(nickname);
+  if (!name) return { error: 'name required', status: 400 };
+  const key = nicknameKey(name);
+  const clash = await env.DB.prepare(
+    `SELECT id FROM riders WHERE nickname_key = ? AND id != ?`
+  ).bind(key, rider.id).first();
+  if (clash) return { error: 'That name is already taken.', status: 409 };
+  await env.DB.prepare(
+    `UPDATE riders SET nickname = ?, nickname_key = ? WHERE id = ?`
+  ).bind(name, key, rider.id).run();
+  await env.DB.prepare(`UPDATE laps SET nickname = ? WHERE rider_id = ?`).bind(name, rider.id).run();
+  const rows = await env.DB.prepare(`SELECT id FROM laps WHERE rider_id = ?`).bind(rider.id).all();
+  return {
+    rider: { ...publicRider(rider), nickname: name },
+    ids: (rows.results || []).map(row => row.id)
+  };
+}
+
+export async function riderProfile(request, env) {
+  const rider = await sessionRider(request, env);
+  if (!rider) return { error: 'unauthorized', status: 401 };
+  const now = new Date().toISOString();
+  const laps = await env.DB.prepare(
+    `SELECT kind, ridden_at FROM laps
+     WHERE rider_id = ? AND (expires_at IS NULL OR expires_at >= ?)`
+  ).bind(rider.id, now).all();
+  const mineRows = await env.DB.prepare(
+    `SELECT track_key, MIN(time_s) AS best, COUNT(*) AS laps
+     FROM laps
+     WHERE rider_id = ? AND (expires_at IS NULL OR expires_at >= ?)
+     GROUP BY track_key`
+  ).bind(rider.id, now).all();
+  const mine = [];
+  for (const row of mineRows.results || []) {
+    const course = await env.DB.prepare(
+      `SELECT name,
+              json_extract(json, '$.place.countryName') AS country
+       FROM tracks WHERE key = ?`
+    ).bind(row.track_key).first();
+    mine.push({
+      trackKey: row.track_key,
+      trackName: course && course.name || '',
+      country: course && course.country || '',
+      best: row.best,
+      laps: row.laps
+    });
+  }
+  const keys = mine.map(row => row.trackKey);
+  let competitors = [];
+  if (keys.length) {
+    const marks = keys.map(() => '?').join(', ');
+    const others = await env.DB.prepare(
+      `SELECT track_key AS trackKey,
+              CASE WHEN rider_id IS NOT NULL THEN rider_id ELSE id END AS who,
+              MIN(time_s) AS best
+       FROM laps
+       WHERE track_key IN (${marks})
+         AND (expires_at IS NULL OR expires_at >= ?)
+       GROUP BY track_key, CASE WHEN rider_id IS NOT NULL THEN rider_id ELSE id END`
+    ).bind(...keys, now).all();
+    competitors = others.results || [];
+  }
+  const positions = standings(mine, competitors)
+    .sort((a, b) => a.rank - b.rank || String(a.trackName).localeCompare(String(b.trackName)));
+  return {
+    result: {
+      rider: publicRider(rider),
+      riding: ridingFrom(laps.results || []),
+      positions
+    }
+  };
+}
+
 export async function renameRider(request, env, body) {
   const rider = await sessionRider(request, env);
   if (!rider) return { error: 'unauthorized', status: 401 };
-  const nickname = cleanNickname(body.nickname);
-  if (!nickname) return { error: 'name required', status: 400 };
-  await env.DB.prepare(`UPDATE riders SET nickname = ? WHERE id = ?`).bind(nickname, rider.id).run();
-  await env.DB.prepare(`UPDATE laps SET nickname = ? WHERE rider_id = ?`).bind(nickname, rider.id).run();
-  const rows = await env.DB.prepare(`SELECT id FROM laps WHERE rider_id = ?`).bind(rider.id).all();
-  return {
-    result: {
-      rider: { ...publicRider(rider), nickname },
-      ids: (rows.results || []).map(row => row.id)
-    }
-  };
+  const renamed = await setNickname(env, rider, body.nickname);
+  if (renamed.error) return renamed;
+  return { result: renamed };
 }
 
 // A signed-in lap is kept. An anonymous lap belongs to this browser for a week.

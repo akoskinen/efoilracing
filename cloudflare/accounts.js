@@ -18,6 +18,52 @@ export function cleanNickname(value) {
   return cleanText(value, NICK_MAX);
 }
 
+// Compared without regard to case, so "Ada" and "ada" are one name.
+export function nicknameKey(value) {
+  return cleanNickname(value).toLocaleLowerCase('en');
+}
+
+export function ridingFrom(rows) {
+  const dates = [];
+  let sim = 0;
+  let real = 0;
+  for (const row of rows || []) {
+    if (row.kind === 'real') real += 1;
+    else sim += 1;
+    const day = String(row.ridden_at || row.date || '').slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(day)) dates.push(day);
+  }
+  dates.sort();
+  return {
+    laps: (rows || []).length,
+    days: new Set(dates).size,
+    sim,
+    real,
+    firstAt: dates[0] || '',
+    lastAt: dates[dates.length - 1] || ''
+  };
+}
+
+// One standing per course: how many other riders have a strictly faster best time.
+// A tie shares the place. `field` is everyone on that course, including this rider.
+export function standings(mine, competitors) {
+  return (mine || []).map(row => {
+    const times = (competitors || [])
+      .filter(item => item.trackKey === row.trackKey)
+      .map(item => Number(item.best));
+    const faster = times.filter(time => Number.isFinite(time) && time < Number(row.best)).length;
+    return {
+      trackKey: row.trackKey,
+      trackName: row.trackName || '',
+      country: row.country || '',
+      best: Number(row.best),
+      laps: row.laps || 0,
+      rank: faster + 1,
+      field: times.length
+    };
+  });
+}
+
 export function anonymousExpiry(now = new Date()) {
   return new Date(now.getTime() + WEEK_MS).toISOString();
 }
