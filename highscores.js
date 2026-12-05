@@ -58,6 +58,12 @@ function courseLabel(pos) {
   return pos.country ? `${name}, ${pos.country}` : name;
 }
 
+function publicProfileLink() {
+  const link = el('a', 'lb-public-profile', 'Public profile');
+  link.href = 'profile.html';
+  return link;
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -225,6 +231,17 @@ export class HighScoreManager {
       .lb-profile-riding { margin: 8px 0 18px; font-size: 16px; line-height: 1.45; }
       .lb-profile-places .lb-row { grid-template-columns: 4.5rem minmax(0, 1fr) auto; }
       .lb-google-slot { min-height: 44px; }
+      a.lb-public-profile {
+        min-height: 44px;
+        display: inline-flex;
+        align-items: center;
+        padding: 0 16px;
+        border-radius: 999px;
+        border: 1px solid rgba(255,255,255,0.16);
+        color: #fff;
+        font-size: 14px;
+        text-decoration: none;
+      }
 
       .lb {
         box-sizing: border-box;
@@ -707,7 +724,7 @@ export class HighScoreManager {
     const note = el('p', 'lb-account-note');
     if (!cloudBase()) {
       note.textContent = 'Laps stay on this device until a cloud board is set.';
-      bar.append(note);
+      bar.append(note, publicProfileLink());
       return;
     }
     if (this.rider) {
@@ -716,12 +733,12 @@ export class HighScoreManager {
       const out = el('button', 'lb-account-out', 'Sign out');
       out.type = 'button';
       note.textContent = 'Your profile has your name, how often you ride, and your place on each course.';
-      bar.append(open, out, note);
+      bar.append(open, out, publicProfileLink(), note);
       return;
     }
     note.textContent = 'Without an account a lap is kept for one week on this browser. Sign in to keep it.';
     this.appendSignIn(bar);
-    bar.append(note);
+    bar.append(publicProfileLink(), note);
   }
 
   appendSignIn(bar) {
