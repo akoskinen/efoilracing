@@ -1,0 +1,9 @@
+# Copy to .dev.vars for `npx wrangler dev`. This file is not deployed.
+# The computer sign-in works on 127.0.0.1 without these.
+# Google and Apple need the ids from those consoles. The ids are public.
+# Google: authorized JavaScript origin http://127.0.0.1:8081
+#   and https://akoskinen.github.io
+# Apple: Services ID, return URL http://127.0.0.1:8081/ and
+#   https://akoskinen.github.io/efoilracing/
+GOOGLE_CLIENT_ID=
+APPLE_CLIENT_ID=

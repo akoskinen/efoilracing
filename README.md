@@ -76,6 +76,25 @@ Motion is integrated in **track meters** (`km/h / 3.6`), then projected to pixel
 
 The leaderboard and the courses live on Cloudflare. The worker in `cloudflare/` stores both in one D1 database. The sim ships with that worker's address (`CLOUD_URL` in `cloud.js`), so every visitor loads the same laps. Saving a lap is public. Uploading a course still needs `Authorization: Bearer <WRITE_TOKEN>`.
 
+A rider can sign in with Google or Apple. Their profile is where they set the name on the board, either their real name or a nickname. That name is unique: two accounts cannot share one. Changing it renames every lap of theirs. The profile also shows how often they have been riding, and the place they currently hold on each course. Riding without an account still works. That lap is stored for one week and tied to a cookie in the browser (`efoil_browser`). Signing in on that same browser claims it. After a week an unclaimed lap is deleted. Laps saved before accounts existed have no expiry and stay on the board.
+
+Google and Apple need `GOOGLE_CLIENT_ID` and `APPLE_CLIENT_ID` on the worker (`npx wrangler secret put …`). Until those are set, the buttons say so. On a worker running at `127.0.0.1` there is also **Sign in on this computer**, which is not available on the published worker.
+
+To try the account on this machine:
+
+```bash
+cd cloudflare
+npx wrangler dev
+```
+
+In another terminal, from the repo root, `python3 -m http.server 8081 --bind 127.0.0.1`. Open http://127.0.0.1:8081/ and once in the console:
+
+```js
+localStorage.setItem('efoil_cloud_url', 'http://127.0.0.1:8787')
+```
+
+Reload, open the leaderboard, and use **Sign in on this computer**. For Google or Apple locally, copy `cloudflare/dev.vars.example` to `cloudflare/.dev.vars` and fill in the client ids. The Google client must allow origin `http://127.0.0.1:8081`. Apple's return URL is `http://127.0.0.1:8081/`.
+
 The database id is already in `wrangler.toml`. After a change to the worker, publish it again:
 
 ```bash

@@ -1,9 +1,12 @@
 ////////////////////////////////////////////////////////////
 // cloud.js — the leaderboard and track board on Cloudflare.
 //
-// Reads are public, and so is saving a lap. Removing laps and uploading a
-// course send the token from localStorage `efoil_cloud_token`. `efoil_cloud_url`
-// overrides CLOUD_URL. With no URL the sim keeps its own laps on this device.
+// Reads are public, and so is saving a lap. A signed-in rider sends
+// `efoil_session`. This browser's id lives in the `efoil_browser` cookie and
+// is sent with every request, so an anonymous lap can be claimed here.
+// Removing laps and uploading a course send `efoil_cloud_token`.
+// `efoil_cloud_url` overrides CLOUD_URL. With no URL the sim keeps its own
+// laps on this device.
 ////////////////////////////////////////////////////////////
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
@@ -16,27 +19,72 @@ export function cloudBase() {
   return (over || CLOUD_URL || '').replace(/\/$/, '');
 }
 
+const SESSION_KEY = 'efoil_session';
+
+export function browserId() {
+  if (typeof document === 'undefined') return '';
+  const found = document.cookie.split('; ').find(part => part.startsWith('efoil_browser='));
+  if (found) {
+    const id = decodeURIComponent(found.slice('efoil_browser='.length));
+    if (/^[a-f0-9]{32}$/.test(id)) return id;
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const id = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+  document.cookie = `efoil_browser=${id}; Max-Age=31536000; Path=/; SameSite=Lax`;
+  return id;
+}
+
+export function sessionToken() {
+  try { return localStorage.getItem(SESSION_KEY) || ''; } catch { return ''; }
+}
+
+export function setSession(token) {
+  try {
+    if (token) localStorage.setItem(SESSION_KEY, token);
+    else localStorage.removeItem(SESSION_KEY);
+  } catch {}
+}
+
 function authHeaders() {
   let token = '';
   try { token = localStorage.getItem('efoil_cloud_token') || ''; } catch {}
   const headers = { 'content-type': 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
+  const session = sessionToken();
+  if (session) headers['x-efoil-session'] = session;
+  const browser = browserId();
+  if (browser) headers['x-efoil-browser'] = browser;
   return headers;
 }
 
-async function cloudFetch(path, options) {
+async function cloudSend(path, options = {}) {
   const base = cloudBase();
-  if (!base) return null;
-  const res = await fetch(base + path, {
-    ...options,
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) {
-    const err = new Error('cloud ' + res.status);
-    err.status = res.status;
+  if (!base) return { ok: false, skipped: true, status: 0, data: null };
+  let res;
+  try {
+    res = await fetch(base + path, {
+      ...options,
+      headers: { ...authHeaders(), ...(options.headers || {}) },
+      signal: AbortSignal.timeout(8000)
+    });
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  return { ok: res.ok, status: res.status, data };
+}
+
+async function cloudFetch(path, options) {
+  const sent = await cloudSend(path, options);
+  if (sent.skipped) return null;
+  if (!sent.ok) {
+    const err = new Error('cloud ' + sent.status);
+    err.status = sent.status;
     throw err;
   }
-  return res.json();
+  return sent.data;
 }
 
 /** Monday 00:00 local, 1 January local, or local midnight. All time has no start. */
@@ -104,28 +152,16 @@ export async function fetchLap(id) {
 }
 
 export async function postLap(lap) {
-  const base = cloudBase();
-  if (!base) return { ok: false, skipped: true };
-  const res = await fetch(base + '/laps', {
-    method: 'POST',
-    headers: authHeaders(),
-    body: JSON.stringify(lap),
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) return { ok: false, status: res.status };
-  return { ok: true };
+  const sent = await cloudSend('/laps', { method: 'POST', body: JSON.stringify(lap) });
+  if (sent.skipped) return { ok: false, skipped: true };
+  if (!sent.ok) return { ok: false, status: sent.status };
+  return { ok: true, expiresAt: sent.data && sent.data.expiresAt };
 }
 
 export async function deleteLaps(ids) {
-  const base = cloudBase();
-  if (!base) return { ok: false, skipped: true };
-  const res = await fetch(base + '/laps', {
-    method: 'DELETE',
-    headers: authHeaders(),
-    body: JSON.stringify({ ids }),
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) return { ok: false, status: res.status };
+  const sent = await cloudSend('/laps', { method: 'DELETE', body: JSON.stringify({ ids }) });
+  if (sent.skipped) return { ok: false, skipped: true };
+  if (!sent.ok) return { ok: false, status: sent.status };
   return { ok: true };
 }
 
@@ -140,14 +176,112 @@ export async function fetchTrack(key) {
 }
 
 export async function putTrack(key, track) {
-  const base = cloudBase();
-  if (!base) return { ok: false, skipped: true };
-  const res = await fetch(base + '/tracks/' + encodeURIComponent(key), {
+  const sent = await cloudSend('/tracks/' + encodeURIComponent(key), {
     method: 'PUT',
-    headers: authHeaders(),
-    body: JSON.stringify(track),
-    signal: AbortSignal.timeout(8000)
+    body: JSON.stringify(track)
   });
-  if (!res.ok) return { ok: false, status: res.status };
+  if (sent.skipped) return { ok: false, skipped: true };
+  if (!sent.ok) return { ok: false, status: sent.status };
   return { ok: true };
+}
+
+export async function fetchAuthConfig() {
+  const data = await cloudFetch('/auth/config');
+  return data || { dev: false, googleClientId: '', appleClientId: '' };
+}
+
+function riderFrom(data) {
+  const rider = data && data.rider;
+  if (!rider || !rider.nickname) return null;
+  return {
+    id: rider.id,
+    nickname: String(rider.nickname),
+    realName: String(rider.realName || ''),
+    provider: String(rider.provider || '')
+  };
+}
+
+export async function fetchMe() {
+  if (!sessionToken()) return null;
+  const sent = await cloudSend('/me');
+  if (sent.status === 401) {
+    setSession('');
+    return null;
+  }
+  if (!sent.ok) return null;
+  return { rider: riderFrom(sent.data), claimed: (sent.data && sent.data.claimed) || [] };
+}
+
+export async function signInDev(nickname) {
+  const sent = await cloudSend('/auth/dev', {
+    method: 'POST',
+    body: JSON.stringify({ nickname })
+  });
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'sign-in failed');
+    err.status = sent.status;
+    throw err;
+  }
+  setSession(sent.data.token);
+  return { rider: riderFrom(sent.data), claimed: sent.data.claimed || [] };
+}
+
+export async function signInGoogle(credential) {
+  const sent = await cloudSend('/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential })
+  });
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'google sign-in failed');
+    err.status = sent.status;
+    throw err;
+  }
+  setSession(sent.data.token);
+  return { rider: riderFrom(sent.data), claimed: sent.data.claimed || [] };
+}
+
+export async function signInApple(idToken, user) {
+  const sent = await cloudSend('/auth/apple', {
+    method: 'POST',
+    body: JSON.stringify({ idToken, user })
+  });
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'apple sign-in failed');
+    err.status = sent.status;
+    throw err;
+  }
+  setSession(sent.data.token);
+  return { rider: riderFrom(sent.data), claimed: sent.data.claimed || [] };
+}
+
+export async function fetchProfile() {
+  const sent = await cloudSend('/me/profile');
+  if (sent.status === 401) {
+    setSession('');
+    return null;
+  }
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'could not open the profile');
+    err.status = sent.status;
+    throw err;
+  }
+  return sent.data;
+}
+
+export async function saveNickname(nickname) {
+  const sent = await cloudSend('/me', {
+    method: 'PATCH',
+    body: JSON.stringify({ nickname })
+  });
+  if (!sent.ok) {
+    const err = new Error((sent.data && sent.data.error) || 'could not save the name');
+    err.status = sent.status;
+    throw err;
+  }
+  return { rider: riderFrom(sent.data), ids: (sent.data && sent.data.ids) || [] };
+}
+
+export async function signOut() {
+  await cloudSend('/auth/logout', { method: 'POST' });
+  setSession('');
 }

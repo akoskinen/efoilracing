@@ -11,3 +11,11 @@ database_id = "fe74c5c9-fe75-41f8-88ac-3f00e38e3799"
 
 # Course uploads require this secret. Lap saves and reads stay public.
 #   npx wrangler secret put WRITE_TOKEN
+#
+# Google and Apple client ids are public. Set them before those buttons work.
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put APPLE_CLIENT_ID
+# The computer sign-in is only answered when the worker host is localhost.
+
+[triggers]
+crons = ["15 4 * * *"]

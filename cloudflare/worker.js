@@ -6,13 +6,29 @@
 // PUT  /tracks/:key          Authorization: Bearer $WRITE_TOKEN
 // GET  /laps?track=&kind=&brand=&from=
 // GET  /laps/:id             includes the ghost, when one was stored
-// POST /laps                 public. A repeat of the same id is ignored.
+// POST /laps                 public. A signed-in lap is kept. An anonymous
+//                            lap is kept for a week for the browser that
+//                            sent X-Efoil-Browser. A repeat id is ignored.
 // DELETE /laps               Authorization: Bearer $WRITE_TOKEN  { ids: [] }
+// GET  /auth/config
+// POST /auth/google          { credential }
+// POST /auth/apple           { idToken, user }
+// POST /auth/dev             local worker only. { nickname }
+// POST /auth/logout
+// GET  /me
+// GET  /me/profile           nickname, how often they ride, places on each course
+// PATCH /me                  { nickname } updates every lap of that rider.
+//                            The nickname is unique.
 ////////////////////////////////////////////////////////////
+
+import {
+  authConfig, currentRider, ensureSchema, logout, ownedLap, purgeExpired,
+  renameRider, riderProfile, sessionRider, signInApple, signInDev, signInGoogle
+} from './auth.js';
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'content-type, authorization',
+  'access-control-allow-headers': 'content-type, authorization, x-efoil-browser, x-efoil-session',
   'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS'
 };
 
@@ -103,21 +119,25 @@ async function getLaps(url, env) {
   if (kind && kind !== 'real' && kind !== 'sim') return json({ error: 'bad kind' }, 400);
   if (from && Number.isNaN(new Date(from).getTime())) return json({ error: 'bad from' }, 400);
 
+  const now = new Date().toISOString();
   const rows = await env.DB.prepare(
     `SELECT id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name,
             (ghost_json IS NOT NULL AND ghost_json != '') AS has_ghost
      FROM laps
      WHERE track_key = ?
+       AND (expires_at IS NULL OR expires_at >= ?)
        AND (? = '' OR kind = ?)
        AND (? = '' OR brand = ?)
        AND (? = '' OR ridden_at >= ?)
      ORDER BY time_s ASC
      LIMIT 200`
-  ).bind(track, kind, kind, brand, brand, from, from).all();
+  ).bind(track, now, kind, kind, brand, brand, from, from).all();
 
   const brands = await env.DB.prepare(
-    `SELECT DISTINCT brand FROM laps WHERE track_key = ? ORDER BY brand`
-  ).bind(track).all();
+    `SELECT DISTINCT brand FROM laps
+     WHERE track_key = ? AND (expires_at IS NULL OR expires_at >= ?)
+     ORDER BY brand`
+  ).bind(track, now).all();
 
   return json({
     laps: (rows.results || []).map(row => lapRow(row, false)),
@@ -128,10 +148,11 @@ async function getLaps(url, env) {
 async function getLap(id, env) {
   if (!validId(id)) return json({ error: 'bad id' }, 400);
   const row = await env.DB.prepare(
-    `SELECT id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name, ghost_json
+    `SELECT id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name, ghost_json, expires_at
      FROM laps WHERE id = ?`
   ).bind(id).first();
   if (!row) return json({ error: 'not found' }, 404);
+  if (row.expires_at && row.expires_at < new Date().toISOString()) return json({ error: 'not found' }, 404);
   return json({ lap: lapRow(row, true) });
 }
 
@@ -140,16 +161,21 @@ async function postLap(request, env) {
   try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400); }
   const cleaned = cleanLap(body || {});
   if (cleaned.error) return json({ error: cleaned.error }, 400);
-  const lap = cleaned.lap;
+  const rider = await sessionRider(request, env);
+  const lap = ownedLap(cleaned.lap, rider, request.headers.get('x-efoil-browser') || '');
   await env.DB.prepare(
-    `INSERT INTO laps (id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name, ghost_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO laps (
+       id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name, ghost_json,
+       rider_id, anon_id, expires_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO NOTHING`
   ).bind(
     lap.id, lap.trackKey, lap.nickname, lap.time, lap.distance, lap.date,
-    lap.kind, lap.brand, lap.board, lap.riderName, lap.ghost
+    lap.kind, lap.brand, lap.board, lap.riderName, lap.ghost,
+    lap.riderId, lap.anonId, lap.expiresAt
   ).run();
-  return json({ ok: true, id: lap.id });
+  return json({ ok: true, id: lap.id, expiresAt: lap.expiresAt });
 }
 
 async function deleteLaps(request, env) {
@@ -205,12 +231,41 @@ async function putTrack(key, request, env) {
   return json({ ok: true, key });
 }
 
+async function readBody(request) {
+  try { return await request.json(); } catch { return {}; }
+}
+
+async function authResponse(outcome) {
+  if (outcome.error) return json({ error: outcome.error }, outcome.status || 400);
+  return json(outcome.result || outcome);
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
     try {
+      await ensureSchema(env);
+      if (path === '/laps' || path.startsWith('/laps/') || path === '/me' || path.startsWith('/me/') || path.startsWith('/auth/')) {
+        await purgeExpired(env);
+      }
+      if (path === '/auth/config' && request.method === 'GET') return json(authConfig(request, env));
+      if (path === '/auth/google' && request.method === 'POST') {
+        return authResponse(await signInGoogle(request, env, await readBody(request)));
+      }
+      if (path === '/auth/apple' && request.method === 'POST') {
+        return authResponse(await signInApple(request, env, await readBody(request)));
+      }
+      if (path === '/auth/dev' && request.method === 'POST') {
+        return authResponse(await signInDev(request, env, await readBody(request)));
+      }
+      if (path === '/auth/logout' && request.method === 'POST') return json(await logout(request, env));
+      if (path === '/me/profile' && request.method === 'GET') return authResponse(await riderProfile(request, env));
+      if (path === '/me' && request.method === 'GET') return authResponse(await currentRider(request, env));
+      if (path === '/me' && request.method === 'PATCH') {
+        return authResponse(await renameRider(request, env, await readBody(request)));
+      }
       if (path === '/tracks' && request.method === 'GET') return await getTracks(env);
       if (path.startsWith('/tracks/') && request.method === 'GET') {
         return await getTrack(decodeURIComponent(path.slice('/tracks/'.length)), env);
@@ -226,7 +281,12 @@ export default {
       }
       return json({ error: 'not found' }, 404);
     } catch (err) {
+      console.error(err);
       return json({ error: 'board unavailable' }, 500);
     }
+  },
+
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(ensureSchema(env).then(() => purgeExpired(env)));
   }
 };
