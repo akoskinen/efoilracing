@@ -1009,14 +1009,58 @@ export function simplifyPath(points, toleranceM = 1.5) {
   return [...keep].sort((a, b) => a - b).map(i => ({ x: pts[i].x, y: pts[i].y }));
 }
 
-function thinGhostFrames(frames, maxFrames = 400) {
-  if (!frames || frames.length <= maxFrames) return frames || [];
-  const step = Math.ceil(frames.length / maxFrames);
-  const out = [];
-  for (let i = 0; i < frames.length; i += step) out.push(frames[i]);
-  const last = frames[frames.length - 1];
-  if (out[out.length - 1] !== last) out.push(last);
+// A leaderboard ghost keeps this many samples. A saved line uses the same cap
+// so the two replays are the same density.
+export const GHOST_REPLAY_FRAMES = 200;
+
+function roundDigits(value, digits) {
+  const p = 10 ** digits;
+  return Math.round(Number(value) * p) / p;
+}
+
+// Lean, ride height, and trigger power. Absent on a lap recorded before these
+// existed, and left off then so an old file does not grow invented numbers.
+export function ghostControlFields(frame) {
+  const out = {};
+  if (!frame) return out;
+  if (Number.isFinite(Number(frame.speedKmh))) out.speedKmh = roundDigits(frame.speedKmh, 1);
+  if (Number.isFinite(Number(frame.leanDeg))) out.leanDeg = roundDigits(frame.leanDeg, 1);
+  if (Number.isFinite(Number(frame.liftM))) out.liftM = roundDigits(frame.liftM, 3);
+  if (Number.isFinite(Number(frame.power))) out.power = Math.round(Number(frame.power));
   return out;
+}
+
+export function sampleGhostFrames(frames, maxFrames = GHOST_REPLAY_FRAMES) {
+  if (!frames?.length) return [];
+  const cap = Math.max(2, maxFrames);
+  const interval = Math.max(1, Math.floor(frames.length / cap));
+  const sampled = [];
+  for (let i = 0; i < frames.length && sampled.length < cap; i += interval) {
+    sampled.push(frames[i]);
+  }
+  const last = frames[frames.length - 1];
+  if (sampled.length && sampled[sampled.length - 1] !== last) sampled.push(last);
+  return sampled;
+}
+
+export function packLeaderboardGhostFrame(frame) {
+  return {
+    time: roundDigits(frame.time ?? frame.t, 2),
+    x: roundDigits(frame.x, 2),
+    y: roundDigits(frame.y, 2),
+    heading: roundDigits(frame.heading ?? frame.h ?? 0, 2),
+    ...ghostControlFields(frame)
+  };
+}
+
+export function packRacingLineGhostFrame(frame) {
+  return {
+    t: roundDigits(frame.time ?? frame.t, 2),
+    x: roundDigits(frame.x, 2),
+    y: roundDigits(frame.y, 2),
+    h: roundDigits(frame.heading ?? frame.h ?? 0, 2),
+    ...ghostControlFields(frame)
+  };
 }
 
 export function expandGhostFrames(frames) {
@@ -1024,24 +1068,21 @@ export function expandGhostFrames(frames) {
     time: f.t ?? f.time ?? 0,
     x: f.x,
     y: f.y,
-    heading: f.h ?? f.heading ?? 0
+    heading: f.h ?? f.heading ?? 0,
+    ...ghostControlFields(f)
   }));
 }
 
 // Turn a recorded simulator lap into a shareable racing line + chase ghost.
+// The ghost is packed like a leaderboard lap: the same sample count, the same
+// time precision, and the lean, height, and power from the ride.
 export function buildRacingLineFromGhost(rawFrames, lapTime, options = {}) {
-  const { toleranceM = 1.5, maxGhostFrames = 400 } = options;
+  const { toleranceM = 1.5, maxGhostFrames = GHOST_REPLAY_FRAMES } = options;
   if (!rawFrames || rawFrames.length < 2) return null;
 
   const pathPoints = rawFrames.map(f => ({ x: f.x, y: f.y }));
   const points = simplifyPath(pathPoints, toleranceM);
-  const thin = thinGhostFrames(rawFrames, maxGhostFrames);
-  const frames = thin.map(f => ({
-    t: Math.round(f.time * 10) / 10,
-    x: Math.round(f.x * 10) / 10,
-    y: Math.round(f.y * 10) / 10,
-    h: Math.round(f.heading * 100) / 100
-  }));
+  const frames = sampleGhostFrames(rawFrames, maxGhostFrames).map(packRacingLineGhostFrame);
 
   return {
     points,
@@ -1202,12 +1243,7 @@ export function serializeTrack(track) {
         if (l.ghost?.frames?.length) {
           o.ghost = {
             lapTime: r1(l.ghost.lapTime),
-            frames: l.ghost.frames.map(f => ({
-              t: r1(f.t ?? f.time),
-              x: r1(f.x),
-              y: r1(f.y),
-              h: Math.round((f.h ?? f.heading ?? 0) * 100) / 100
-            }))
+            frames: l.ghost.frames.map(packRacingLineGhostFrame)
           };
         }
         if (l.chase) o.chase = true;

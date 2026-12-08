@@ -3,6 +3,7 @@ import {
   SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
   normalizeLap, lapMatches
 } from './cloud.js';
+import { packLeaderboardGhostFrame, sampleGhostFrames } from './trackSchema.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -541,15 +542,7 @@ export class HighScoreManager {
         riderName: lap.riderName
       };
       if (entry.ghostData && Array.isArray(entry.ghostData)) {
-        const sampled = [];
-        const interval = Math.max(1, Math.floor(entry.ghostData.length / 200));
-        for (let i = 0; i < entry.ghostData.length && sampled.length < 200; i += interval) {
-          sampled.push(storedGhostFrame(entry.ghostData[i]));
-        }
-        if (entry.ghostData.length && sampled.length) {
-          sampled.push(storedGhostFrame(entry.ghostData[entry.ghostData.length - 1]));
-        }
-        stored.ghostData = sampled;
+        stored.ghostData = sampleGhostFrames(entry.ghostData).map(packLeaderboardGhostFrame);
       }
       let scores = this.getScores(trackKey).map(normalizeLap).filter(Boolean);
       scores.push(stored);
@@ -788,6 +781,7 @@ export class HighScoreManager {
         speedKmh: frame.speedKmh,
         leanDeg: frame.leanDeg,
         liftM: frame.liftM,
+        power: frame.power,
         finalLapTime: lap.time
       })).sort((a, b) => a.time - b.time);
       if (ghostFrames.length < 2) {
@@ -851,20 +845,6 @@ export class HighScoreManager {
     if (this.overlay.style.display === 'none' || !this.overlay.style.display) this.showScoreList();
     else this.hideOverlay();
   }
-}
-
-function storedGhostFrame(frame) {
-  const out = {
-    time: Number(frame.time.toFixed(2)),
-    x: Number(frame.x.toFixed(2)),
-    y: Number(frame.y.toFixed(2)),
-    heading: Number(frame.heading.toFixed(2))
-  };
-  if (Number.isFinite(frame.speedKmh)) out.speedKmh = Number(frame.speedKmh.toFixed(1));
-  if (Number.isFinite(frame.leanDeg)) out.leanDeg = Number(frame.leanDeg.toFixed(1));
-  if (Number.isFinite(frame.liftM)) out.liftM = Number(frame.liftM.toFixed(3));
-  if (Number.isFinite(frame.power)) out.power = Math.round(frame.power);
-  return out;
 }
 
 function retainLaps(scores) {
