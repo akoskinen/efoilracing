@@ -28,19 +28,21 @@ Leave this alone unless a bug in it is reported again.
 
 [docs/MILESTONE-6.md](docs/MILESTONE-6.md) describes an older flat map. The screen is the globe in `globe.js` now. Do not "restore" that note.
 
-## Do this first: the globe is still wrong
+## Do this next: the dive into a course
 
-Three problems, in this order. Fix and let Antti try the first two before starting the third. They are written up with the code locations in the roadmap.
+Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude). Do not flip the wheel sign again, and do not remove the zoom floor.
 
-1. **Trackpad scroll is backwards.** A two-finger swipe up zooms in. It should zoom out. A swipe down should zoom in. Pinch is already correct: pinch out zooms in, pinch in zooms out. The plain-wheel sign is in the canvas `wheel` listener in `engine.js` (`zoomAbout`). Safari's `deltaY` may not match Chrome. Check the gesture, not the comment above that line.
+- A plain wheel uses `atlas.view.zoom - dy * 0.0024`. On a Mac trackpad with natural scrolling, swipe up is a positive `deltaY` and zooms out. Swipe down zooms in. Pinch is unchanged (`ctrlKey`, `zoom - dy * 0.008`).
+- The world view rests at zoom 2.35, but the camera already stops pulling back around zoom 3.6 to 4.7, depending on canvas height. Zoom spent below that drew the same picture, so the first scrolls looked dead until a marker dive climbed past it. `clampViewZoom` / `farthestZoom` in `globe.js` hold the view at that floor. `drawAtlas` lifts an idle view up to the floor once the globe has drawn.
+- Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not cancel the flight. A later wheel still sets `atlas.anim = null` and takes over.
 
-2. **Zoom does nothing until a marker dive is interrupted.** Clicking a yellow marker starts a flight, and only a trackpad wheel during that flight starts changing zoom. An idle globe should zoom immediately. Look at the `atlas.globe === false` early return and at the listener living only on the canvas. A wheel that does get through currently sets `atlas.anim = null`, which is why interrupting the dive is what "turns zoom on."
+Antti should confirm those two in Safari. The open globe work is the flight itself.
 
-3. **The flight from the planet down to the chase view is a cut, and it misbehaves as you get close to a course.** This needs a real pass on a track, in Safari, not a screenshot of the world view. The end state is one camera from orbit all the way to chase, same water, same board. Today `diveToPreset` animates the globe, then `selectTrack` swaps to the ride renderer. **T** leaves chase by tilting up to a top-down picture and only then opening the globe.
+**The flight from the planet down to the chase view is a cut, and it misbehaves as you get close to a course.** This needs a real pass on a track, in Safari, not a screenshot of the world view. The end state is one camera from orbit all the way to chase, same water, same board. Today `diveToPreset` animates the globe, then `selectTrack` swaps to the ride renderer. **T** leaves chase by tilting up to a top-down picture and only then opening the globe.
 
-   When the camera comes in to about a 5 km radius over a course, show a dialog asking whether to race the nearest track. That dialog is not built. A single-course marker still flies straight in today.
+When the camera comes in to about a 5 km radius over a course, show a dialog asking whether to race the nearest track. That dialog is not built. A single-course marker still flies straight in today.
 
-Do not rebuild the chase camera while fixing items 1 and 2.
+Do not rebuild the chase camera while you are only tracing the close-in weirdness. The one-camera milestone below is how the seamless flight should be built.
 
 ## Then: one camera, board at real size
 
@@ -64,7 +66,7 @@ Build this:
 
 ## How to work
 
-- One milestone at a time. The globe scroll and the dead zoom are the next thing to ship.
-- Antti's words for the goal matter more than a comment in the code when the two disagree. The scroll direction is the example: the comment says swipe down zooms in, and on his trackpad swipe up zooms in.
+- One milestone at a time. The seamless planet-to-chase flight is the next thing to ship. The scroll direction and the zoom floor are already in. Leave them.
+- Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
 - Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.

@@ -48,35 +48,19 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 
 The sim is static files. Tracks are JSON in metres. A geo track adds a lat/lng origin and a rotation so the same layout sits on Esri World Imagery. Imagery is Esri the whole way, on the globe and on the water under the rider. Attribution stays on screen.
 
-## Open: the world globe
+## Globe zoom, as of `2f2e223`
 
-The globe is in, and it is not behaving the way it should. These are the bugs to fix before treating the map as done. Test them in Safari on a trackpad. That is the machine they were found on. A headless Chrome check is not enough, because the trackpad sign and the "zoom does nothing until a click" bug did not show up there.
+Antti landed this with Claude on 9 December 2026. Leave the sign and the floor alone unless a Safari check shows they are still wrong.
 
-### Trackpad scroll is backwards
+A two-finger swipe **up** zooms **out**. A swipe **down** zooms **in**. Pinch out still zooms in and pinch in zooms out.
 
-A two-finger swipe **up** currently zooms **in**. A swipe **down** zooms **out**. It should be the other way: swipe up zooms out, swipe down zooms in, the way Google Earth does.
+The plain-wheel line in the canvas `wheel` listener is `atlas.view.zoom - dy * 0.0024`. On a Mac trackpad with natural scrolling, swipe up is a positive `deltaY`. A pinch is a wheel with `ctrlKey` and uses `zoom - dy * 0.008`. `deltaMode` 1 is scaled by 16 and mode 2 by the canvas height, then `dy` is clamped to ±140. `zoomAbout` in `globe.js` keeps the point under the cursor put, and it clamps through `clampViewZoom`.
 
-Pinch is the part that already matches: pinch out zooms in, pinch in zooms out. Leave that alone unless a check shows it flipped too.
+The idle globe looked dead for a different reason than a swallowed wheel. `ATLAS_WORLD` sits at zoom 2.35, and the camera already stops pulling back near zoom 3.6 to 4.7 (it depends on canvas height, see `farthestZoom`). Every tick spent below that drew the same picture. A marker dive climbed past the floor, which is why zooming seemed to start only after a click. `drawAtlas` now lifts an idle view up to `clampViewZoom` once the globe has drawn, so the first scroll moves the earth.
 
-The handler is the `wheel` listener on the canvas in `engine.js` (search for `zoomAbout`). A plain wheel does this:
+Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not set `atlas.anim = null`. A later wheel still cancels the flight and takes over.
 
-```js
-atlas.view.zoom + dy * 0.0024
-```
-
-A pinch arrives as a wheel with `ctrlKey` and uses the opposite sign (`zoom - dy * 0.008`). The comment above those lines says a positive wheel, called a swipe down, zooms in. On the trackpad that was tested, swipe up is the gesture that zooms in, so the plain-wheel sign does not match the gesture. Flip that sign and check the result in Safari. Do not assume Chrome's `deltaY` is the same sign. `deltaMode` 1 is scaled by 16 and mode 2 by the canvas height, then `dy` is clamped to ±140. Zoom is applied with `zoomAbout` in `globe.js` so the point under the cursor stays put.
-
-### Zoom does nothing until a marker dive is interrupted
-
-Zooming the earth only starts working after a click on a yellow marker, and then only once the trackpad interrupts the zoom that click started.
-
-What the code does today:
-
-- The wheel listener returns immediately unless the atlas is open, it is not concealing, and `atlas.globe !== false`. `atlas.globe` is not set up front. `drawAtlas` sets it from the globe render each frame. A frame where the globe did not draw stores `false`, and every later wheel is ignored until a frame draws again.
-- The listener is on the canvas only. Safari often does not deliver wheel events to a canvas until that canvas has been clicked.
-- A click on a single-course marker calls `diveToPreset`, which starts `startAtlasFocusAnim`. The first wheel that gets through sets `atlas.anim = null` and `atlas.spin = null`, which aborts that flight and then changes the zoom. That matches the report: the zoom "starts" by interrupting the dive.
-
-The fix has to make a wheel change the zoom on an idle globe, with no marker click first, and it has to leave a deliberate flight alone unless the rider is actually taking over. Check both the `atlas.globe === false` gate and whether the canvas has focus.
+Still worth a Safari pass: the listener returns unless the atlas is open and `atlas.globe !== false`, and it is bound on the canvas only.
 
 ### The dive into a course is not one camera
 
