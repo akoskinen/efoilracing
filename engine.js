@@ -6573,16 +6573,16 @@ function polylinePointAt(pts, dist) {
   };
 }
 
+// Whether the whole line is on screen in the camera as it is now, tilted
+// or not, with a margin round the edge.
 function racingLineFitsView(pts) {
   if (!pts || pts.length < 2 || !canvas.width || !canvas.height) return true;
-  const s = followCam.scale || 1;
-  const tx = followCam.tx;
-  const ty = followCam.ty;
+  const cam = viewCamera();
   const pad = Math.max(56, Math.min(canvas.width, canvas.height) * 0.14);
-  for (const p of pts) {
-    const sx = p.x * s + tx;
-    const sy = p.y * s + ty;
-    if (sx < pad || sy < pad || sx > canvas.width - pad || sy > canvas.height - pad) {
+  const step = Math.max(1, Math.floor(pts.length / 400));
+  for (let i = 0; i < pts.length; i += step) {
+    const p = project(cam, pts[i].x, pts[i].y);
+    if (!p || p.x < pad || p.y < pad || p.x > canvas.width - pad || p.y > canvas.height - pad) {
       return false;
     }
   }
@@ -6590,19 +6590,48 @@ function racingLineFitsView(pts) {
 }
 
 // The stored line is a thinned path. Draw and follow a curve through it
-// so a buoy lap stays round without saving extra points.
+// so a buoy lap stays round without saving extra points. The curve is kept
+// until the points or the track's scale change.
+const racingLinePathCache = new WeakMap();
 function racingLinePixelPath(points) {
   if (!points || points.length < 2) return [];
-  return sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
+  const key = `${currentTrackKey}|${pixelsPerMeter()}`;
+  const hit = racingLinePathCache.get(points);
+  if (hit && hit.key === key) return hit.pts;
+  const pts = sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
+  racingLinePathCache.set(points, { key, pts });
+  return pts;
 }
+
+// The course intro traces the racing line, and the camera follows the
+// tracing when the line does not fit on screen. That is decided once, as
+// the tracing starts: asking every frame flipped the answer as the camera
+// moved, and on a course close to fitting (the Tuorinniemi speed track)
+// the camera jerked between the line and the board.
+let introLineTour = null;   // { t0, line, follow }
+// The camera aims along the line this far either side of the tracing
+// point, so a hairpin turns it smoothly instead of segment by segment.
+const INTRO_LINE_AIM_M = 12;
 
 function introLineCameraFocus(intro) {
   if (!intro?.line || intro.lineProg <= 0) return null;
   const pts = racingLinePixelPath(intro.line.points);
-  if (pts.length < 2 || racingLineFitsView(pts)) return null;
+  if (pts.length < 2) return null;
+  if (!introLineTour || introLineTour.t0 !== rideIntroT0 || introLineTour.line !== intro.line) {
+    introLineTour = { t0: rideIntroT0, line: intro.line, follow: !racingLineFitsView(pts) };
+  }
+  if (!introLineTour.follow) return null;
   const total = polylineLength(pts);
   if (!(total > 1)) return null;
-  return polylinePointAt(pts, total * intro.lineProg);
+  const at = total * intro.lineProg;
+  const p = polylinePointAt(pts, at);
+  const reach = INTRO_LINE_AIM_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  const back = polylinePointAt(pts, Math.max(0, at - reach));
+  const ahead = polylinePointAt(pts, Math.min(total, at + reach));
+  if (Math.hypot(ahead.x - back.x, ahead.y - back.y) > 1) {
+    p.heading = Math.atan2(ahead.y - back.y, ahead.x - back.x);
+  }
+  return p;
 }
 
 function strokePolylineUntil(pts, untilLen) {
