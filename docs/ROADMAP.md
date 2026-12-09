@@ -137,10 +137,12 @@ Landed with Claude on 10 December 2026. Tested with a simulated pad in Chrome; n
 | Right stick X | axis 2 | Orbits the chase camera round the board, `PAD_ORBIT_RATE` 2.4 rad/s at full stick. Pushing right swings the view right |
 | Right stick Y | axis 3 | Up climbs, down descends, `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
 | Right stick click | button 11 | Back to `PAD_CHASE_DEFAULT` (20 m behind, 5 m above, straight behind) and the chase stop |
-| L1, R1 | buttons 4, 5 | Zoom in and out through the Z stops, like a pinch. R1 at 5 km opens the globe. In the customizer they still switch boards |
+| L1, R1 | buttons 4, 5 | Held, a smooth zoom in and out. In chase they glide the camera along its line to the board (`PAD_ZOOM_RATE` 0.9 e-folds/s, 1.5 m to 250 m). In race zoom and the overviews they scale that stop's view (`padViewZoom`, up to 6× either way, reset when the stop changes). In the customizer they still switch boards |
+| Triangle | button 3 | Cycles the zoom stops, like Z |
 
-- `padChase` is null until the right stick moves or clicks. From then chase uses that pose at every speed (`padChaseSettings`), with the look tilt set so the board sits `PAD_BOARD_BELOW_DEG` (4°) below the middle of the screen. Editing **V Camera** sets it back to null.
-- The orbit is added to the heading the chase camera turns to, and to the flight's landing bearing. The follow lag scales with the cosine of the orbit, so from the side or the front the board stays centred instead of drifting off the screen.
+- Every move eases toward its stick or button over `PAD_EASE_S` (0.25 s), so starting and stopping a move is smooth on video. Antti asked for granular, smooth control for filmed camera runs.
+- `padChase` is null until the pad moves the camera or the right stick clicks. The first move starts from the pose the speed blend has at that moment, so nothing jumps. From then chase uses that pose at every speed (`padChaseSettings`), with the look tilt set so the board sits `PAD_BOARD_BELOW_DEG` (4°) below the middle of the screen. Editing **V Camera** sets it back to null.
+- The orbit is added to the heading the chase camera turns to, and to the flight's landing bearing. The follow lag scales with the cosine of the orbit, so from the side or the front the board stays centred instead of drifting off the screen. The horizon tilt with the lean scales the same way: full from behind, gone from the side and the front. Antti wants both lag and tilt from behind.
 - The right stick does nothing outside the chase stop, during a flight, on the globe, or in the customizer.
 
 What was there before is below.

@@ -14,7 +14,7 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings
+  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
@@ -3406,10 +3406,6 @@ function pollPadButtons(dt) {
     if (rose('circle')) revertProAndClose();
   } else if (!pro) {
     padNudgeAt = 0;
-    // L1 zooms in and R1 out, through the same stops as a pinch. Past 5 km,
-    // R1 climbs to the globe. In the customizer they still switch boards.
-    if (rose('l1')) nudgeZoomStop(-1);
-    if (rose('r1') && !nudgeZoomStop(1)) requestAtlas();
     if (rose('up')) toggleGhostLabel();
     if (rose('down')) toggleKeepCurrentGhost();
   }
@@ -3417,20 +3413,35 @@ function pollPadButtons(dt) {
 }
 
 // The right stick flies the chase camera. Sideways orbits it round the
-// board, up and down raise and lower it, and it stays where the stick left
-// it at any speed. A click on that stick puts it back to PAD_CHASE_DEFAULT.
-// Until the stick is first used, chase keeps the speed blend in
-// chaseSettings (V Camera).
+// board, up and down raise and lower it. L1 and R1, held, glide it in and
+// out (in the customizer they switch boards instead). In race zoom and the
+// overviews L1 and R1 zoom the view the same smooth way. Every move eases
+// in and out over PAD_EASE_S, so a run filmed off the screen is smooth.
+// Once moved, chase stays where the pad left it at any speed. A click on
+// the right stick puts it back to PAD_CHASE_DEFAULT. Until the pad moves
+// the camera, chase keeps the speed blend in chaseSettings (V Camera).
 const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
 const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
 const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
+const PAD_ZOOM_RATE = 0.9;     // e-folds of distance per second, L1 or R1 held
+const PAD_EASE_S = 0.25;
 const PAD_BOARD_BELOW_DEG = 4;
+const PAD_CHASE_NEAR_M = 1.5;
+const PAD_CHASE_FAR_M = 250;
+const PAD_VIEW_ZOOM_MAX = 6;
 let padChase = null;           // { behindM, heightM, orbit }
+const padCamVel = { orbit: 0, climb: 0, zoom: 0 };
+// Race zoom and the overviews: how far L1 and R1 have zoomed from the stop.
+let padViewZoom = 1;
 
 function resetPadChase() {
   padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  padCamVel.orbit = 0;
+  padCamVel.climb = 0;
+  padCamVel.zoom = 0;
   if (zoomStopIndex !== 0) {
     zoomStopIndex = 0;
+    padViewZoom = 1;
     zoomHintUntil = performance.now() + 1800;
     prefetchGeoTiles();
   }
@@ -3441,25 +3452,57 @@ function chaseOrbit() {
   return padChase ? padChase.orbit : 0;
 }
 
+// The pose the speed blend has right now, so the pad takes over without a jump.
+function padChaseFromBlend() {
+  const kmh = speed * speedConversion;
+  const t = chaseSpeedBlend(kmh, chaseSettings);
+  const mix = (a, b) => a + (b - a) * t;
+  return {
+    behindM: mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM),
+    heightM: mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM),
+    orbit: 0
+  };
+}
+
 function stepPadCamera(dt) {
-  if (atlas.open || camFlight || !isChaseZoom() || !(dt > 0)) return;
-  if (document.body.classList.contains('pro-open')) return;
-  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  if (!(dt > 0)) return;
+  const idle = atlas.open || camFlight || document.body.classList.contains('pro-open');
   let x = 0;
   let y = 0;
-  for (const pad of list) {
-    if (!pad || !pad.connected) continue;
-    const px = padStick(pad.axes[2]);
-    const py = padStick(pad.axes[3]);
-    if (Math.abs(px) > Math.abs(x)) x = px;
-    if (Math.abs(py) > Math.abs(y)) y = py;
+  let z = 0;
+  if (!idle) {
+    const list = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of list) {
+      if (!pad || !pad.connected) continue;
+      const px = padStick(pad.axes[2]);
+      const py = padStick(pad.axes[3]);
+      if (Math.abs(px) > Math.abs(x)) x = px;
+      if (Math.abs(py) > Math.abs(y)) y = py;
+      z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[5]) ? 1 : 0) - (padButtonDown(pad.buttons[4]) ? 1 : 0)));
+    }
   }
-  if (!x && !y) return;
-  if (!padChase) padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
-  // Pushing right swings the view to the right. Pushing up climbs.
-  padChase.orbit = angleDelta(0, padChase.orbit + x * PAD_ORBIT_RATE * dt);
-  const [lo, hi] = CHASE_LIMITS.heightM;
-  padChase.heightM = Math.max(lo, Math.min(hi, padChase.heightM * Math.exp(-y * PAD_CLIMB_RATE * dt)));
+  // Pushing right swings the view right. Pushing up climbs. R1 pulls out.
+  const a = 1 - Math.exp(-dt / PAD_EASE_S);
+  padCamVel.orbit += (x * PAD_ORBIT_RATE - padCamVel.orbit) * a;
+  padCamVel.climb += (-y * PAD_CLIMB_RATE - padCamVel.climb) * a;
+  padCamVel.zoom += (z * PAD_ZOOM_RATE - padCamVel.zoom) * a;
+  for (const key of ['orbit', 'climb', 'zoom']) {
+    if (Math.abs(padCamVel[key]) < 1e-4) padCamVel[key] = 0;
+  }
+  if (!padCamVel.orbit && !padCamVel.climb && !padCamVel.zoom) return;
+  if (!isChaseZoom()) {
+    padViewZoom = Math.max(1 / PAD_VIEW_ZOOM_MAX, Math.min(PAD_VIEW_ZOOM_MAX, padViewZoom * Math.exp(-padCamVel.zoom * dt)));
+    return;
+  }
+  if (!padChase) padChase = padChaseFromBlend();
+  padChase.orbit = angleDelta(0, padChase.orbit + padCamVel.orbit * dt);
+  const [hLo, hHi] = CHASE_LIMITS.heightM;
+  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(padCamVel.climb * dt)));
+  // A glide keeps the angle down to the board and changes the distance.
+  const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
+  const want = Math.max(PAD_CHASE_NEAR_M, Math.min(PAD_CHASE_FAR_M, d * Math.exp(padCamVel.zoom * dt)));
+  padChase.behindM *= want / d;
+  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * want / d));
 }
 
 // The pad pose as chase settings: the same pose at every speed. The look
@@ -3847,9 +3890,9 @@ function overviewMeters() {
 function followTargetScale() {
   const meters = overviewMeters();
   const ppm = pixelsPerMeter();
-  if (!meters || !ppm || !canvas.width || !canvas.height) return 1;
+  if (!meters || !ppm || !canvas.width || !canvas.height) return padViewZoom;
   const view = Math.min(canvas.width, canvas.height);
-  return Math.max(0.02, view / (meters * ppm));
+  return Math.max(0.02, view / (meters * ppm) * padViewZoom);
 }
 
 function zoomStopTitle(index) {
@@ -3946,9 +3989,10 @@ function resetHeadTilt() {
   headTilt.vel = 0;
 }
 
-function stepHeadTilt(dt, closest, leanDeg = bankAngleDeg) {
+// `share` is 1 chasing from straight behind and 0 with no tilt at all.
+function stepHeadTilt(dt, share, leanDeg = bankAngleDeg) {
   if (!(dt > 0)) return;
-  const target = closest ? leanDeg * HEAD_TILT_SHARE : 0;
+  const target = leanDeg * HEAD_TILT_SHARE * Math.max(0, Number(share) || 0);
   const w = 2 / HEAD_TILT_LAG_S;
   // Exact step of x'' = w²(target - x) - 2w x', stable for any dt.
   const e = Math.exp(-w * dt);
@@ -4023,7 +4067,10 @@ function updateFollowCamera(dt) {
   const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
   const orbitHd = hd + (focus ? 0 : chaseOrbit());
   viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
-  stepHeadTilt(dt, chasing && !focus && pose.blend >= 1, replay ? replay.leanDeg : bankAngleDeg);
+  // The horizon tilts with the lean from behind. Swung round to the side
+  // or the front it fades out, since the lean is no longer across the view.
+  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(chaseOrbit())) : 0;
+  stepHeadTilt(dt, tiltShare, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
     const dir = focus ? hd : chaseLookDir(pose, orbitHd);
     // Aim from the eased tilt and distance, not their targets, so the eye
@@ -4184,6 +4231,7 @@ function cycleZoomStop(dir = 1) {
   const n = ZOOM_STOPS.length;
   const step = dir < 0 ? -1 : 1;
   zoomStopIndex = (zoomStopIndex + step + n) % n;
+  padViewZoom = 1;
   zoomHintUntil = performance.now() + 1800;
   prefetchGeoTiles();
 }
@@ -4196,6 +4244,7 @@ function nudgeZoomStop(dir) {
   const next = zoomStopIndex + (dir < 0 ? -1 : 1);
   if (next < 0 || next >= n) return false;
   zoomStopIndex = next;
+  padViewZoom = 1;
   zoomHintUntil = performance.now() + 1800;
   prefetchGeoTiles();
   return true;
