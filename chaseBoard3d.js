@@ -13,7 +13,7 @@
 
 import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectHeight } from './chaseCam.js';
-import { ghostSpray, spray, SPRAY_MAX } from './chaseSpray.js';
+import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Streaks show how far a droplet moves against the board in this long, so
@@ -330,9 +330,10 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   float px = aSize * uPx / max(1.0, -mv.z);
-  gl_PointSize = clamp(px, 1.0, 48.0);
-  // Below a pixel, fade instead of shrinking so it does not sparkle.
-  vAlpha = aAlpha * clamp(px, 0.0, 1.0);
+  gl_PointSize = clamp(px, 1.15, 48.0);
+  // A drop smaller than a pixel stays a speck. Fading it all the way out
+  // made the sheet vanish while it was still above the water.
+  vAlpha = aAlpha * clamp(px, 0.7, 1.0);
 }`;
 const DROP_FRAGMENT = `
 uniform vec3 uTint;
@@ -433,8 +434,7 @@ function syncCloud(fx, cloud) {
     const x = cloud.x[i];
     const y = -cloud.y[i];
     const z = cloud.z[i] * ppm;
-    const t = cloud.age[i] / cloud.life[i];
-    const fade = Math.min(1, cloud.age[i] / 0.05) * Math.pow(Math.max(0, 1 - t), 1.2);
+    const fade = sprayFade(cloud.age[i], cloud.life[i], cloud.mast[i] === 1);
     const mist = cloud.mist[i] === 1;
     p[i * 3] = x;
     p[i * 3 + 1] = y;

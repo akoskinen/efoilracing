@@ -19,6 +19,10 @@ const DRAG = 1.1;
 const SHEET_ON_KMH = 14;
 const SHEET_FULL_KMH = 50;
 export const MAST_SHEET_FULL = 0.5;
+// A mast droplet is not on a timer. It stays until it meets the water.
+// This only stops a droplet that never falls.
+const MAST_LIFE_S = 4;
+export const SPLASH_LIFE_S = 1;
 
 /** How far up the water-to-board mast the sheet reaches, 0 to 0.5. */
 export function mastClimb(speedMs) {
@@ -46,6 +50,10 @@ function makeCloud() {
     life: new Float32Array(SPRAY_MAX),
     size: new Float32Array(SPRAY_MAX), // metres, draw scale
     mist: new Uint8Array(SPRAY_MAX),
+    // 1 for a mast-sheet droplet, which lasts until it hits the water.
+    mast: new Uint8Array(SPRAY_MAX),
+    // Rings where mast droplets meet the water. `{ x, y, age }`, age in seconds.
+    marks: [],
     // Board velocity in world px per second, for the streaks.
     boardVx: 0,
     boardVy: 0,
@@ -89,6 +97,7 @@ function emit(cloud, budget, f, at) {
     cloud.life[i] = (mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7) * lifeK;
     cloud.size[i] = (mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03) * sizeK;
     cloud.mist[i] = mist ? 1 : 0;
+    cloud.mast[i] = 0;
   }
   return Math.min(budget, 1);
 }
@@ -120,9 +129,10 @@ function emitMast(cloud, budget, f, at) {
     cloud.vy[i] = (f.fy * fwd + f.ry * (climbV * ux + out)) * f.ppm;
     cloud.vz[i] = (mist ? climbV * 0.55 : climbV) * uz;
     cloud.age[i] = 0;
-    cloud.life[i] = mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7;
-    cloud.size[i] = mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03;
+    cloud.life[i] = MAST_LIFE_S;
+    cloud.size[i] = mist ? 0.08 + Math.random() * 0.12 : 0.02 + Math.random() * 0.028;
     cloud.mist[i] = mist ? 1 : 0;
+    cloud.mast[i] = 1;
   }
   return Math.min(budget, 1);
 }
@@ -130,9 +140,23 @@ function emitMast(cloud, budget, f, at) {
 function kill(cloud, i) {
   const last = --cloud.count;
   if (i === last) return;
-  for (const key of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'age', 'life', 'size', 'mist']) {
+  for (const key of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'age', 'life', 'size', 'mist', 'mast']) {
     cloud[key][i] = cloud[key][last];
   }
+}
+
+function splash(cloud, i) {
+  const marks = cloud.marks;
+  if (marks.length >= 4000) marks.splice(0, marks.length - 3200);
+  marks.push({ x: cloud.x[i], y: cloud.y[i], age: 0 });
+}
+
+/** How bright a droplet is. Mast droplets stay bright until the water. */
+export function sprayFade(age, life, mast) {
+  const born = Math.min(1, age / 0.05);
+  if (mast) return born;
+  const t = life > 0 ? age / life : 1;
+  return born * Math.pow(Math.max(0, 1 - t), 1.2);
 }
 
 /**
@@ -163,6 +187,15 @@ function stepCloud(cloud, dt, src) {
   cloud.boardVy = fy * v * ppm;
 
   const drag = Math.exp(-DRAG * step);
+  if (step > 0 && cloud.marks.length) {
+    const marks = cloud.marks;
+    let keep = 0;
+    for (let i = 0; i < marks.length; i++) {
+      marks[i].age += step;
+      if (marks[i].age < SPLASH_LIFE_S) marks[keep++] = marks[i];
+    }
+    marks.length = keep;
+  }
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = cloud.count - 1; i >= 0; i--) {
@@ -173,7 +206,9 @@ function stepCloud(cloud, dt, src) {
     cloud.x[i] += cloud.vx[i] * step;
     cloud.y[i] += cloud.vy[i] * step;
     cloud.z[i] += cloud.vz[i] * step;
-    if (cloud.z[i] < 0 || cloud.age[i] > cloud.life[i]) kill(cloud, i);
+    const landed = cloud.z[i] < 0;
+    if (landed && cloud.mast[i]) splash(cloud, i);
+    if (landed || cloud.age[i] > cloud.life[i]) kill(cloud, i);
   }
 
   // Spray starts once the board is flying and fills in towards top speed.
@@ -253,6 +288,7 @@ function clearCloud(cloud) {
   cloud.carry = 0;
   cloud.tipCarry = 0;
   cloud.railCarry = 0;
+  cloud.marks.length = 0;
 }
 
 export function clearSpray() {

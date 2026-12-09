@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAST_SHEET_FULL, mastClimb, mastSheetOffset } from './chaseSpray.js';
+import {
+  MAST_SHEET_FULL, SPLASH_LIFE_S, clearSpray, mastClimb, mastSheetOffset, spray, sprayFade, stepSpray
+} from './chaseSpray.js';
 
 test('the mast sheet is short as it starts and halfway to the board at full speed', () => {
   assert.equal(mastClimb(0), 0);
@@ -22,4 +24,25 @@ test('a leaned mast carries the sheet halfway along that same lean', () => {
   assert.equal(top.up, 0.4);
   const full = Math.hypot(side, up);
   assert.ok(Math.abs(Math.hypot(top.lateral, top.up) - full * 0.5) < 1e-6);
+});
+
+test('a mast droplet stays bright until the water, then the ring fades in a second', () => {
+  assert.ok(sprayFade(0.4, 0.7, true) > 0.95);
+  assert.ok(sprayFade(0.4, 0.7, false) < 0.7);
+  clearSpray();
+  const src = {
+    x: 0, y: 0, heading: 0, speedMs: 50 / 3.6, foil: 1, rollRad: 0.9,
+    ppm: 10, scale: 2, chordM: 0.12,
+    mast: { sideM: 0.9, upM: 0.7, aftM: 0.05 }
+  };
+  for (let i = 0; i < 50; i++) stepSpray(1 / 60, src);
+  assert.ok(spray.marks.length > 10, spray.marks.length);
+  for (let i = 0; i < spray.count; i++) {
+    if (spray.mast[i]) assert.ok(spray.z[i] >= 0);
+  }
+  const quiet = { ...src, speedMs: 0, foil: 0, mast: null };
+  for (let i = 0; i < Math.ceil((SPLASH_LIFE_S + 0.4) * 60); i++) stepSpray(1 / 60, quiet);
+  assert.equal(spray.marks.length, 0);
+  assert.equal(spray.count, 0);
+  clearSpray();
 });

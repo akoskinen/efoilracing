@@ -5240,6 +5240,7 @@ function drawWake(){
   }
   drawTipWake();
   drawRailWake();
+  drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
   if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
@@ -5271,6 +5272,30 @@ function drawWake(){
       ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
+  }
+  const wash = ghostReplay ? '255,255,255' : '255,136,255';
+  drawSprayMarks(ghostSpray, wash);
+}
+
+// A mast droplet lands as a small ring on the water. It fades out over a second.
+function drawSprayMarks(cloud, rgb) {
+  const marks = cloud?.marks;
+  if (!marks || !marks.length) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  ctx.lineWidth = 1;
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i];
+    const fade = 1 - m.age;
+    if (fade <= 0) continue;
+    const p = projectWorld(m.x, m.y);
+    if (!p) continue;
+    const metres = 0.07 + 0.2 * m.age;
+    const rad = metres * ppm * (cameraIsFlat() ? worldMarkerScale() * 0.15 : perspectiveFactor(p.depth) * 0.45);
+    if (rad < 0.7) continue;
+    ctx.strokeStyle = `rgba(${rgb},${(0.5 * fade).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+    ctx.stroke();
   }
 }
 
