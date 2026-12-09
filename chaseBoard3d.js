@@ -2,9 +2,9 @@
 // chaseBoard3d.js — the Lift X efoil, drawn in chase view.
 //
 // assets/board/efoil.glb is baked so its origin is the wing under the mast,
-// +Z is the nose, +Y is up, and 1 unit is 1 metre at the 2× chase scale:
-// a 1.60 × 0.60 m deck, 85 cm from its underside to the wing, and a 45 cm
-// front wing. The part below the water is clipped. A second copy, mirrored
+// +Z is the nose, +Y is up. It was authored at twice life size, so one
+// model unit is half a metre: MODEL_M scales it to a real 1.60 × 0.60 m
+// deck, 85 cm from its underside to the wing, and a 45 cm front wing. The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
 // stay under. Triangles that face the sky are left out of that copy, so
@@ -16,6 +16,8 @@ import { depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
+// Metres per model unit. The board is drawn at real size in every view.
+const MODEL_M = 0.5;
 // Streaks show how far a droplet moves against the board in this long, so
 // the camera riding along sees them smear back from the mast.
 const STREAK_S = 0.028;
@@ -131,9 +133,8 @@ function materialFor(json, bin, textures, index, water) {
 }
 
 // Full strength at the waterline, gone before a mirrored rider's head.
-// Model metres are the 2× draw scale, same units as the mesh.
 const REFLECT_OPACITY = 0.28;
-const REFLECT_FADE_M = 3.2;
+const REFLECT_FADE_M = 1.6;
 const REFLECT_TINT = new THREE.Color(0xb7c6d1);
 const reflectFade = { value: REFLECT_FADE_M };
 
@@ -503,7 +504,7 @@ function place(group, pose, ppm, mirror) {
   const sinH = Math.sin(H);
   const cosR = Math.cos(roll);
   const sinR = Math.sin(roll);
-  const k = ppm;
+  const k = ppm * MODEL_M;
   // Positive roll lowers the right rail.
   const rx = -sinH * cosR;
   const ry = -cosH * cosR;
@@ -513,10 +514,10 @@ function place(group, pose, ppm, mirror) {
   const uz = cosR;
   const fx = cosH;
   const fy = -sinH;
-  const side = (pose.wingSideM || 0) * k;
+  const side = (pose.wingSideM || 0) * ppm;
   const tx = pose.x - sinH * side;
   const ty = -(pose.y + cosH * side);
-  const tz = (pose.wingZM || 0) * k;
+  const tz = (pose.wingZM || 0) * ppm;
   group.matrix.set(
     rx * k, ux * k, fx * k, tx,
     ry * k, uy * k, fy * k, ty,
@@ -541,6 +542,9 @@ function scenePoint(pose, ppm, x, y, z) {
   const sinH = Math.sin(H);
   const cosR = Math.cos(roll);
   const sinR = Math.sin(roll);
+  x *= MODEL_M;
+  y *= MODEL_M;
+  z *= MODEL_M;
   const xr = x * cosR + y * sinR;
   const yr = -x * sinR + y * cosR;
   const side = pose.wingSideM || 0;

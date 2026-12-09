@@ -40,14 +40,15 @@ Antti confirmed both in Safari.
 
 **The planet-to-chase flight is in. Antti checked it in Safari on 10 December 2026 and the hand-over feels right.** One eased curve runs from orbit to the chase pose and back. The globe draws it down to a straight-down view 5 km across, then the ride camera takes over with the same picture and tips into chase. **T** in a ride rises the same way. The 5 km "Race <name>?" dialog is built. Details and the constants are in the roadmap under "Planet to chase is one flight". If Antti reports a jump, look at the seam first: the wash, the tile readiness check, and the city mesh fade.
 
-## Then: one camera, board at real size
+## Just landed: one camera, board at real size (waiting for Antti's Safari check)
 
-The top-down views draw a different board at a different size. Remove that. Chase, race zoom, the middle overview, and the 5 km overview should be the same view. Move the camera. Do not swap renderers or board scale.
+Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws through the tilted renderer (`drawChaseGround`, projected markers), including straight down. Details are in the roadmap under "Milestone: one camera, board at real size".
 
-- `CRAFT_DRAW_SCALE` is `2`. The Lift X mesh in `chaseBoard3d.js` is authored at that 2× scale (1 unit is 1 metre at 2×). Make the board 1:1, and change every stance, spray, and wake length that multiplies by that constant in the same change. A 1:1 board with 2× spray will sit off the mast.
-- `cameraIsFlat()` draws a flat marker through `withWorldMarker`. `boardViewBlend()` eases between that marker and the 2× mesh. Both go away. The mesh is the board in every view.
-- The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Antti confirmed 1 km on 10 December 2026; the earlier "2 km" was a slip. Keep `ZOOM_STOPS` as it is.
-- The planet-to-chase move above is this same camera pulled out, not a second system.
+- The board is the scanned mesh at real size in every view. `CRAFT_DRAW_SCALE`, `cameraIsFlat()`, `withWorldMarker`, `boardViewBlend()` and the flat tile painter are gone. `MODEL_M = 0.5` in `chaseBoard3d.js` scales the glTF, which was authored at 2×.
+- Stance, mast, spray and wake lengths are real metres. Gravity on the spray is real.
+- Buoy discs and racing-line arrows are real size and only grow to a few pixels once they would vanish (`groundFloorPx`). A white ring (`drawBoardLocator`) fades in round the board once it is under about 14 px long. It is a locator, not a second board. Ask Antti before removing it.
+- The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Keep `ZOOM_STOPS` as it is.
+- Known, older than this change: going from 5 km back to chase, the map shows as a floating patch against the sky for a moment while the camera tilts. The tilted tile range does not reach the horizon from that height.
 
 ## Then: gamepad camera
 
@@ -62,7 +63,7 @@ Build this:
 
 ## How to work
 
-- One milestone at a time. The planet-to-chase flight is in and checked. The next milestone is one camera with the board at real size. The scroll direction and the zoom floor are already in. Leave them.
+- One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in, waiting for Antti's Safari check. The gamepad camera is next. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
 - Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.

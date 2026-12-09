@@ -509,17 +509,6 @@ function tileWorldRect(z, x, y) {
   return { x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y };
 }
 
-function drawCachedTileImage(z, x, y, dest) {
-  x = wrapTileX(x, z);
-  const e = geoTileCache.get(geoTileKey(z, x, y));
-  if (e?.status === 'ok' && e.img) {
-    ctx.drawImage(e.img, dest.x, dest.y, dest.w, dest.h);
-    e.lastUsed = performance.now();
-    return true;
-  }
-  return false;
-}
-
 function cachedBlit(z, x, y, dest, u0, v0, u1, v1) {
   x = wrapTileX(x, z);
   const e = geoTileCache.get(geoTileKey(z, x, y));
@@ -562,44 +551,6 @@ function tileBlits(z, x, y) {
   return out;
 }
 
-function drawTileWithFallback(z, x, y) {
-  const dest = tileWorldRect(z, x, y);
-  if (drawCachedTileImage(z, x, y, dest)) return true;
-
-  for (let k = 1; k <= 6 && z - k >= 8; k++) {
-    const pz = z - k;
-    const px = x >> k;
-    const py = y >> k;
-    const e = geoTileCache.get(geoTileKey(pz, wrapTileX(px, pz), py));
-    if (e?.status === 'ok' && e.img) {
-      const frac = 256 / (1 << k);
-      const sx = (x - (px << k)) * frac;
-      const sy = (y - (py << k)) * frac;
-      ctx.drawImage(e.img, sx, sy, frac, frac, dest.x, dest.y, dest.w, dest.h);
-      e.lastUsed = performance.now();
-      return true;
-    }
-  }
-
-  const cz = z + 1;
-  if (cz <= 19) {
-    let any = false;
-    for (let dy = 0; dy < 2; dy++) {
-      for (let dx = 0; dx < 2; dx++) {
-        const cd = {
-          x: dest.x + dest.w * dx / 2,
-          y: dest.y + dest.h * dy / 2,
-          w: dest.w / 2,
-          h: dest.h / 2
-        };
-        if (drawCachedTileImage(cz, x * 2 + dx, y * 2 + dy, cd)) any = true;
-      }
-    }
-    if (any) return true;
-  }
-  return false;
-}
-
 function geoLookaheadWorld() {
   const mps = (speed * speedConversion) / 3.6;
   return mps * GEO_LOOKAHEAD_SEC * pixelsPerMeter();
@@ -635,8 +586,10 @@ function currentGeoTilePlan(forPrefetch) {
   return expandChaseTileRange(range, forPrefetch);
 }
 
+// A straight-down view already covers the screen with the plain tile range.
+// A tilt needs the range widened toward the horizon.
 function wantsChaseTiles() {
-  return isChaseZoom() || !cameraIsFlat();
+  return isChaseZoom() || Math.abs(viewPitch) >= 0.004;
 }
 
 // How far past the rider a tilted view may ask for imagery, in ground meters.
@@ -748,32 +701,6 @@ function prefetchGeoTiles() {
   }
   const keep = enqueueTileRange(currentGeoTilePlan(true), 1) || new Set();
   pruneGeoTileCache(keep);
-}
-
-function drawGeoTiles() {
-  if (!geoCanvasTransform) {
-    updateGeoAttribution(false);
-    return false;
-  }
-  const vis = currentGeoTilePlan(false);
-  const pre = currentGeoTilePlan(true);
-  const keep = enqueueTileRange(pre, 1) || new Set();
-  const visKeep = enqueueTileRange(vis, 0);
-  if (visKeep) visKeep.forEach(k => keep.add(k));
-
-  let drawn = false;
-  if (vis) {
-    const n = 1 << vis.z;
-    for (let ty = vis.ty0; ty <= vis.ty1; ty++) {
-      if (ty < 0 || ty >= n) continue;
-      for (let tx = vis.tx0; tx <= vis.tx1; tx++) {
-        if (drawTileWithFallback(vis.z, tx, ty)) drawn = true;
-      }
-    }
-  }
-  pruneGeoTileCache(keep);
-  updateGeoAttribution(drawn);
-  return drawn;
 }
 
 function setGroundVisible(on) {
@@ -3896,7 +3823,7 @@ function currentChasePose() {
     kmh,
     pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
     chaseSettings,
-    liftM * CRAFT_DRAW_SCALE
+    liftM
   );
 }
 
@@ -4109,10 +4036,6 @@ function viewCamera(overrides) {
   });
 }
 
-function cameraIsFlat() {
-  return isFlatView(viewPitch, viewBearing);
-}
-
 /** 1 on a top-down view, 0 once the chase tilt has arrived. */
 function passRingAlpha() {
   const p = Math.abs(viewPitch);
@@ -4124,18 +4047,6 @@ function projectWorld(x, y) {
   return project(viewCamera(), x, y);
 }
 
-function displayHeading(worldHeading, x, y) {
-  if (cameraIsFlat()) return worldHeading;
-  const reach = 12;
-  const p0 = projectWorld(x, y);
-  const p1 = projectWorld(
-    x + Math.cos(worldHeading) * reach,
-    y + Math.sin(worldHeading) * reach
-  );
-  if (!p0 || !p1) return -Math.PI / 2;
-  return Math.atan2(p1.y - p0.y, p1.x - p0.x);
-}
-
 // Close third-person would otherwise blow the flat-view sprites up by the
 // full perspective factor. Cap it so a buoy stays a readable marker while
 // the ground itself still comes up to the camera.
@@ -4145,24 +4056,12 @@ function perspectiveFactor(depth) {
   return Math.min(cam.f / Math.max(depth, 1), CHASE_MARKER_MAX_SCALE);
 }
 
-function withWorldMarker(x, y, fn, scaleMul = 1) {
-  if (!cameraIsFlat()) {
-    const p = projectWorld(x, y);
-    if (!p) return;
-    const m = worldMarkerScale() * perspectiveFactor(p.depth) * scaleMul;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.scale(m, m);
-    fn();
-    ctx.restore();
-    return;
-  }
-  const m = worldMarkerScale();
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(m, m);
-  fn();
-  ctx.restore();
+// World pixels a ground mark needs at (x, y) to be at least `px` on screen.
+// Buoys and arrows are drawn at their real size, and only grow to this
+// floor once the camera is far enough out that they would vanish.
+function groundFloorPx(x, y, px) {
+  const cam = viewCamera();
+  return px * Math.max(1, viewDepth(cam, x, y)) / cam.f;
 }
 
 // A water-level segment cut at the near plane, so a gate or wake that runs
@@ -4185,13 +4084,6 @@ function projectGroundSegment(x1, y1, x2, y2) {
 }
 
 function strokeWorldLine(x1, y1, x2, y2) {
-  if (cameraIsFlat()) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    return;
-  }
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
   const [a, b] = seg;
@@ -4653,12 +4545,8 @@ function ghostNameText(ghost) {
 }
 
 function ghostScreenPoint(worldX, worldY) {
-  if (typeof cameraIsFlat === 'function' && !cameraIsFlat()) {
-    const p = projectWorld(worldX, worldY);
-    return p ? { x: p.x, y: p.y } : null;
-  }
-  const s = followCam.scale || 1;
-  return { x: worldX * s + followCam.tx, y: worldY * s + followCam.ty };
+  const p = projectWorld(worldX, worldY);
+  return p ? { x: p.x, y: p.y } : null;
 }
 
 function drawOutlinedReadout(x, y, text, align, color) {
@@ -4698,12 +4586,8 @@ function screenBeside(deck, side, minPx) {
 // side of the board, on one horizontal line.
 function drawReplayReadout(world) {
   if (!ghostReplay || !world) return;
-  const blend = boardViewBlend();
-  const stance = foilStance(world.liftM * blend.chase, world.roll * blend.chase);
-  const deck = offsetRight(
-    world.x, world.y, world.heading,
-    stance.deckSideM, boardAheadOfMastM() * blend.chase
-  );
+  const stance = foilStance(world.liftM, world.roll);
+  const deck = offsetRight(world.x, world.y, world.heading, stance.deckSideM, boardAheadOfMastM());
   const deckS = ghostScreenPoint(deck.x, deck.y);
   if (!deckS) return;
   const portW = offsetRight(deck.x, deck.y, world.heading, -1.8);
@@ -5484,19 +5368,11 @@ function totalTrailDistance(trail){
 }
 
 function strokeSlimWake(x1, y1, x2, y2, px = 2) {
-  // Screen pixels. The pitched view used to thicken this with the same
-  // factor as the board, which turned the wake into a ribbon up close.
-  const width = px * (cameraIsFlat() ? worldMarkerScale() : 1);
-  ctx.lineWidth = width;
+  // Screen pixels. Thickening this with distance, like the board, turned
+  // the wake into a ribbon up close.
+  ctx.lineWidth = px;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (cameraIsFlat()) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    return;
-  }
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
   ctx.beginPath();
@@ -5581,7 +5457,7 @@ function drawSprayMarks(cloud, rgb) {
     const p = projectWorld(m.x, m.y);
     if (!p) continue;
     const metres = 0.07 + 0.2 * m.age;
-    const rad = metres * ppm * (cameraIsFlat() ? worldMarkerScale() * 0.15 : perspectiveFactor(p.depth) * 0.45);
+    const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
     if (rad < 0.7) continue;
     ctx.strokeStyle = `rgba(${rgb},${(0.5 * fade).toFixed(3)})`;
     ctx.beginPath();
@@ -5636,49 +5512,21 @@ function fillGroundDisc(cx, cy, radius, color) {
   ctx.fill();
 }
 
+// Smallest on-screen radius of a buoy disc, once the camera is far out.
+const BUOY_FLOOR_PX = 3;
+
 function drawBuoyDot(x, y, isTurn, passSide) {
   const paint = isTurn
     ? turnBuoyPaint(currentTrack.buoyColorScheme, passSide)
     : { fill: MARKER_BUOY_FILL, stroke: '#fff' };
   const r = isTurn ? 8 : 4;
   const ring = isTurn ? 2 : 1.5;
-  // On the tilted water the buoy is a disc in the ground plane, so it
-  // grows and flattens with the same perspective as the surface. The
-  // number above it stays a screen marker.
-  if (!cameraIsFlat()) {
-    fillGroundDisc(x, y, r + ring / 2, paint.stroke);
-    fillGroundDisc(x, y, Math.max(0.6, r - ring / 2), paint.fill);
-    return;
-  }
-  // 1 km and 5 km: draw the real disc so it shrinks into a dot. The
-  // usual marker scale would hold it at race size after the zoom settles.
-  // The white ring is the same one the tilted disc uses, so the mark does
-  // not change on the frame the camera finishes flattening.
-  if (isOverviewZoom()) {
-    const s = Math.max(followCam.scale || 1, 0.02);
-    const grow = Math.max(1, (0.9 / s) / r);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.beginPath();
-    ctx.arc(0, 0, (r + ring / 2) * grow, 0, Math.PI * 2);
-    ctx.fillStyle = paint.stroke;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, 0, Math.max(0.4, (r - ring / 2) * grow), 0, Math.PI * 2);
-    ctx.fillStyle = paint.fill;
-    ctx.fill();
-    ctx.restore();
-    return;
-  }
-  withWorldMarker(x, y, () => {
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, 2 * Math.PI);
-    ctx.fillStyle = paint.fill;
-    ctx.fill();
-    ctx.lineWidth = ring;
-    ctx.strokeStyle = paint.stroke;
-    ctx.stroke();
-  });
+  // The buoy is a disc in the ground plane, so it grows and flattens with
+  // the same perspective as the surface. Far out it holds a few pixels so
+  // the course stays readable. The number above it stays a screen marker.
+  const grow = Math.max(1, groundFloorPx(x, y, BUOY_FLOOR_PX) / r);
+  fillGroundDisc(x, y, (r + ring / 2) * grow, paint.stroke);
+  fillGroundDisc(x, y, Math.max(0.6, r - ring / 2) * grow, paint.fill);
 }
 
 function buoyLabel(b) {
@@ -5702,7 +5550,7 @@ function courseFacing(x, y) {
 function drawBuoyMark(x, y, isTurn, passSide) {
   // The 3D hull itself is drawn for every turn buoy at once by
   // drawChaseBuoyLayer, before this.
-  if (!cameraIsFlat() && isTurn && chaseBuoysAvailable()) {
+  if (isTurn && chaseBuoysAvailable()) {
     const ringA = passRingAlpha();
     if (ringA > 0.02) {
       ctx.save();
@@ -5717,27 +5565,19 @@ function drawBuoyMark(x, y, isTurn, passSide) {
 
 function drawBuoyNumber(b) {
   const label = buoyLabel(b);
-  if (!cameraIsFlat()) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-    const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
-    if (!p) return;
-    ctx.save();
-    ctx.font = '600 14px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-    ctx.strokeText(label, p.x, p.y);
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.fillText(label, p.x, p.y);
-    ctx.restore();
-    return;
-  }
-  withWorldMarker(b.x, b.y, () => {
-    ctx.font = '12px sans-serif';
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText(label, 11, -8);
-  });
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
+  if (!p) return;
+  ctx.save();
+  ctx.font = '600 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.strokeText(label, p.x, p.y);
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  ctx.fillText(label, p.x, p.y);
+  ctx.restore();
 }
 
 function buoyMarkSpots(b) {
@@ -5749,9 +5589,8 @@ function buoyMarkSpots(b) {
   return spots;
 }
 
-/** `items` are `{ b, alpha }` turn buoys. Chase view only. */
+/** `items` are `{ b, alpha }` turn buoys. */
 function drawChaseBuoyLayer(items) {
-  if (cameraIsFlat()) return;
   const list = [];
   for (const { b, alpha } of items) {
     if (b.turnIndex == null) continue;
@@ -5776,7 +5615,6 @@ function drawOneBuoy(b) {
 }
 
 function orderedBuoys(list) {
-  if (cameraIsFlat()) return list;
   const cam = viewCamera();
   return [...list].sort((a, b) => depthAt(cam, b.x, b.y, 0) - depthAt(cam, a.x, a.y, 0));
 }
@@ -5814,7 +5652,6 @@ function drawTrack(intro) {
     withDrawAlpha(intro.gates, drawTimingLines);
     drawChaseBuoyLayer((intro.turns || []).map((b, i) => ({ b, alpha: intro.turnFade(i) })));
     (intro.turns || []).map((b, i) => ({ b, i })).sort((a, c) => {
-      if (cameraIsFlat()) return a.i - c.i;
       const cam = viewCamera();
       return depthAt(cam, c.b.x, c.b.y, 0) - depthAt(cam, a.b.x, a.b.y, 0);
     }).forEach(({ b, i }) => {
@@ -5876,29 +5713,12 @@ function drawTelemetry() {
   ctx.restore();
 }
 
-// Local +Y is the nose (it maps onto the heading). The rails curve all the
-// way aft; only the last edge of the tail is flat.
-function traceBoard() {
-  ctx.beginPath();
-  ctx.moveTo(0, 13);
-  ctx.bezierCurveTo(2.2, 11.4, 3.6, 7.4, 4.15, 3.4);
-  ctx.bezierCurveTo(4.55, -0.4, 4.15, -5.4, 3.15, -9);
-  ctx.quadraticCurveTo(2.55, -11.5, 1.9, -12.35);
-  ctx.lineTo(-1.9, -12.35);
-  ctx.quadraticCurveTo(-2.55, -11.5, -3.15, -9);
-  ctx.bezierCurveTo(-4.15, -5.4, -4.55, -0.4, -4.15, 3.4);
-  ctx.bezierCurveTo(-3.6, 7.4, -2.2, 11.4, 0, 13);
-  ctx.closePath();
-}
-
-// The foil in real metres. Chase draws the whole craft at CRAFT_DRAW_SCALE,
-// so every stance length below comes out at that scale.
-const CRAFT_DRAW_SCALE = 2;
+// The foil in real metres. Every view draws the craft at real size.
 const MAST_REAL_M = 0.85;               // deck underside to the wing
 const WING_HALF_SPAN_REAL_M = 0.225;
 const BOARD_HALF_BEAM_REAL_M = 0.30;
 const RAIL_CLEARANCE_REAL_M = 0.07;
-const MAST_M = MAST_REAL_M * CRAFT_DRAW_SCALE;
+const MAST_M = MAST_REAL_M;
 
 function smoothMin(a, b, k) {
   const h = Math.max(k - Math.abs(a - b), 0) / k;
@@ -5925,25 +5745,24 @@ function wingDepthRealM(rollRad) {
 
 // The wing is the pivot and `pos` is where it runs. A lean swings the deck to
 // the inside of the turn, and the mast crosses the water between the wing and
-// the deck. Off the foil the board rolls flat on the water. Lengths are at
-// the draw scale; sideways offsets are along the board's right, from the wing.
+// the deck. Off the foil the board rolls flat on the water. Lengths are in
+// metres; sideways offsets are along the board's right, from the wing.
 function foilStance(liftM, rollRad) {
   const rise = Math.min(1, Math.max(0, liftM) / BOARD_LIFT_M);
-  const k = CRAFT_DRAW_SCALE;
   const c = Math.cos(rollRad);
   const s = Math.sin(rollRad);
   const deckReal = rise * Math.max(0, MAST_REAL_M * c - wingDepthRealM(rollRad));
-  const wingZ = (deckReal - MAST_REAL_M * c) * k;
+  const wingZ = deckReal - MAST_REAL_M * c;
   // The high tip is on the outside of the turn.
-  const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s) * k;
+  const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s);
   const absDeg = Math.abs(rollRad) * 180 / Math.PI;
-  // The low rail, out past the mast. Draw scale, from the wing.
-  const railSideM = (rollRad < 0 ? -1 : 1) * railLateralM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M) * k;
+  // The low rail, out past the mast, from the wing.
+  const railSideM = (rollRad < 0 ? -1 : 1) * railLateralM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M);
   return {
-    deckM: deckReal * k,
-    deckSideM: rise * MAST_REAL_M * s * k,
+    deckM: deckReal,
+    deckSideM: rise * MAST_REAL_M * s,
     waterSideM: -wingZ * s / Math.max(0.2, c),
-    tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c * k,
+    tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c,
     tipBreachM: rise > 0.98 ? Math.max(0, tipZ) : 0,
     railSideM,
     railAheadM: DECK_AHEAD_OF_MAST_M,
@@ -5951,13 +5770,12 @@ function foilStance(liftM, rollRad) {
   };
 }
 
-// Fallback mast, used until the scanned model is ready and while the camera
-// is still tilting. Chord and thickness are the 2× sizes.
-const MAST_CHORD_M = 0.24;
-const MAST_THICK_M = 0.04;
+// Fallback mast, used until the scanned model is ready.
+const MAST_CHORD_M = 0.12;
+const MAST_THICK_M = 0.02;
 // `pos` is the wing, so the board turns about it. The deck's middle sits
-// this far ahead of that pivot at the draw scale.
-const DECK_AHEAD_OF_MAST_M = 0.888;
+// this far ahead of that pivot.
+const DECK_AHEAD_OF_MAST_M = 0.444;
 function boardAheadOfMastM() {
   return DECK_AHEAD_OF_MAST_M;
 }
@@ -5974,11 +5792,11 @@ function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
 }
 
 // The sheet the low rail throws once it is on the water. The mast's own
-// spray is left alone. Span is the visual mid-rail, at the draw scale,
-// so it sits on the board rather than on the mast.
-const RAIL_SPRAY_SPAN_M = 1.6 * 0.75 * CRAFT_DRAW_SCALE;
+// spray is left alone. Span is the visual mid-rail, so it sits on the
+// board rather than on the mast.
+const RAIL_SPRAY_SPAN_M = 1.6 * 0.75;
 // The mast sheet climbs the trailing edge toward the board. `sideM`/`upM`
-// are the waterline-to-deck span at the draw scale, so a climb of 0.5 stops
+// are the waterline-to-deck span, so a climb of 0.5 stops
 // halfway and leaves the upper mast clear.
 function mastSheet(stance) {
   return {
@@ -6001,8 +5819,7 @@ function railSpraySource(stance, leanDeg, liftM, x, y, worldHeading) {
 }
 
 function wakeOrigin() {
-  const chase = boardViewBlend().chase;
-  const stance = foilStance(shownBoardLiftM * chase, bankAngleDeg * Math.PI / 180 * chase);
+  const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180);
   return offsetRight(pos.x, pos.y, heading, stance.waterSideM);
 }
 
@@ -6022,20 +5839,19 @@ function stepWakes(dt) {
   stepRailRipple(stance, speedMs);
   stepHullWake(foil, speedMs, ppm);
   const cut = offsetRight(pos.x, pos.y, heading, stance.waterSideM);
-  // The tip is only about 2.5 cm out (at the draw scale) at 55°, so spray
-  // starts at a third and is full from 2 cm out.
+  // The tip is only about 1.2 cm out at 55°, so spray starts at a third
+  // and is full from 1 cm out.
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM),
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
   stepSpray(dt, {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
-    scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading),
@@ -6058,7 +5874,7 @@ function stepReplaySpray(dt) {
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM) || 1,
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
   stepSpray(dt, {
@@ -6068,7 +5884,6 @@ function stepReplaySpray(dt) {
     foil: Math.min(1, replay.liftM / BOARD_LIFT_M),
     rollRad: replay.roll,
     ppm,
-    scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading),
@@ -6098,7 +5913,7 @@ function stepGhostSpray(dt) {
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM) || 1,
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
   const tracing = lapActive || isGhostPreviewPlaying();
@@ -6109,7 +5924,6 @@ function stepGhostSpray(dt) {
     foil: Math.min(1, world.liftM / BOARD_LIFT_M),
     rollRad: world.roll,
     ppm,
-    scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading),
@@ -6317,32 +6131,13 @@ function drawMast(x, y, worldHeading, stance, color) {
   ctx.restore();
 }
 
-// Chase draws the board at its 2× size on the mast; top-down views draw a
-// marker that keeps a readable size on screen. While the camera tilts
-// between them the size, lift, lean and mast offset ease across with it, so
-// the board grows or shrinks instead of snapping when the view turns flat.
-// `chase` is 1 once the tilt is most of the way to the chase pose.
-function boardViewBlend() {
-  const ref = Math.max(0.05, Math.abs(currentChasePose().pitch));
-  const raw = Math.min(1, Math.abs(viewPitch) / (ref * 0.6));
-  const chase = raw * raw * (3 - 2 * raw);
-  const markerPerM = worldMarkerScale() / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
-  const mix = (markerM, trueM) => (markerM + (trueM - markerM) * chase) / trueM;
-  return {
-    chase,
-    lengthMul: mix((BOARD_NOSE - BOARD_TAIL) * markerPerM, BOARD_LENGTH_M),
-    beamMul: mix(BOARD_HALF_BEAM * 2 * markerPerM, BOARD_BEAM_M)
-  };
-}
-
+// The fallback board, drawn until the scanned model is ready.
 function drawBoardOnWater(x, y, worldHeading, paint, liftM, rollRad, mastColor) {
-  const blend = boardViewBlend();
-  const stance = foilStance(liftM * blend.chase, rollRad * blend.chase);
-  const deck = offsetRight(x, y, worldHeading, stance.deckSideM, boardAheadOfMastM() * blend.chase);
-  drawBoardShadow(deck.x, deck.y, worldHeading, stance.deckM, blend.lengthMul, blend.beamMul);
+  const stance = foilStance(liftM, rollRad);
+  const deck = offsetRight(x, y, worldHeading, stance.deckSideM, boardAheadOfMastM());
+  drawBoardShadow(deck.x, deck.y, worldHeading, stance.deckM);
   drawMast(x, y, worldHeading, stance, mastColor);
-  const painter = screen => paint({ ...screen, chase: blend.chase });
-  drawBoardOnGround(deck.x, deck.y, worldHeading, painter, stance.deckM, stance.rollRad, blend.lengthMul, blend.beamMul);
+  drawBoardOnGround(deck.x, deck.y, worldHeading, paint, stance.deckM, stance.rollRad);
 }
 
 function paintGhostBoard() {
@@ -6351,53 +6146,65 @@ function paintGhostBoard() {
   ctx.fill();
 }
 
-// Chase view draws the scanned efoil. The flat marker, and a fading copy of
-// it while the camera is still tilting, stay so the rider does not pop.
-function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray) {
-  if (cameraIsFlat()) {
-    withWorldMarker(x, y, () => {
-      ctx.rotate(displayHeading(heading, x, y) - Math.PI / 2);
-      traceBoard();
-      if (ghost) paintGhostBoard();
-      else fillRiderBoard();
-    });
-    return;
-  }
-  const blend = boardViewBlend();
-  const stance = foilStance(liftM * blend.chase, rollRad * blend.chase);
+// Once the real-size board is only a few pixels long, a small ring fades in
+// around it so the rider can still be found from 1 km or 5 km up. It is
+// a locator, not a second board: the mesh is still drawn under it.
+const LOCATOR_FROM_PX = 14;
+const LOCATOR_FULL_PX = 6;
+function drawBoardLocator(x, y, ghost) {
+  const cam = viewCamera();
+  const p = project(cam, x, y);
+  if (!p) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  let mesh = false;
-  if (blend.chase > 0.04) {
-    const cos = Math.cos(stance.rollRad);
-    const sin = Math.sin(stance.rollRad);
-    mesh = drawChaseBoards(ctx, viewCamera(), [{
-      x,
-      y,
-      heading,
-      roll: stance.rollRad,
-      wingSideM: stance.deckSideM - MAST_M * sin,
-      wingZM: stance.deckM - MAST_M * cos,
-      alpha: (ghost ? 0.72 : 1) * blend.chase,
-      ghost: !!ghost,
-      spray: showSpray == null ? !ghost : !!showSpray
-    }], ppm);
-  }
-  if (mesh && blend.chase > 0.97) {
+  const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, p.depth);
+  const a = smoothUnit((LOCATOR_FROM_PX - lengthPx) / (LOCATOR_FROM_PX - LOCATOR_FULL_PX));
+  if (a <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha *= a * (ghost ? 0.7 : 1);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.fill();
+  ctx.restore();
+}
+
+// The scanned efoil, at real size, in every view. The flat outline is only
+// the stand-in while the model loads.
+function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray) {
+  const stance = foilStance(liftM, rollRad);
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const cos = Math.cos(stance.rollRad);
+  const sin = Math.sin(stance.rollRad);
+  const mesh = drawChaseBoards(ctx, viewCamera(), [{
+    x,
+    y,
+    heading,
+    roll: stance.rollRad,
+    wingSideM: stance.deckSideM - MAST_M * sin,
+    wingZM: stance.deckM - MAST_M * cos,
+    alpha: ghost ? 0.72 : 1,
+    ghost: !!ghost,
+    spray: showSpray == null ? !ghost : !!showSpray
+  }], ppm);
+  if (mesh) {
     if (!ghost) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      drawBoardShadow(deck.x, deck.y, heading, stance.deckM, blend.lengthMul, blend.beamMul);
+      drawBoardShadow(deck.x, deck.y, heading, stance.deckM);
     }
-    return;
+  } else {
+    drawBoardOnWater(
+      x, y, heading,
+      ghost ? paintGhostBoard : fillRiderBoard,
+      liftM, rollRad,
+      ghost ? 'rgba(255,136,255,0.25)' : '#1a1d22'
+    );
   }
-  ctx.save();
-  if (mesh) ctx.globalAlpha *= 1 - blend.chase;
-  drawBoardOnWater(
-    x, y, heading,
-    ghost ? paintGhostBoard : fillRiderBoard,
-    liftM, rollRad,
-    ghost ? 'rgba(255,136,255,0.25)' : '#1a1d22'
-  );
-  ctx.restore();
+  drawBoardLocator(x, y, ghost);
 }
 
 function drawRacer() {
@@ -6450,23 +6257,21 @@ const BOARD_OUTLINE = (() => {
 const BOARD_NOSE = 13;
 const BOARD_TAIL = -12.35;
 const BOARD_HALF_BEAM = 4.55;
-// The deck is 1.60 m × 0.60 m. Chase draws it at twice that, 3.20 m × 1.20 m,
-// so the shape stays true and the board is readable.
-const BOARD_LENGTH_M = 1.6 * CRAFT_DRAW_SCALE;
-const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2 * CRAFT_DRAW_SCALE;
+// The deck is 1.60 m × 0.60 m, drawn at that size in every view.
+const BOARD_LENGTH_M = 1.6;
+const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2;
 
-// Lay the outline on the water. Flat views keep the big marker so the rider
-// stays easy to find. `liftM` is height above the water, `rollRad` leans the
+// Lay the outline on the water. `liftM` is height above the water, `rollRad` leans the
 // right rail down when positive (same sign as the rider's bank angle).
 // Every outline point is projected and the outline is cut at the near plane,
 // so the board stays right with the camera on top of it. `paint` fills or
 // strokes the current path in screen space and gets the projected nose,
 // tail and beam.
-function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0, lengthMul = 1, beamMul = lengthMul) {
+function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const len = BOARD_NOSE - BOARD_TAIL;
-  const along = (BOARD_LENGTH_M / len) * ppm * lengthMul;
-  const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm * beamMul;
+  const along = (BOARD_LENGTH_M / len) * ppm;
+  const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm;
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -6499,15 +6304,15 @@ function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0, le
   ctx.restore();
 }
 
-function drawBoardShadow(x, y, worldHeading, liftM, lengthMul = 1, beamMul = lengthMul) {
+function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!(liftM > 0.04)) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
   const ry = fx;
-  const halfL = BOARD_LENGTH_M * 0.62 * ppm * lengthMul;
-  const halfB = BOARD_BEAM_M * 0.85 * ppm * beamMul;
+  const halfL = BOARD_LENGTH_M * 0.62 * ppm;
+  const halfB = BOARD_BEAM_M * 0.85 * ppm;
   const o = projectWorld(x, y);
   const n = projectWorld(x + fx * halfL, y + fy * halfL);
   const s = projectWorld(x + rx * halfB, y + ry * halfB);
@@ -6528,12 +6333,12 @@ function drawBoardShadow(x, y, worldHeading, liftM, lengthMul = 1, beamMul = len
   ctx.restore();
 }
 
-// Flat views paint in the outline's local units. On the water `screen` has
-// the projected nose, tail and beam, and the path is already in pixels.
+// `screen` has the projected nose, tail and beam, and the path is already
+// in pixels.
 function fillRiderBoard(screen) {
   const meta = activeRider.meta;
   const stops = shineStops(BOARD_SHINE[meta.gloss]);
-  const ends = screen ? (screen.nose && screen.tail ? screen : null) : { nose: { x: 0, y: 13 }, tail: { x: 0, y: -12.35 } };
+  const ends = screen.nose && screen.tail ? screen : null;
   if (stops.length && ends) {
     const g = ctx.createLinearGradient(ends.nose.x, ends.nose.y, ends.tail.x, ends.tail.y);
     stops.forEach(stop => g.addColorStop(stop.at, stop.color));
@@ -6544,18 +6349,9 @@ function fillRiderBoard(screen) {
   ctx.fill();
   const lightEdge = meta.id === 'antti' || meta.gloss === 'silver' || meta.gloss === 'red';
   ctx.strokeStyle = lightEdge ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.4)';
-  // On the water the outline stays a hairline, and never eats a board that
-  // is only a few pixels wide. Flat markers keep the old local width, and a
-  // tilting camera eases between the two.
-  const markerWidth = meta.id === 'antti' ? 1.25 : (lightEdge ? 0.7 : 0.6);
-  if (screen) {
-    const s = followCam.scale || 1;
-    const flatPx = markerWidth * (s >= 0.995 ? s : 1);
-    const chase = screen.chase ?? 1;
-    ctx.lineWidth = flatPx + (Math.min(1.5, screen.beamPx * 0.16) - flatPx) * chase;
-  } else {
-    ctx.lineWidth = markerWidth;
-  }
+  // The outline stays a hairline, and never eats a board that is only a few
+  // pixels wide.
+  ctx.lineWidth = Math.min(1.5, screen.beamPx * 0.16);
   ctx.stroke();
 }
 
@@ -6679,79 +6475,46 @@ function introLineCameraFocus(intro) {
 
 function strokePolylineUntil(pts, untilLen) {
   if (pts.length < 2 || untilLen <= 0) return 0;
-  if (!cameraIsFlat()) {
-    let acc = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-      let x2 = pts[i].x;
-      let y2 = pts[i].y;
-      let drawLen = len;
-      if (acc + len > untilLen) {
-        const t = (untilLen - acc) / (len || 1);
-        x2 = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
-        y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
-        drawLen = untilLen - acc;
-      }
-      strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
-      acc += drawLen;
-      if (acc >= untilLen - 1e-6) break;
-    }
-    return acc;
-  }
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
   let acc = 0;
   for (let i = 1; i < pts.length; i++) {
     const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (acc + len <= untilLen) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-      acc += len;
-      continue;
+    let x2 = pts[i].x;
+    let y2 = pts[i].y;
+    let drawLen = len;
+    if (acc + len > untilLen) {
+      const t = (untilLen - acc) / (len || 1);
+      x2 = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
+      y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
+      drawLen = untilLen - acc;
     }
-    const t = (untilLen - acc) / (len || 1);
-    ctx.lineTo(
-      pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t,
-      pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t
-    );
-    acc = untilLen;
-    break;
+    strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
+    acc += drawLen;
+    if (acc >= untilLen - 1e-6) break;
   }
-  ctx.stroke();
   return acc;
 }
 
 function drawRacingLineArrowhead(x, y, angle, size) {
-  // Chase view: a triangle on the water, so perspective lays it flat and
-  // the tip follows the line. Top-down keeps a screen marker.
-  if (!cameraIsFlat()) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-    const tip = 2.4 * ppm;
-    const back = 1.3 * ppm;
-    const half = 1.05 * ppm;
-    const c = Math.cos(angle);
-    const s = Math.sin(angle);
-    const poly = projectClipped(viewCamera(), [
-      { x: x + c * tip, y: y + s * tip },
-      { x: x - c * back - s * half, y: y - s * back + c * half },
-      { x: x - c * back + s * half, y: y - s * back - c * half }
-    ]);
-    if (!poly) return;
-    ctx.beginPath();
-    ctx.moveTo(poly[0].x, poly[0].y);
-    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-    ctx.closePath();
-    ctx.fill();
-    return;
-  }
-  withWorldMarker(x, y, () => {
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(size, 0);
-    ctx.lineTo(-size * 0.6, size * 0.55);
-    ctx.lineTo(-size * 0.6, -size * 0.55);
-    ctx.closePath();
-    ctx.fill();
-  });
+  // A triangle on the water, so perspective lays it flat and the tip
+  // follows the line. Far out it holds `size` pixels from tip to tail.
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const g = Math.max(1, groundFloorPx(x, y, size * 1.6) / (3.7 * ppm));
+  const tip = 2.4 * ppm * g;
+  const back = 1.3 * ppm * g;
+  const half = 1.05 * ppm * g;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const poly = projectClipped(viewCamera(), [
+    { x: x + c * tip, y: y + s * tip },
+    { x: x - c * back - s * half, y: y - s * back + c * half },
+    { x: x - c * back + s * half, y: y - s * back - c * half }
+  ]);
+  if (!poly) return;
+  ctx.beginPath();
+  ctx.moveTo(poly[0].x, poly[0].y);
+  for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function drawOneRacingLine(line, color, progress) {
@@ -6896,8 +6659,6 @@ function gameLoop(timestamp) {
     return;
   }
 
-  const flat = cameraIsFlat();
-  const camS = followCam.scale || 1;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const intro = rideIntroFrame;
@@ -6905,34 +6666,18 @@ function gameLoop(timestamp) {
   const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
   // On a real-world track the tilted view gets a sky, and the ground
   // shader lays the wash itself, under the haze.
-  let air = null;
-  if (flat) {
-    setGroundVisible(false);
-    ctx.fillStyle = geoCanvasTransform ? '#0c1a22' : '#222';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
-    drawGeoTiles();
-  } else {
-    setGroundVisible(true);
-    air = drawChaseGround(geoCanvasTransform ? overlay : null);
-  }
+  // One camera for every view: chase, race zoom and the overviews are only
+  // different poses of it, so the ground is always the same renderer.
+  setGroundVisible(true);
+  const air = drawChaseGround(geoCanvasTransform ? overlay : null);
   if (geoCanvasTransform) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
-  } else if (!flat) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else {
     drawChaseHorizonFade();
   }
-
-  // The shore blit fills the screen, so it is drawn with no camera
-  // transform. The flat overview then has to put that transform back:
-  // the board and the buoys are in world pixels, and without it they
-  // sit in the corner and grow as the zoom goes out.
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
 
   if (hasGeo(currentTrack) && geoCanvasTransform) {
     const camNow = viewCamera();
@@ -6958,10 +6703,9 @@ function gameLoop(timestamp) {
       drawChaseShore(ctx, camNow, shoreFrame);
       ctx.restore();
     }
-    if (!flat && !air) drawChaseHorizonFade();
+    if (!air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
-  if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
 
   if (intro) {
     ctx.save();

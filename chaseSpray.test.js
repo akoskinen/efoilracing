@@ -32,8 +32,8 @@ test('a mast droplet stays bright until the water, then the ring fades in a seco
   clearSpray();
   const src = {
     x: 0, y: 0, heading: 0, speedMs: 50 / 3.6, foil: 1, rollRad: 0.9,
-    ppm: 10, scale: 2, chordM: 0.12,
-    mast: { sideM: 0.9, upM: 0.7, aftM: 0.05 }
+    ppm: 10, chordM: 0.06,
+    mast: { sideM: 0.45, upM: 0.35, aftM: 0.03 }
   };
   for (let i = 0; i < 50; i++) stepSpray(1 / 60, src);
   assert.ok(spray.marks.length > 10, spray.marks.length);

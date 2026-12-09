@@ -77,7 +77,7 @@ The globe and the ride camera share one number: ground metres per screen pixel a
 
 The 5 km question: once the globe's view is within `ATLAS_RACE_RADIUS_M` (5 km from the middle to the nearest edge) of a listed course, a dialog asks "Race <name>?" with **Race** and **Not now**. **Race** flies in from where the globe is. **Not now** is remembered for that course until the view zooms back out past twice the radius. One marker that is a single course still flies straight in, as decided.
 
-What this is not: the ride part is the existing chase camera, driven along a path, not the single camera of the next milestone. The board is still the flat marker until the tilt starts, then the 2x mesh. That goes with the milestone below.
+The ride part is the follow camera driven along a path. Since the milestone below, that is the one camera every view uses, and the board is the real-size mesh the whole way down.
 
 ### Other globe limits worth knowing
 
@@ -88,9 +88,21 @@ What this is not: the ride part is the existing chase camera, driven along a pat
 
 ## Milestone: one camera, board at real size
 
-The top-down views are a different drawing of the board, at a different size. They should go. Chase view, race zoom, the middle overview, and the 5 km overview should be the same view engine. The only change between them is where the camera sits.
+Landed with Claude on 10 December 2026. Not yet checked in Safari.
 
-### What the code does now
+### What changed
+
+- One renderer. The frame always goes through `drawChaseGround` and projected drawing, straight down included. Pitch 0 with bearing `FLAT_BEARING` gives the same picture the flat 2D transform used to, so the stops did not move. `cameraIsFlat()`, `withWorldMarker`, `displayHeading`, `traceBoard`, `drawGeoTiles` and its tile helpers are gone. `wantsChaseTiles` widens the tile range only while the camera is tilted.
+- Board at 1:1. `CRAFT_DRAW_SCALE` is gone. `chaseBoard3d.js` scales the glTF by `MODEL_M = 0.5` (it was authored at 2×). `foilStance`, `MAST_CHORD_M` (0.12), `MAST_THICK_M` (0.02), `DECK_AHEAD_OF_MAST_M` (0.444), `RAIL_SPRAY_SPAN_M`, `BOARD_LENGTH_M` / `BOARD_BEAM_M`, the reflection fade (1.6 m), and the chase framing's lift are real metres.
+- Spray at 1:1. `chaseSpray.js` no longer takes a `scale`. Gravity, climb and throw are real. Droplet size, sheet thickness, trailing offset and tip span are half what they were, so the sheet keeps its proportion to the board.
+- The mesh draws in every view. The flat outline in `drawBoardOnWater` is only the stand-in while the model loads, at real size.
+- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. `drawBoardLocator` fades a white ring round the board between 14 px and 6 px of board length (pink for the ghost). The mesh stays drawn under it.
+
+What was there before is below, for reference.
+
+The top-down views were a different drawing of the board, at a different size. Chase view, race zoom, the middle overview, and the 5 km overview should be the same view engine. The only change between them is where the camera sits.
+
+### What the code did before
 
 `ZOOM_STOPS` in `engine.js` cycles:
 
@@ -106,7 +118,7 @@ When the camera is flat (`cameraIsFlat()`), `drawCraft` does not draw the mesh. 
 
 Race zoom is an edge dead-zone follow camera. Chase eases behind the rider and turns with heading. Under about 10 km/h the wide tilt stays. From there to 45 km/h the camera closes in and tips forward. The numbers for that blend live in `CHASE_DEFAULTS` in `chaseCam.js`: at the slow end, 80 m up and 90 m behind; at 45 km/h, 8.4 m up and 15 m behind. **V Camera** edits those and saves them in the browser.
 
-### What to build
+### What was asked
 
 - Draw the board at 1:1. The glTF comment and every stance length that multiplies by `CRAFT_DRAW_SCALE` have to change together, including spray and wake offsets that use the same scale. A 1:1 board that still emits spray at 2× will look detached from the mast.
 - Delete the flat marker path and `boardViewBlend`'s size mix. The mesh is the board in every view.
