@@ -24,8 +24,8 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import {
-  clampZoom, clusterPlaces, dragView, fitClusterZoom, lerpLng, placeSpanM,
-  projectLatLng, renderGlobe, tilesForView
+  clampZoom, clusterPlaces, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
@@ -118,7 +118,7 @@ let geoCanvasTransform = null; // { zoom, scale, offsetX, offsetY }
 // Streaming tile budget for the padded camera view (not a one-shot canvas bake).
 const GEO_TILE_BUDGET = 96;
 const GEO_TILE_CACHE_MAX = 420;
-const GEO_MAX_INFLIGHT = 10;
+const GEO_MAX_INFLIGHT = 16;
 const GEO_PREFETCH_PAD_TILES = 2;
 const GEO_LOOKAHEAD_SEC = 7;
 const GEO_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile';
@@ -1412,6 +1412,7 @@ function atlasZoomProgress(u, fromZoom, toZoom) {
 }
 
 function startAtlasFocusAnim({ lat, lng, fromZoom, toZoom, fromScreen, toScreen, onDone }) {
+  atlas.spin = null;
   atlas.anim = {
     fromLat: atlas.view.lat,
     fromLng: atlas.view.lng,
@@ -1613,12 +1614,15 @@ function handleAtlasPinch() {
     atlas.pinchZoom0 = atlas.view.zoom;
     return;
   }
-  // Spread zooms in, a pinch zooms out. The earth stays put under the gesture.
+  // Spread (pinch out) zooms in, a pinch zooms out, toward the fingers.
   atlas.anim = null;
-  atlas.view = {
-    ...atlas.view,
-    zoom: clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist))
-  };
+  atlas.spin = null;
+  const rect = canvas.getBoundingClientRect();
+  const sx = (cd.x - rect.left) * (canvas.width / Math.max(1, rect.width));
+  const sy = (cd.y - rect.top) * (canvas.height / Math.max(1, rect.height));
+  const zoom = clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist));
+  const base = atlas.pinchView || atlas.view;
+  atlas.view = zoomAbout(base, sx, sy, zoom, canvas.width, canvas.height);
 }
 
 function closeAtlasCards() {
@@ -2007,8 +2011,24 @@ function diveToPreset(preset) {
   });
 }
 
+function stepAtlasSpin(now) {
+  if (!atlas.spin || atlas.anim || atlas.globe === false) return;
+  const prev = atlas.spin.t || now;
+  atlas.spin.t = now;
+  const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
+  if (!(dt > 0)) return;
+  const step = coastView(atlas.view, atlas.spin, dt, canvas.height);
+  atlas.view = step.view;
+  atlas.spin.vx = step.vel.vx;
+  atlas.spin.vy = step.vel.vy;
+  if (Math.hypot(atlas.spin.vx, atlas.spin.vy) < 12) atlas.spin = null;
+}
+
 function stepAtlas(now) {
-  if (!atlas.anim) return;
+  if (!atlas.anim) {
+    stepAtlasSpin(now);
+    return;
+  }
   const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
   const e = atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   const zoom = atlasLogLerp(atlas.anim.fromZoom, atlas.anim.toZoom, e);
@@ -2352,13 +2372,27 @@ function onAtlasPointerDown(e) {
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
+    atlas.spin = null;
     const cd = atlasPointerCenterAndDist();
     atlas.pinchStartDist = cd.dist;
+    atlas.pinchZoom0 = atlas.view.zoom;
+    atlas.pinchView = { ...atlas.view };
     atlas.pinchFired = false;
     return;
   }
   atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
   atlas.dragLast = { x: e.clientX, y: e.clientY };
+  atlas.dragTrail = [atlasBitmapPoint(e.clientX, e.clientY)];
+  atlas.spin = null;
+}
+
+function atlasBitmapPoint(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    t: performance.now(),
+    x: (clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
+    y: (clientY - rect.top) * (canvas.height / Math.max(1, rect.height))
+  };
 }
 
 function onAtlasPointerMove(e) {
@@ -2388,7 +2422,11 @@ function onAtlasPointerMove(e) {
       atlas.dragLast = { x: e.clientX, y: e.clientY };
       if (dx || dy) {
         atlas.anim = null;
+        atlas.spin = null;
         atlas.view = dragView(atlas.view, dx, dy, canvas.height);
+        atlas.dragTrail.push(atlasBitmapPoint(e.clientX, e.clientY));
+        const cutoff = performance.now() - 140;
+        atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
       }
     }
   } else if (e.pointerType !== 'touch') {
@@ -2404,9 +2442,14 @@ function onAtlasPointerUp(e) {
   if (atlas.pointers.size < 2) {
     atlas.pinchStartDist = 0;
     atlas.pinchZoom0 = null;
+    atlas.pinchView = null;
     atlas.pinchFired = false;
   }
   if (!atlas.pointers.size) atlas.dragLast = null;
+  if (tap && tap.moved && atlas.globe !== false) {
+    const flung = throwVelocity(atlas.dragTrail);
+    if (flung) atlas.spin = { ...flung, t: performance.now() };
+  }
   if (wasTap) {
     const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
     if (touch) {
@@ -2625,8 +2668,18 @@ canvas.addEventListener('wheel', (e) => {
   if (atlasChromeTarget(e.target)) return;
   e.preventDefault();
   atlas.anim = null;
-  const dy = Math.max(-80, Math.min(80, e.deltaY));
-  atlas.view = { ...atlas.view, zoom: clampZoom(atlas.view.zoom - dy * 0.0025) };
+  atlas.spin = null;
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16;
+  else if (e.deltaMode === 2) dy *= canvas.height;
+  dy = Math.max(-140, Math.min(140, dy));
+  const { x, y } = atlasPointerPos(e);
+  // A trackpad pinch is a ctrl-wheel: pinch in (positive) zooms out, pinch
+  // out zooms in. A two-finger swipe down is a plain positive wheel and zooms in.
+  const zoom = e.ctrlKey
+    ? atlas.view.zoom - dy * 0.008
+    : atlas.view.zoom + dy * 0.0024;
+  atlas.view = zoomAbout(atlas.view, x, y, zoom, canvas.width, canvas.height);
 }, { passive: false });
 
 function trackHasRacingLines(track) {

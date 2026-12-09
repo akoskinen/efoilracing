@@ -91,15 +91,124 @@ export function projectLatLng(lat, lng, view, width, height) {
   return { x: width / 2 + f * vx / vz, y: height / 2 - f * vy / vz, front };
 }
 
-/** Drag the earth with the pointer. dx/dy are screen pixels, y grows downward. */
+/**
+ * Keep turning after a flick. `vel` is bitmap pixels per second, the same
+ * sense as a drag. The motion eases off over about half a second.
+ */
+const COAST_TAU = 0.55;
+
+export function throwVelocity(samples) {
+  if (!samples || samples.length < 2) return null;
+  const b = samples[samples.length - 1];
+  let a = samples[0];
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (b.t - samples[i].t >= 70) {
+      a = samples[i];
+      break;
+    }
+  }
+  const dt = (b.t - a.t) / 1000;
+  if (!(dt > 0.016)) return null;
+  let vx = (b.x - a.x) / dt;
+  let vy = (b.y - a.y) / dt;
+  const speed = Math.hypot(vx, vy);
+  if (speed < 40) return null;
+  const cap = 2800;
+  if (speed > cap) {
+    vx *= cap / speed;
+    vy *= cap / speed;
+  }
+  return { vx, vy };
+}
+
+export function coastView(view, vel, dt, viewH) {
+  const t = Math.max(0, dt);
+  const moved = dragView(view, vel.vx * t, vel.vy * t, viewH);
+  const decay = Math.exp(-t / COAST_TAU);
+  return {
+    view: moved,
+    vel: { vx: vel.vx * decay, vy: vel.vy * decay }
+  };
+}
+
+/** Where a screen point meets the earth, or null when it misses. */
+export function unprojectLatLng(sx, sy, view, width, height) {
+  const { cam, forward, right, up } = cameraBasis(view, height);
+  const f = (height / 2) / Math.tan((GLOBE_FOV * Math.PI / 180) / 2);
+  const vx = (sx - width / 2) / f;
+  const vy = -(sy - height / 2) / f;
+  const dir = {
+    x: forward.x + right.x * vx + up.x * vy,
+    y: forward.y + right.y * vx + up.y * vy,
+    z: forward.z + right.z * vx + up.z * vy
+  };
+  const a = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z;
+  const b = 2 * (cam.x * dir.x + cam.y * dir.y + cam.z * dir.z);
+  const c = cam.x * cam.x + cam.y * cam.y + cam.z * cam.z - 1;
+  const disc = b * b - 4 * a * c;
+  if (disc < 0 || !(a > 0)) return null;
+  const s = Math.sqrt(disc);
+  let t = (-b - s) / (2 * a);
+  if (!(t > 0.001)) t = (-b + s) / (2 * a);
+  if (!(t > 0.001)) return null;
+  return dirToLatLng({
+    x: cam.x + dir.x * t,
+    y: cam.y + dir.y * t,
+    z: cam.z + dir.z * t
+  });
+}
+
+function wrapLng(lng) {
+  return ((lng + 180) % 360 + 360) % 360 - 180;
+}
+
+/** Change zoom while keeping the earth point under (sx, sy) where it is. */
+export function zoomAbout(view, sx, sy, zoom, width, height) {
+  const nextZoom = clampZoom(zoom);
+  const hit = unprojectLatLng(sx, sy, view, width, height);
+  if (!hit) return { ...view, zoom: nextZoom };
+  let v = { ...view, zoom: nextZoom };
+  const eps = 0.05;
+  for (let i = 0; i < 10; i++) {
+    const p = projectLatLng(hit.lat, hit.lng, v, width, height);
+    if (!p.front) break;
+    const ex = sx - p.x;
+    const ey = sy - p.y;
+    if (Math.hypot(ex, ey) < 0.6) break;
+    const pLat = projectLatLng(hit.lat, hit.lng, { ...v, lat: v.lat + eps }, width, height);
+    const pLng = projectLatLng(hit.lat, hit.lng, { ...v, lng: wrapLng(v.lng + eps) }, width, height);
+    if (!pLat.front || !pLng.front) break;
+    const dpxDlat = (pLat.x - p.x) / eps;
+    const dpyDlat = (pLat.y - p.y) / eps;
+    const dpxDlng = (pLng.x - p.x) / eps;
+    const dpyDlng = (pLng.y - p.y) / eps;
+    const det = dpxDlat * dpyDlng - dpxDlng * dpyDlat;
+    if (!(Math.abs(det) > 1e-4)) break;
+    let dlat = (ex * dpyDlng - ey * dpxDlng) / det;
+    let dlng = (ey * dpxDlat - ex * dpyDlat) / det;
+    const step = Math.hypot(dlat, dlng);
+    if (step > 6) {
+      dlat *= 6 / step;
+      dlng *= 6 / step;
+    }
+    v = {
+      lat: Math.max(-85, Math.min(85, v.lat + dlat)),
+      lng: wrapLng(v.lng + dlng),
+      zoom: nextZoom
+    };
+  }
+  return v;
+}
+
+/** Drag the earth with the pointer. The surface follows the finger. */
 export function dragView(view, dx, dy, viewH) {
   const dist = cameraDistance(view.zoom, view.lat, viewH);
   const half = (GLOBE_FOV * Math.PI / 180) / 2;
   const mpp = (2 * (dist - 1) * EARTH_M * Math.tan(half)) / Math.max(1, viewH);
-  const lat = Math.max(-85, Math.min(85, view.lat + (-dy * mpp) / M_PER_DEG));
+  // Screen y grows downward. Pulling down looks further north, so the ground moves down with the hand.
+  const lat = Math.max(-85, Math.min(85, view.lat + (dy * mpp) / M_PER_DEG));
   const cos = Math.max(0.08, Math.cos(view.lat * Math.PI / 180));
-  let lng = view.lng + (-dx * mpp) / (M_PER_DEG * cos);
-  lng = ((lng + 180) % 360 + 360) % 360 - 180;
+  const lng = wrapLng(view.lng + (-dx * mpp) / (M_PER_DEG * cos));
   return { lat, lng, zoom: view.zoom };
 }
 
@@ -196,7 +305,40 @@ function pushTile(out, seen, z, x, y) {
   out.push({ z, x: wx, y });
 }
 
-/** Imagery tiles the globe needs for this view: a coarse shell, plus the window in front. */
+function tileWindow(view, width, height, z, pad) {
+  const center = latLngToWorldPx(view.lat, view.lng, z);
+  const scale = 2 ** (z - view.zoom);
+  const halfW = (width / 2) * scale * pad;
+  const halfH = (height / 2) * scale * pad;
+  const tx0 = Math.floor((center.x - halfW) / TILE) - 1;
+  const tx1 = Math.floor((center.x + halfW) / TILE) + 1;
+  const n = 1 << z;
+  const ty0 = Math.max(0, Math.floor((center.y - halfH) / TILE) - 1);
+  const ty1 = Math.min(n - 1, Math.floor((center.y + halfH) / TILE) + 1);
+  return { tx0, tx1, ty0, ty1, count: (tx1 - tx0 + 1) * (ty1 - ty0 + 1) };
+}
+
+function addDetail(out, seen, view, width, height, z) {
+  if (z <= 2 || z > 17) return false;
+  let pad = 1.7;
+  let win = tileWindow(view, width, height, z, pad);
+  while (win.count > 72 && pad > 0.9) {
+    pad -= 0.2;
+    win = tileWindow(view, width, height, z, pad);
+  }
+  if (win.count > 96) return false;
+  for (let y = win.ty0; y <= win.ty1; y++) {
+    for (let x = win.tx0; x <= win.tx1; x++) pushTile(out, seen, z, x, y);
+  }
+  return true;
+}
+
+/**
+ * Imagery for this view. A z=2 shell covers the whole earth, including the
+ * limbs. The centre steps up a level as the zoom crosses each integer, and
+ * the level under that stays loaded so the sharper tiles have something
+ * under them while they arrive.
+ */
 export function tilesForView(view, width, height) {
   const out = [];
   const seen = new Set();
@@ -205,28 +347,13 @@ export function tilesForView(view, width, height) {
   for (let y = 0; y < nShell; y++) {
     for (let x = 0; x < nShell; x++) pushTile(out, seen, shell, x, y);
   }
-  // Finest zoom whose window still fits the tile budget. A wide view
-  // steps down so a continent is sharper than the z=2 shell alone.
-  let z = Math.max(shell, Math.min(17, Math.round(view.zoom)));
-  const dist = cameraDistance(view.zoom, view.lat, height);
-  const pad = dist > 1.35 ? 2.4 : 1.2;
-  while (z > shell) {
-    const center = latLngToWorldPx(view.lat, view.lng, z);
-    const scale = 2 ** (z - view.zoom);
-    const halfW = (width / 2) * scale * pad;
-    const halfH = (height / 2) * scale * pad;
-    const tx0 = Math.floor((center.x - halfW) / TILE) - 1;
-    const tx1 = Math.floor((center.x + halfW) / TILE) + 1;
-    const n = 1 << z;
-    const ty0 = Math.max(0, Math.floor((center.y - halfH) / TILE) - 1);
-    const ty1 = Math.min(n - 1, Math.floor((center.y + halfH) / TILE) + 1);
-    if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 96) {
-      for (let y = ty0; y <= ty1; y++) {
-        for (let x = tx0; x <= tx1; x++) pushTile(out, seen, z, x, y);
-      }
-      break;
+  // A third of the way toward the next integer, start that sharper level.
+  const target = Math.max(shell + 1, Math.min(16, Math.round(view.zoom + 0.35)));
+  if (target > 3) addDetail(out, seen, view, width, height, target - 1);
+  if (!addDetail(out, seen, view, width, height, target)) {
+    for (let z = target - 1; z > shell; z--) {
+      if (addDetail(out, seen, view, width, height, z)) break;
     }
-    z -= 1;
   }
   return out;
 }
@@ -244,14 +371,16 @@ function mercatorLat(mercY) {
 }
 
 function tileGeometry(z, x, y) {
-  // A coarse tile's flat facets dip inside the unit sphere. Twelve segments
-  // on a z=2 tile keep that dip above the 0.97 ocean sphere.
-  const segs = 12;
+  // Coarse tiles need more facets, and they sit a little outside the ocean
+  // sphere so a flat facet cannot dip through it and leave a hole.
+  const segs = z <= 3 ? 16 : 8;
   const n = 1 << z;
   const positions = [];
   const uvs = [];
   const indices = [];
-  const radius = 1;
+  // Finer tiles sit slightly further out, so they cover the coarser ones
+  // underneath. The camera never comes closer than 1.02 radii.
+  const radius = z <= 2 ? 1 : z === 3 ? 1.002 : 1.004;
   for (let j = 0; j <= segs; j++) {
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
@@ -270,6 +399,25 @@ function tileGeometry(z, x, y) {
       indices.push(a, a + 1, a + row, a + 1, a + row + 1, a + row);
     }
   }
+  // Mercator stops near 85°. A fan in the rim texel closes the pole. Every
+  // vertex of the fan shares that one texel, so the cap stays a flat colour
+  // instead of a pinwheel. Finer tiles sit further out and cover coarser fans.
+  const capPole = (poleLat, edgeLat, uvY) => {
+    const base = positions.length / 3;
+    for (let i = 0; i <= segs; i++) {
+      const lng = ((x + i / segs) / n) * 360 - 180;
+      const d = latLngToDir(edgeLat, lng);
+      positions.push(d.x * radius, d.y * radius, d.z * radius);
+      uvs.push(0.5, uvY);
+    }
+    const p = latLngToDir(poleLat, 0);
+    positions.push(p.x * radius, p.y * radius, p.z * radius);
+    uvs.push(0.5, uvY);
+    const pole = base + segs + 1;
+    for (let i = 0; i < segs; i++) indices.push(base + i, base + i + 1, pole);
+  };
+  if (y === 0) capPole(90, mercatorLat(y / n), 0.985);
+  if (y === n - 1) capPole(-90, mercatorLat((y + 1) / n), 0.015);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
@@ -290,11 +438,12 @@ function setupGlobe() {
     renderer.setPixelRatio(1);
     renderer.setClearColor(0x0c1a22, 1);
     scene = new THREE.Scene();
-    camera = new THREE.PerspectiveCamera(GLOBE_FOV, 1, 0.01, 40);
+    camera = new THREE.PerspectiveCamera(GLOBE_FOV, 1, 0.001, 40);
     base = new THREE.Mesh(
-      new THREE.SphereGeometry(0.97, 48, 32),
+      new THREE.SphereGeometry(0.94, 64, 48),
       new THREE.MeshBasicMaterial({ color: 0x0c3344 })
     );
+    base.renderOrder = 0;
     scene.add(base);
     return renderer;
   } catch (err) {
@@ -309,8 +458,15 @@ function tileMesh(z, x, y, image) {
   const key = `${z}/${x}/${y}`;
   let entry = meshes.get(key);
   if (!entry) {
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -4
+    });
     entry = { mesh: new THREE.Mesh(tileGeometry(z, x, y), mat), texture: null, image: null };
+    entry.mesh.renderOrder = z;
     scene.add(entry.mesh);
     meshes.set(key, entry);
   }

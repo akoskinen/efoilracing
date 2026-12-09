@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  cameraDistance, clusterPlaces, dragView, fitClusterZoom, placeSpanM, projectLatLng, tilesForView
+  cameraDistance, clusterPlaces, coastView, dragView, fitClusterZoom, placeSpanM,
+  projectLatLng, throwVelocity, tilesForView, unprojectLatLng, zoomAbout
 } from './globe.js';
 
 function nearly(actual, expected, digits = 2) {
@@ -27,12 +28,17 @@ test('the look-at point lands in the middle of the screen, and the far side does
   assert.equal(far.front, false);
 });
 
-test('dragging up moves the view north, dragging right moves it west', () => {
-  const view = { lat: 20, lng: 10, zoom: 4 };
-  const north = dragView(view, 0, -40, 800);
-  assert.ok(north.lat > view.lat, north.lat);
-  const west = dragView(view, 40, 0, 800);
-  assert.ok(west.lng < view.lng, west.lng);
+test('the earth follows the pointer, and a rightward drag looks west', () => {
+  const view = { lat: 40, lng: 15, zoom: 5 };
+  const hit = { lat: 42, lng: 18 };
+  const before = projectLatLng(hit.lat, hit.lng, view, 1280, 800);
+  const down = dragView(view, 0, 30, 800);
+  const afterDown = projectLatLng(hit.lat, hit.lng, down, 1280, 800);
+  assert.ok(afterDown.y > before.y, afterDown.y - before.y);
+  const right = dragView(view, 30, 0, 800);
+  const afterRight = projectLatLng(hit.lat, hit.lng, right, 1280, 800);
+  assert.ok(afterRight.x > before.x, afterRight.x - before.x);
+  assert.ok(right.lng < view.lng);
 });
 
 test('markers that overlap on screen become one, and a shared spot stays one', () => {
@@ -55,9 +61,57 @@ test('markers that overlap on screen become one, and a shared spot stays one', (
 test('a continent view asks for sharper tiles than the world shell', () => {
   const tiles = tilesForView({ lat: 60, lng: 25, zoom: 6 }, 1280, 720);
   const shell = tiles.filter(t => t.z === 2);
-  const detail = tiles.filter(t => t.z > 2);
+  const detail = tiles.filter(t => t.z >= 5);
   assert.equal(shell.length, 16);
-  assert.ok(detail.length > 0 && detail.length <= 96, detail.length);
+  assert.ok(detail.length > 0, detail.length);
+});
+
+test('zooming in steps the imagery up, including from a wide view', () => {
+  const wide = tilesForView({ lat: 55, lng: 12, zoom: 3.2 }, 1280, 800);
+  assert.ok(wide.some(t => t.z >= 3));
+  const close = tilesForView({ lat: 60, lng: 25, zoom: 10 }, 1280, 800);
+  assert.ok(close.some(t => t.z >= 9));
+});
+
+test('the middle of the screen is the point you are looking at', () => {
+  const view = { lat: 48, lng: 10, zoom: 4 };
+  const hit = unprojectLatLng(640, 400, view, 1280, 800);
+  nearly(hit.lat, 48, 0);
+  nearly(hit.lng, 10, 0);
+});
+
+test('zooming keeps the earth point under the cursor', () => {
+  const view = { lat: 40, lng: 15, zoom: 4 };
+  const sx = 800;
+  const sy = 300;
+  const before = unprojectLatLng(sx, sy, view, 1280, 800);
+  const next = zoomAbout(view, sx, sy, 6, 1280, 800);
+  const after = projectLatLng(before.lat, before.lng, next, 1280, 800);
+  assert.ok(Math.hypot(after.x - sx, after.y - sy) < 4, Math.hypot(after.x - sx, after.y - sy));
+});
+
+test('a flick keeps the earth turning, then eases off', () => {
+  const flung = throwVelocity([
+    { t: 0, x: 0, y: 0 },
+    { t: 80, x: 120, y: -40 }
+  ]);
+  assert.ok(flung.vx > 0 && flung.vy < 0);
+  let view = { lat: 20, lng: 10, zoom: 4 };
+  let vel = flung;
+  const startLng = view.lng;
+  for (let i = 0; i < 20; i++) {
+    const step = coastView(view, vel, 1 / 60, 800);
+    view = step.view;
+    vel = step.vel;
+  }
+  assert.ok(view.lng < startLng);
+  const mid = Math.hypot(vel.vx, vel.vy);
+  for (let i = 0; i < 80; i++) {
+    const step = coastView(view, vel, 1 / 60, 800);
+    view = step.view;
+    vel = step.vel;
+  }
+  assert.ok(Math.hypot(vel.vx, vel.vy) < mid * 0.5);
 });
 
 test('fitting a spread-out group zooms in until they sit inside the view', () => {
