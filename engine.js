@@ -3165,12 +3165,15 @@ let railWakeOn = false;
 const HULL_WAKE_FADE_M = 20;
 const HULL_WAKE_STEP_M = 0.35;
 let hullWake = [];
+// The same crests, laid where the low rail meets the water: { x, y, h, atM, t, v, power, side }.
+let railRipple = [];
 function clearTipWake() {
   tipWake = [];
   tipWakeOn = false;
   railWake = [];
   railWakeOn = false;
   hullWake = [];
+  railRipple = [];
   rideOdoLast = null;
   clearSpray();
 }
@@ -4995,6 +4998,7 @@ function strokeSlimWake(x1, y1, x2, y2, px = 2) {
 function drawWake(){
   // Draw player wake
   drawHullWake();
+  drawRailRipple();
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
   if (wakeTrail.length >= 2) {
@@ -5469,6 +5473,7 @@ function stepWakes(dt) {
   const speedMs = speed * speedConversion / 3.6;
   stepTipWake(stance, ppm);
   stepRailWake(stance, ppm);
+  stepRailRipple(stance, speedMs);
   stepHullWake(foil, speedMs, ppm);
   const cut = offsetRight(pos.x, pos.y, heading, stance.waterSideM);
   // The tip is only about 2.5 cm out (at the draw scale) at 55°, so spray
@@ -5563,6 +5568,24 @@ function stepRailWake(stance, ppm) {
   while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
 }
 
+// Little crests from the rail's contact, on the low side only. They use the
+// same fade as the slow hull wake, so a faster pass leaves them behind sooner.
+function stepRailRipple(stance, speedMs) {
+  const foiling = shownBoardLiftM >= BOARD_LIFT_M * 0.98;
+  const gain = railSprayGain(Math.abs(bankAngleDeg));
+  const prev = railRipple[railRipple.length - 1];
+  if (foiling && gain > 0 && speedMs > 0.4 && (!prev || rideOdoM - prev.atM >= HULL_WAKE_STEP_M)) {
+    const at = offsetRight(pos.x, pos.y, heading, stance.railSideM, stance.railAheadM);
+    const depth = Math.max(0, Math.min(1, (gain - 1) / 0.75));
+    railRipple.push({
+      x: at.x, y: at.y, h: heading, atM: rideOdoM, t: rideClockS, v: speedMs,
+      power: 0.55 + depth * 0.3,
+      side: Math.sign(stance.railSideM) || 1
+    });
+  }
+  while (railRipple.length && hullWakeFade(railRipple[0]) <= 0) railRipple.shift();
+}
+
 // Off the foil the board is a hull pushing water aside. Its wake is
 // strongest near hull speed and gone once the board is flying.
 function hullWakeFade(s) {
@@ -5608,21 +5631,20 @@ function drawRailWake() {
 // transverse crests arc across between the arms one wavelength apart.
 const KELVIN_TAN = Math.tan(19.47 * Math.PI / 180);
 const CREST_TURN = 55 * Math.PI / 180;
-function drawHullWake() {
-  if (!hullWake.length) return;
+function drawDisplacementWake(samples, originM, sidesOf, transverse) {
+  if (!samples.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  const halfBeam = BOARD_BEAM_M / 2;
   let lastCrossing = null;
-  for (const s of hullWake) {
+  for (const s of samples) {
     const fade = hullWakeFade(s);
     if (fade <= 0) continue;
     const age = rideClockS - s.t;
-    const spread = halfBeam + KELVIN_TAN * Math.max(s.v, 0.6) * age;
+    const spread = originM + KELVIN_TAN * Math.max(s.v, 0.6) * age;
     const fx = Math.cos(s.h);
     const fy = Math.sin(s.h);
     const strength = Math.pow(fade, 1.4) * s.power;
     const len = Math.min(1.8, 0.35 + 0.07 * (rideOdoM - s.atM)) * ppm;
-    for (const side of [-1, 1]) {
+    for (const side of sidesOf(s)) {
       // Crests turn back and outward from the arm.
       const cx = -fx * Math.cos(CREST_TURN) - fy * side * Math.sin(CREST_TURN);
       const cy = -fy * Math.cos(CREST_TURN) + fx * side * Math.sin(CREST_TURN);
@@ -5636,6 +5658,7 @@ function drawHullWake() {
         strokeSlimWake(p.x - cx * l * 0.5, p.y - cy * l * 0.5, p.x + cx * l * 0.5, p.y + cy * l * 0.5, 1.6);
       }
     }
+    if (!transverse) continue;
     const wavelength = Math.max(1.2, 2 * Math.PI * s.v * s.v / 9.81);
     const crossing = Math.floor(s.atM / wavelength);
     if (lastCrossing !== null && crossing !== lastCrossing) {
@@ -5650,6 +5673,15 @@ function drawHullWake() {
     }
     lastCrossing = crossing;
   }
+}
+
+function drawHullWake() {
+  drawDisplacementWake(hullWake, BOARD_BEAM_M / 2, () => [-1, 1], true);
+}
+
+function drawRailRipple() {
+  // An edge, not a hull: the fan starts at the contact and only on the low side.
+  drawDisplacementWake(railRipple, 0.05, (s) => [s.side || 1], false);
 }
 
 // The part of the mast above the water, from the waterline up to the deck.
