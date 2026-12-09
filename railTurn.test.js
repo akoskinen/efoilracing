@@ -56,8 +56,8 @@ test('drag and spray stay off the water until the rail touches', () => {
   nearly(railDragFraction(65), 0.16);
   assert.equal(railSprayGain(55), 0);
   assert.equal(railSprayGain(59), 0);
-  assert.equal(railSprayGain(60), 2);
-  assert.equal(railSprayGain(65), 5);
+  assert.equal(railSprayGain(60), 1);
+  assert.equal(railSprayGain(65), 1.75);
   assert.equal(tipWakeScale(40), 0.5);
   assert.equal(tipWakeScale(55), 0.5);
   assert.equal(tipWakeScale(60), 1);

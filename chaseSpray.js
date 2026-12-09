@@ -126,13 +126,11 @@ export function stepSpray(dt, src) {
   const rail = src.rail;
   if (rail && rail.gain > 0 && rail.spanM > 0) {
     const gain = rail.gain;
-    const u = Math.max(0, Math.min(1, (gain - 2) / 3));
     railCarry = emit(railCarry + speedUp * foil * 2600 * gain * step, frame, {
       x: rail.x, y: rail.y,
       from: -rail.spanM / 2, span: rail.spanM,
-      leftOdds: rail.side > 0 ? 0.12 : 0.88,
-      throwOut: 1.2 + u * 0.8, throwUp: 1.45,
-      size: 2.4, life: 1.25
+      leftOdds: rail.side > 0 ? 0.14 : 0.86,
+      throwOut: 0.5 * gain, throwUp: 0.7
     });
   } else {
     railCarry = 0;

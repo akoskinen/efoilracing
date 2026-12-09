@@ -165,14 +165,13 @@ export function stepRailDrag(state, dt, absDeg, speed) {
 
 /**
  * How many times a normal mast sheet the rail throws. Nothing until the
- * rail is on the water. A kiss throws two sheets, and 65° throws five.
- * The droplets are also drawn larger than the mast's.
+ * rail is on the water. A kiss throws one sheet, and 65° throws 1.75.
  */
 export function railSprayGain(absDeg) {
   if (absDeg < RAIL_TOUCH_DEG) return 0;
   const span = RAIL_BANK_MAX - RAIL_TOUCH_DEG;
   const u = Math.min(1, (absDeg - RAIL_TOUCH_DEG) / span);
-  return 2 + 3 * u;
+  return 1 + 0.75 * u;
 }
 
 /** Wing-tip wake thickness relative to the mast's slim line. 0.5 at 55°, 1.5 at 65°. */
