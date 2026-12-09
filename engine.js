@@ -3640,6 +3640,10 @@ let ghostTipOn = false;
 let ghostRailWake = [];
 let ghostRailRun = 0;
 let ghostRailOn = false;
+// Distance the ghost has travelled, so its tip and rail lines fade by
+// distance like the rider's instead of waiting for new line to push them out.
+let ghostOdoM = 0;
+let ghostOdoLast = null;
 function clearGhostTrails() {
   ghostWakeTrail.length = 0;
   ghostTipWake.length = 0;
@@ -3648,6 +3652,8 @@ function clearGhostTrails() {
   ghostRailWake.length = 0;
   ghostRailRun = 0;
   ghostRailOn = false;
+  ghostOdoM = 0;
+  ghostOdoLast = null;
   clearGhostSpray();
 }
 let ghostDeltaSearchIdx = 0;
@@ -4461,13 +4467,16 @@ function drawGhostFrame() {
     if (!tracing) return;
     const ghostStance = foilStance(ghostLift, ghostRoll);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    if (ghostOdoLast) ghostOdoM += Math.hypot(ghostX - ghostOdoLast.x, ghostY - ghostOdoLast.y) / ppm;
+    ghostOdoLast = { x: ghostX, y: ghostY };
     ghostWakeTrail.push(ghostCut);
     if (ghostStance.tipBreachM > 0) {
       if (!ghostTipOn) ghostTipRun++;
       ghostTipOn = true;
       const tip = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.tipSideM);
       ghostTipWake.push({
-        x: tip.x, y: tip.y, run: ghostTipRun,
+        x: tip.x, y: tip.y, run: ghostTipRun, atM: ghostOdoM,
         px: MAST_WAKE_PX * tipWakeScale(Math.abs(world.leanDeg))
       });
     } else {
@@ -4478,7 +4487,7 @@ function drawGhostFrame() {
       ghostRailOn = true;
       const rail = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.railSideM, ghostStance.railAheadM);
       ghostRailWake.push({
-        x: rail.x, y: rail.y, run: ghostRailRun,
+        x: rail.x, y: rail.y, run: ghostRailRun, atM: ghostOdoM,
         px: MAST_WAKE_PX * RAIL_WAKE_SCALE
       });
     } else {
@@ -4488,13 +4497,8 @@ function drawGhostFrame() {
     while (ghostWakeTrail.length > 1 && totalTrailDistance(ghostWakeTrail) > targetWakeLength) {
         ghostWakeTrail.shift();
     }
-    const tipLen = TIP_WAKE_FADE_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
-    while (ghostTipWake.length > 1 && totalTrailDistance(ghostTipWake) > tipLen) {
-        ghostTipWake.shift();
-    }
-    while (ghostRailWake.length > 1 && totalTrailDistance(ghostRailWake) > tipLen) {
-        ghostRailWake.shift();
-    }
+    while (ghostTipWake.length && ghostOdoM - ghostTipWake[0].atM > TIP_WAKE_FADE_M) ghostTipWake.shift();
+    while (ghostRailWake.length && ghostOdoM - ghostRailWake[0].atM > TIP_WAKE_FADE_M) ghostRailWake.shift();
 }
 
 // Screen pose of one ghost frame. Replay's camera and the drawn board share it.
@@ -5425,7 +5429,8 @@ function drawWake(){
       const a = ghostTipWake[i - 1];
       const b = ghostTipWake[i];
       if (a.run !== b.run) continue;
-      const fade = i / ghostTipWake.length;
+      const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
+      if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
@@ -5434,7 +5439,8 @@ function drawWake(){
       const a = ghostRailWake[i - 1];
       const b = ghostRailWake[i];
       if (a.run !== b.run) continue;
-      const fade = i / ghostRailWake.length;
+      const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
+      if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
