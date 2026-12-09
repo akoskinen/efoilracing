@@ -18,7 +18,7 @@ import {
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
-import { stepSpray, clearSpray } from "./chaseSpray.js";
+import { clearGhostSpray, clearSpray, ghostSpray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
@@ -3177,6 +3177,7 @@ function clearTipWake() {
   railRipple = [];
   rideOdoLast = null;
   clearSpray();
+  clearGhostSpray();
 }
 let showIdealLine = false;
 let idealLineData = null;
@@ -3219,6 +3220,7 @@ function clearGhostTrails() {
   ghostRailWake.length = 0;
   ghostRailRun = 0;
   ghostRailOn = false;
+  clearGhostSpray();
 }
 let ghostDeltaSearchIdx = 0;
 let ghostDeltaGhost = null;
@@ -3931,11 +3933,13 @@ function setGhostReplay(on) {
     }
     ghostReplay = true;
     clearSpray();
+    clearGhostSpray();
     if (!isGhostPreviewPlaying()) setGhostPreviewPlaying(true);
   } else if (ghostReplay) {
     ghostReplay = false;
     ghostReplaySample = null;
     clearSpray();
+    clearGhostSpray();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
     if (!lapActive) setGhostPreviewPlaying(false);
@@ -4132,7 +4136,9 @@ function ghostFrameWorld(frame) {
 // Separate function to draw the ghost racer at a given position.
 // Replay uses the solid board. A chase ghost stays the hollow one.
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0) {
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, ghostReplay);
+  // Replay is the solid lap, so its spray stays the rider's white sheet.
+  // A pink ghost throws the same sheet in its own tint.
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true);
 }
 
 function ghostNameText(ghost) {
@@ -5529,6 +5535,46 @@ function stepReplaySpray(dt) {
   });
 }
 
+// The pink ghost throws the rider's sheet, mast, tip, and rail, in its own
+// cloud so the two do not share droplets. Replay keeps the white sheet.
+function stepGhostSpray(dt) {
+  const showing = showGhost && currentGhost?.frames?.length && !ghostReplay
+    && (lapActive || ghostPreviewStart || ghostUserSeeked);
+  if (!showing) {
+    if (ghostSpray.count) clearGhostSpray();
+    return;
+  }
+  const frame = getGhostPosition(ghostPlaybackTimeSec(), currentGhost);
+  const world = ghostFrameWorld(frame);
+  if (!world) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const stance = foilStance(world.liftM, world.roll);
+  const speedMs = (world.speedKmh || 0) / 3.6;
+  const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
+  let tip = null;
+  if (stance.tipBreachM > 0) {
+    const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
+    tip = {
+      x: at.x, y: at.y,
+      side: Math.sign(stance.tipSideM) || 1,
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+    };
+  }
+  const tracing = lapActive || isGhostPreviewPlaying();
+  stepGhostSprayCloud(tracing ? dt : 0, {
+    x: cut.x, y: cut.y,
+    heading: world.heading,
+    speedMs,
+    foil: Math.min(1, world.liftM / BOARD_LIFT_M),
+    rollRad: world.roll,
+    ppm,
+    scale: CRAFT_DRAW_SCALE,
+    chordM: MAST_CHORD_M / 2,
+    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading),
+    tip
+  });
+}
+
 // Lay spray where the high wing tip is out of the water, and drop it once
 // the rider has gone TIP_WAKE_FADE_M past it.
 function stepTipWake(stance, ppm) {
@@ -6284,9 +6330,11 @@ function gameLoop(timestamp) {
   if (!settleReveal && !rideSimPaused) {
     if (ghostReplay && !lapActive) {
       stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+      stepGhostSpray(dt);
     } else {
       wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
       stepWakes(dt);
+      stepGhostSpray(dt);
       const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
       while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
         wakeTrail.shift();

@@ -13,7 +13,7 @@
 
 import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectHeight } from './chaseCam.js';
-import { spray, SPRAY_MAX } from './chaseSpray.js';
+import { ghostSpray, spray, SPRAY_MAX } from './chaseSpray.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Streaks show how far a droplet moves against the board in this long, so
@@ -335,13 +335,16 @@ void main() {
   vAlpha = aAlpha * clamp(px, 0.0, 1.0);
 }`;
 const DROP_FRAGMENT = `
+uniform vec3 uTint;
+uniform float uTintMix;
 varying float vAlpha;
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float r = dot(c, c);
   if (r > 1.0) discard;
   float a = vAlpha * pow(1.0 - r, 1.4);
-  vec3 col = mix(vec3(0.72, 0.84, 0.92), vec3(1.0), 1.0 - r);
+  vec3 water = mix(vec3(0.72, 0.84, 0.92), vec3(1.0), 1.0 - r);
+  vec3 col = mix(water, uTint, uTintMix);
   gl_FragColor = vec4(col * a, a);
 }`;
 const STREAK_VERTEX = `
@@ -352,20 +355,31 @@ void main() {
   vAlpha = aAlpha;
 }`;
 const STREAK_FRAGMENT = `
+uniform vec3 uTint;
+uniform float uTintMix;
 varying float vAlpha;
 void main() {
-  gl_FragColor = vec4(vec3(0.9, 0.96, 1.0) * vAlpha, vAlpha);
+  vec3 col = mix(vec3(0.9, 0.96, 1.0), uTint, uTintMix);
+  gl_FragColor = vec4(col * vAlpha, vAlpha);
 }`;
 
+// The ghost board is the model colour pulled 82% toward this pink.
+const GHOST_PINK = new THREE.Color(0xff88ff);
+const GHOST_TINT_MIX = 0.82;
+
 let sprayFx = null;
-function setupSpray() {
-  if (sprayFx || !gl) return sprayFx;
+let ghostSprayFx = null;
+function makeSprayFx(tintMix) {
   const common = {
     transparent: true,
     depthWrite: false,
     premultipliedAlpha: true
   };
-  const uniforms = { uPx: { value: 1 } };
+  const uniforms = {
+    uPx: { value: 1 },
+    uTint: { value: GHOST_PINK },
+    uTintMix: { value: tintMix }
+  };
   const dropGeo = new THREE.BufferGeometry();
   const dropPos = new THREE.BufferAttribute(new Float32Array(SPRAY_MAX * 3), 3);
   const dropSize = new THREE.BufferAttribute(new Float32Array(SPRAY_MAX), 1);
@@ -385,7 +399,7 @@ function setupSpray() {
   streakGeo.setAttribute('position', streakPos);
   streakGeo.setAttribute('aAlpha', streakAlpha);
   const streaks = new THREE.LineSegments(streakGeo, new THREE.ShaderMaterial({
-    ...common, vertexShader: STREAK_VERTEX, fragmentShader: STREAK_FRAGMENT
+    ...common, uniforms, vertexShader: STREAK_VERTEX, fragmentShader: STREAK_FRAGMENT
   }));
 
   for (const obj of [drops, streaks]) {
@@ -395,40 +409,45 @@ function setupSpray() {
     obj.visible = false;
     gl.scene.add(obj);
   }
-  sprayFx = { drops, streaks, uniforms, dropPos, dropSize, dropAlpha, streakPos, streakAlpha };
+  return { drops, streaks, uniforms, dropPos, dropSize, dropAlpha, streakPos, streakAlpha };
+}
+
+function setupSpray() {
+  if (!gl) return null;
+  if (!sprayFx) sprayFx = makeSprayFx(0);
+  if (!ghostSprayFx) ghostSprayFx = makeSprayFx(GHOST_TINT_MIX);
   return sprayFx;
 }
 
-// Copy the simulated droplets into the buffers, in scene units.
-function syncSpray() {
-  const fx = setupSpray();
+// Copy one simulated sheet into its buffers, in scene units.
+function syncCloud(fx, cloud) {
   if (!fx) return 0;
-  const n = spray.count;
-  const ppm = spray.ppm;
+  const n = cloud.count;
+  const ppm = cloud.ppm;
   const p = fx.dropPos.array;
   const s = fx.dropSize.array;
   const a = fx.dropAlpha.array;
   const lp = fx.streakPos.array;
   const la = fx.streakAlpha.array;
   for (let i = 0; i < n; i++) {
-    const x = spray.x[i];
-    const y = -spray.y[i];
-    const z = spray.z[i] * ppm;
-    const t = spray.age[i] / spray.life[i];
-    const fade = Math.min(1, spray.age[i] / 0.05) * Math.pow(Math.max(0, 1 - t), 1.2);
-    const mist = spray.mist[i] === 1;
+    const x = cloud.x[i];
+    const y = -cloud.y[i];
+    const z = cloud.z[i] * ppm;
+    const t = cloud.age[i] / cloud.life[i];
+    const fade = Math.min(1, cloud.age[i] / 0.05) * Math.pow(Math.max(0, 1 - t), 1.2);
+    const mist = cloud.mist[i] === 1;
     p[i * 3] = x;
     p[i * 3 + 1] = y;
     p[i * 3 + 2] = z;
-    s[i] = spray.size[i] * ppm;
+    s[i] = cloud.size[i] * ppm;
     a[i] = (mist ? 0.2 : 0.9) * fade;
-    const live = !spray.frozen;
+    const live = !cloud.frozen;
     lp[i * 6] = x;
     lp[i * 6 + 1] = y;
     lp[i * 6 + 2] = z;
-    lp[i * 6 + 3] = x - (live ? (spray.vx[i] - spray.boardVx) * STREAK_S : 0);
-    lp[i * 6 + 4] = y + (live ? (spray.vy[i] - spray.boardVy) * STREAK_S : 0);
-    lp[i * 6 + 5] = live ? Math.max(0, z - spray.vz[i] * ppm * STREAK_S) : z;
+    lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * STREAK_S : 0);
+    lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * STREAK_S : 0);
+    lp[i * 6 + 5] = live ? Math.max(0, z - cloud.vz[i] * ppm * STREAK_S) : z;
     la[i * 2] = live && !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }
@@ -440,10 +459,10 @@ function syncSpray() {
   return n;
 }
 
-function setSprayVisible(on) {
-  if (!sprayFx) return;
-  sprayFx.drops.visible = on;
-  sprayFx.streaks.visible = on;
+function setCloudVisible(fx, on) {
+  if (!fx) return;
+  fx.drops.visible = on;
+  fx.streaks.visible = on;
 }
 
 function setCamera(cam, x0, y0, bw, bh, near, far) {
@@ -564,7 +583,8 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  const b = pose.spray && spray.count ? spray.bounds : null;
+  const cloud = pose.ghost ? ghostSpray : spray;
+  const b = pose.spray && cloud.count ? cloud.bounds : null;
   if (b) {
     for (const x of [b.minX, b.maxX]) {
       for (const y of [b.minY, b.maxY]) {
@@ -600,8 +620,15 @@ function renderJob(cam, job, ppm) {
   craft.ghostReflect.visible = ghost;
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
   place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
-  setSprayVisible(!!(pose.spray && spray.count));
-  if (sprayFx) sprayFx.uniforms.uPx.value = cam.f * vh / box.bh;
+  const pink = !!ghost;
+  setCloudVisible(sprayFx, !!(pose.spray && !pink && spray.count));
+  setCloudVisible(ghostSprayFx, !!(pose.spray && pink && ghostSpray.count));
+  const fx = pink ? ghostSprayFx : sprayFx;
+  if (fx) {
+    const px = cam.f * vh / box.bh;
+    fx.drops.material.uniforms.uPx.value = px;
+    fx.streaks.material.uniforms.uPx.value = px;
+  }
   const glY = gl.bufH - job.sy - vh;
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);
@@ -665,13 +692,16 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   }
 
   reflectFade.value = REFLECT_FADE_M * ppm;
-  if (jobs.some(job => job.pose.spray)) syncSpray();
+  setupSpray();
+  if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
+  if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
   for (const job of jobs) renderJob(cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
   craft.reflect.visible = false;
   craft.ghostReflect.visible = false;
-  setSprayVisible(false);
+  setCloudVisible(sprayFx, false);
+  setCloudVisible(ghostSprayFx, false);
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
