@@ -1,7 +1,7 @@
 # Continuing development
 
 Handoff written 9 December 2026, on branch `cursor/mast-sheet-cb0f`.
-That branch is the tip of the stack and the one to check out if you pick this up on another account. Pull it, then serve the repo and reload. There is no build step.
+That branch is the tip of the stack and the one to check out if you pick this up on another account. [CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull the branch, then serve the repo and reload. There is no build step.
 
 ```bash
 git fetch origin cursor/mast-sheet-cb0f

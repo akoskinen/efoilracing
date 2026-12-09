@@ -10,6 +10,8 @@ Practice a course **at the real venue**: satellite imagery, meter-accurate motio
 
 Fully static — no backend, no accounts. Tracks are JSON in **meters**. Geo-anchored tracks add a lat/lng origin and rotation so the same layout sits on Esri World Imagery.
 
+Picking this up on another account: start with [CLAUDE.md](CLAUDE.md), then [docs/ROADMAP.md](docs/ROADMAP.md). The branch is `cursor/mast-sheet-cb0f`.
+
 ## Run locally
 
 Python’s HTTP server is enough. Bind IPv4; `localhost` on this machine has been flaky on IPv6.
