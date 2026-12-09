@@ -244,12 +244,14 @@ function mercatorLat(mercY) {
 }
 
 function tileGeometry(z, x, y) {
-  const segs = 8;
+  // A coarse tile's flat facets dip inside the unit sphere. Twelve segments
+  // on a z=2 tile keep that dip above the 0.97 ocean sphere.
+  const segs = 12;
   const n = 1 << z;
   const positions = [];
   const uvs = [];
   const indices = [];
-  const radius = 1.002;
+  const radius = 1;
   for (let j = 0; j <= segs; j++) {
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
@@ -290,7 +292,7 @@ function setupGlobe() {
     scene = new THREE.Scene();
     camera = new THREE.PerspectiveCamera(GLOBE_FOV, 1, 0.01, 40);
     base = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 48, 32),
+      new THREE.SphereGeometry(0.97, 48, 32),
       new THREE.MeshBasicMaterial({ color: 0x0c3344 })
     );
     scene.add(base);
