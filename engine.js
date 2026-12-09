@@ -18,7 +18,7 @@ import {
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
-import { clearGhostSpray, clearSpray, ghostSpray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
