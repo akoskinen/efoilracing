@@ -49,13 +49,33 @@ export function centroidLatLng(places) {
   return dirToLatLng(sum);
 }
 
+// The camera never goes farther out than this, in earth radii.
+const FARTHEST = 4.2;
+
 /** Camera distance from the earth's centre, in earth radii. */
 export function cameraDistance(zoom, lat, viewH) {
   const mpp = Math.cos(lat * Math.PI / 180) * (2 * Math.PI * EARTH_M) / (TILE * 2 ** zoom);
   const ground = Math.max(1, viewH) * mpp;
   const half = (GLOBE_FOV * Math.PI / 180) / 2;
   const dist = 1 + (ground / 2) / Math.tan(half) / EARTH_M;
-  return Math.min(4.2, Math.max(1.02, dist));
+  return Math.min(FARTHEST, Math.max(1.02, dist));
+}
+
+/**
+ * The zoom at which the camera reaches FARTHEST. Any zoom below it draws
+ * the same picture, so the wheel has to stop here: zoom spent below it
+ * was a dead range the wheel had to climb out of before anything moved.
+ */
+export function farthestZoom(lat, viewH) {
+  const half = (GLOBE_FOV * Math.PI / 180) / 2;
+  const mpp = (FARTHEST - 1) * EARTH_M * 2 * Math.tan(half) / Math.max(1, viewH);
+  const c = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+  return Math.log2(c * 2 * Math.PI * EARTH_M / (TILE * mpp));
+}
+
+/** clampZoom, and never below the farthest the camera goes for this view. */
+export function clampViewZoom(zoom, lat, viewH) {
+  return Math.max(farthestZoom(lat, viewH), clampZoom(zoom));
 }
 
 function cameraBasis(view, height) {
@@ -164,7 +184,7 @@ function wrapLng(lng) {
 
 /** Change zoom while keeping the earth point under (sx, sy) where it is. */
 export function zoomAbout(view, sx, sy, zoom, width, height) {
-  const nextZoom = clampZoom(zoom);
+  const nextZoom = clampViewZoom(zoom, view.lat, height);
   const hit = unprojectLatLng(sx, sy, view, width, height);
   if (!hit) return { ...view, zoom: nextZoom };
   let v = { ...view, zoom: nextZoom };

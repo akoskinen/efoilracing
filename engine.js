@@ -24,7 +24,7 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import {
-  clampZoom, clusterPlaces, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  clampViewZoom, clampZoom, clusterPlaces, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
@@ -1274,6 +1274,8 @@ function selectTrack(key) {
 
 // --- World atlas (T) ---
 const ATLAS_WORLD = { lat: 22, lng: 12, zoom: 2.35 };
+// Wheel events this soon after a flight starts are trackpad momentum.
+const ATLAS_WHEEL_GRACE_MS = 450;
 const ATLAS_TRANSITION_MS = 6000;
 const ATLAS_ZOOM_STOPS = [3, 6, 9, 12, 15, 17, 18];
 const ATLAS_LAYER_TILE_MAX = 96;
@@ -2269,6 +2271,13 @@ function drawAtlas() {
     return e?.status === 'ok' ? e.img : null;
   });
   atlas.globe = drew;
+  // Below the farthest zoom the camera does not move. Keep the resting view
+  // at that floor (the world view is set lower), so the first wheel or
+  // pinch moves the earth instead of climbing out of a dead range.
+  if (drew && !atlas.anim) {
+    const floor = clampViewZoom(atlas.view.zoom, atlas.view.lat, canvas.height);
+    if (floor !== atlas.view.zoom) atlas.view = { ...atlas.view, zoom: floor };
+  }
   if (!drew) {
     drawWorldTiles(v.lat, v.lng, v.zoom);
     ctx.fillStyle = 'rgba(6,14,20,0.32)';
@@ -2667,6 +2676,10 @@ canvas.addEventListener('wheel', (e) => {
   if (!atlas.open || atlas.concealing || atlas.globe === false) return;
   if (atlasChromeTarget(e.target)) return;
   e.preventDefault();
+  // A trackpad keeps sending wheel events for a moment after the fingers
+  // lift. Those must not cancel a flight the click just started; a wheel
+  // after that is the rider taking over.
+  if (atlas.anim && performance.now() - atlas.anim.t0 < ATLAS_WHEEL_GRACE_MS) return;
   atlas.anim = null;
   atlas.spin = null;
   let dy = e.deltaY;
@@ -2675,10 +2688,12 @@ canvas.addEventListener('wheel', (e) => {
   dy = Math.max(-140, Math.min(140, dy));
   const { x, y } = atlasPointerPos(e);
   // A trackpad pinch is a ctrl-wheel: pinch in (positive) zooms out, pinch
-  // out zooms in. A two-finger swipe down is a plain positive wheel and zooms in.
+  // out zooms in. A plain wheel goes the way Google Earth does: a two-finger
+  // swipe up on a Mac trackpad (positive deltaY with natural scrolling) or
+  // a mouse wheel rolled toward you zooms out, the other way zooms in.
   const zoom = e.ctrlKey
     ? atlas.view.zoom - dy * 0.008
-    : atlas.view.zoom + dy * 0.0024;
+    : atlas.view.zoom - dy * 0.0024;
   atlas.view = zoomAbout(atlas.view, x, y, zoom, canvas.width, canvas.height);
 }, { passive: false });
 
