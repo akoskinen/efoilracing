@@ -3163,6 +3163,8 @@ let railWakeOn = false;
 // The displacement wake off the water: { x, y, h, atM, t, v, power }, one
 // sample per stretch ridden, with the heading and speed it was laid at.
 const HULL_WAKE_FADE_M = 20;
+// The rail's crests use the same fade, held four times as long.
+const RAIL_RIPPLE_FADE_M = HULL_WAKE_FADE_M * 4;
 const HULL_WAKE_STEP_M = 0.35;
 let hullWake = [];
 // The same crests, laid where the low rail meets the water: { x, y, h, atM, t, v, power, side }.
@@ -5568,8 +5570,8 @@ function stepRailWake(stance, ppm) {
   while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
 }
 
-// Little crests from the rail's contact, on the low side only. They use the
-// same fade as the slow hull wake, so a faster pass leaves them behind sooner.
+// Little crests from the rail's contact, on the low side only. They fade the
+// same way as the slow hull wake, and last four times as long.
 function stepRailRipple(stance, speedMs) {
   const foiling = shownBoardLiftM >= BOARD_LIFT_M * 0.98;
   const gain = railSprayGain(Math.abs(bankAngleDeg));
@@ -5583,13 +5585,21 @@ function stepRailRipple(stance, speedMs) {
       side: Math.sign(stance.railSideM) || 1
     });
   }
-  while (railRipple.length && hullWakeFade(railRipple[0]) <= 0) railRipple.shift();
+  while (railRipple.length && railRippleFade(railRipple[0]) <= 0) railRipple.shift();
 }
 
 // Off the foil the board is a hull pushing water aside. Its wake is
 // strongest near hull speed and gone once the board is flying.
+function wakeFade(s, budgetM) {
+  return 1 - (rideOdoM - s.atM + (rideClockS - s.t) * 0.8) / budgetM;
+}
+
 function hullWakeFade(s) {
-  return 1 - (rideOdoM - s.atM + (rideClockS - s.t) * 0.8) / HULL_WAKE_FADE_M;
+  return wakeFade(s, HULL_WAKE_FADE_M);
+}
+
+function railRippleFade(s) {
+  return wakeFade(s, RAIL_RIPPLE_FADE_M);
 }
 
 function stepHullWake(foil, speedMs, ppm) {
@@ -5631,12 +5641,12 @@ function drawRailWake() {
 // transverse crests arc across between the arms one wavelength apart.
 const KELVIN_TAN = Math.tan(19.47 * Math.PI / 180);
 const CREST_TURN = 55 * Math.PI / 180;
-function drawDisplacementWake(samples, originM, sidesOf, transverse) {
+function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hullWakeFade) {
   if (!samples.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   let lastCrossing = null;
   for (const s of samples) {
-    const fade = hullWakeFade(s);
+    const fade = fadeOf(s);
     if (fade <= 0) continue;
     const age = rideClockS - s.t;
     const spread = originM + KELVIN_TAN * Math.max(s.v, 0.6) * age;
@@ -5681,7 +5691,7 @@ function drawHullWake() {
 
 function drawRailRipple() {
   // An edge, not a hull: the fan starts at the contact and only on the low side.
-  drawDisplacementWake(railRipple, 0.05, (s) => [s.side || 1], false);
+  drawDisplacementWake(railRipple, 0.05, (s) => [s.side || 1], false, railRippleFade);
 }
 
 // The part of the mast above the water, from the waterline up to the deck.
