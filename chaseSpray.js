@@ -1,16 +1,37 @@
 ////////////////////////////////////////////////////////////
 // chaseSpray.js — the sheet of spray the mast throws up at speed.
 //
-// Droplets leave the mast at the waterline in two thin fans, one off each
-// side, and fly ballistic arcs while the board runs away from them. Only
-// the forward speed is true to the world; height and sideways throw use the
-// craft's draw scale so the spray sits in proportion to the 2× board.
-// Positions are world pixels for x/y and draw-scale metres for z.
+// Water climbs the mast's leading edge and leaves along the trailing edge.
+// The sheet leans with the mast. At full speed it reaches about halfway from
+// the waterline to the board, and it is shorter below that. Droplets then
+// fly ballistic arcs while the board runs away from them. The rail and the
+// wing tip keep their own sheets. Only the forward speed is true to the
+// world; height and sideways throw use the craft's draw scale so the spray
+// sits in proportion to the 2× board. Positions are world pixels for x/y
+// and draw-scale metres for z.
 ////////////////////////////////////////////////////////////
 
 export const SPRAY_MAX = 15000;
 const GRAVITY = 9.81;
 const DRAG = 1.1;
+// The sheet starts with the rest of the spray and tops out at half the
+// water-to-board mast once the rider is at a full foil speed.
+const SHEET_ON_KMH = 14;
+const SHEET_FULL_KMH = 50;
+export const MAST_SHEET_FULL = 0.5;
+
+/** How far up the water-to-board mast the sheet reaches, 0 to 0.5. */
+export function mastClimb(speedMs) {
+  const kmh = Math.max(0, speedMs) * 3.6;
+  const t = Math.max(0, Math.min(1, (kmh - SHEET_ON_KMH) / (SHEET_FULL_KMH - SHEET_ON_KMH)));
+  return MAST_SHEET_FULL * t;
+}
+
+/** A point on the mast, `u` of the way from the waterline toward the board. */
+export function mastSheetOffset(sideM, upM, u) {
+  const t = Math.max(0, u);
+  return { lateral: sideM * t, up: upM * t };
+}
 
 function makeCloud() {
   return {
@@ -67,6 +88,40 @@ function emit(cloud, budget, f, at) {
     const sizeK = at.size > 0 ? at.size : 1;
     cloud.life[i] = (mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7) * lifeK;
     cloud.size[i] = (mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03) * sizeK;
+    cloud.mist[i] = mist ? 1 : 0;
+  }
+  return Math.min(budget, 1);
+}
+
+// Mast sheet: born on the trailing edge, from the waterline up `climb` of
+// the way to the board, leaving along the mast rather than straight up.
+function emitMast(cloud, budget, f, at) {
+  const climb = Math.max(0, Math.min(MAST_SHEET_FULL, at.climb));
+  const sideM = at.sideM;
+  const upM = at.upM;
+  const len = Math.hypot(sideM, upM) || 1;
+  const ux = sideM / len;
+  const uz = upM / len;
+  while (budget >= 1 && cloud.count < SPRAY_MAX) {
+    budget -= 1;
+    const i = cloud.count++;
+    const mist = Math.random() < 0.14;
+    const along = mastSheetOffset(sideM, upM, Math.random() * climb);
+    const thick = (Math.random() - 0.5) * 0.05;
+    const aft = (at.aftM || 0) + Math.random() * 0.04;
+    const fwd = f.v * (0.1 + Math.random() * 0.25);
+    const climbV = (0.6 + Math.random() * 1.4) * f.k;
+    const out = (Math.random() < 0.5 ? -1 : 1) * f.v * (0.015 + Math.random() * 0.04) * f.k;
+    const lateral = along.lateral + thick;
+    cloud.x[i] = at.x + (f.rx * lateral - f.fx * aft) * f.ppm;
+    cloud.y[i] = at.y + (f.ry * lateral - f.fy * aft) * f.ppm;
+    cloud.z[i] = Math.max(0.01, along.up);
+    cloud.vx[i] = (f.fx * fwd + f.rx * (climbV * ux + out)) * f.ppm;
+    cloud.vy[i] = (f.fy * fwd + f.ry * (climbV * ux + out)) * f.ppm;
+    cloud.vz[i] = (mist ? climbV * 0.55 : climbV) * uz;
+    cloud.age[i] = 0;
+    cloud.life[i] = mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7;
+    cloud.size[i] = mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03;
     cloud.mist[i] = mist ? 1 : 0;
   }
   return Math.min(budget, 1);
@@ -140,12 +195,23 @@ function stepCloud(cloud, dt, src) {
   } else {
     cloud.railCarry = 0;
   }
-  cloud.carry = emit(cloud, cloud.carry + speedUp * foil * 2600 * step, frame, {
-    x: src.x, y: src.y,
-    from: -src.chordM, span: src.chordM * 1.4,
-    leftOdds: 0.5 + Math.sin(lean) * 0.35,
-    throwOut: 0.4, throwUp: 1
-  });
+  const mast = src.mast;
+  if (mast && mast.upM > 0.02) {
+    cloud.carry = emitMast(cloud, cloud.carry + speedUp * foil * 2600 * step, frame, {
+      x: src.x, y: src.y,
+      sideM: mast.sideM || 0,
+      upM: mast.upM,
+      climb: mastClimb(v),
+      aftM: mast.aftM || 0
+    });
+  } else {
+    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * 2600 * step, frame, {
+      x: src.x, y: src.y,
+      from: -src.chordM, span: src.chordM * 1.4,
+      leftOdds: 0.5 + Math.sin(lean) * 0.35,
+      throwOut: 0.4, throwUp: 1
+    });
+  }
   // A wing tip out of the water cuts a smaller sheet, thrown mostly away
   // from the board.
   const tip = src.tip;

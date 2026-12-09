@@ -5608,6 +5608,17 @@ function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
 // spray is left alone. Span is the visual mid-rail, at the draw scale,
 // so it sits on the board rather than on the mast.
 const RAIL_SPRAY_SPAN_M = 1.6 * 0.75 * CRAFT_DRAW_SCALE;
+// The mast sheet climbs the trailing edge toward the board. `sideM`/`upM`
+// are the waterline-to-deck span at the draw scale, so a climb of 0.5 stops
+// halfway and leaves the upper mast clear.
+function mastSheet(stance) {
+  return {
+    sideM: stance.deckSideM - stance.waterSideM,
+    upM: Math.max(0, stance.deckM),
+    aftM: MAST_CHORD_M * 0.5
+  };
+}
+
 function railSpraySource(stance, leanDeg, liftM, x, y, worldHeading) {
   const gain = railSprayGain(Math.abs(leanDeg));
   if (gain <= 0 || liftM < BOARD_LIFT_M * 0.98) return null;
@@ -5657,6 +5668,7 @@ function stepWakes(dt) {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
     rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading),
     tip
   });
@@ -5689,6 +5701,7 @@ function stepReplaySpray(dt) {
     ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
     rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading),
     tip
   });
@@ -5729,6 +5742,7 @@ function stepGhostSpray(dt) {
     ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
     rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading),
     tip
   });
