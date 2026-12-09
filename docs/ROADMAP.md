@@ -126,9 +126,26 @@ Race zoom is an edge dead-zone follow camera. Chase eases behind the rider and t
 
 ## Milestone: gamepad camera
 
-The pad already steers and throttles. The camera is still the **Z** cycle, plus Triangle, which calls `cycleZoomStop`. The right stick does not orbit.
+Landed with Claude on 10 December 2026. Tested with a simulated pad in Chrome; not yet checked with a real pad in Safari.
 
-### What the buttons do now
+### What changed
+
+| Control | Index | Now |
+|---|---|---|
+| Left stick X | axis 0 | Lean |
+| Left stick click | button 10 | Rail turn, same as Shift |
+| Right stick X | axis 2 | Orbits the chase camera round the board, `PAD_ORBIT_RATE` 2.4 rad/s at full stick. Pushing right swings the view right |
+| Right stick Y | axis 3 | Up climbs, down descends, `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
+| Right stick click | button 11 | Back to `PAD_CHASE_DEFAULT` (20 m behind, 5 m above, straight behind) and the chase stop |
+| L1, R1 | buttons 4, 5 | Zoom in and out through the Z stops, like a pinch. R1 at 5 km opens the globe. In the customizer they still switch boards |
+
+- `padChase` is null until the right stick moves or clicks. From then chase uses that pose at every speed (`padChaseSettings`), with the look tilt set so the board sits `PAD_BOARD_BELOW_DEG` (4°) below the middle of the screen. Editing **V Camera** sets it back to null.
+- The orbit is added to the heading the chase camera turns to, and to the flight's landing bearing. The follow lag scales with the cosine of the orbit, so from the side or the front the board stays centred instead of drifting off the screen.
+- The right stick does nothing outside the chase stop, during a flight, on the globe, or in the customizer.
+
+What was there before is below.
+
+### What the buttons did before
 
 Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
 
@@ -148,7 +165,7 @@ Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
 
 Dead zone on a stick is 0.15 (`PAD_STICK_DEAD`). The face buttons are ignored while the globe is open (`pollPadButtons` returns immediately when `atlas.open`).
 
-### What to build
+### What was asked
 
 - Left stick keeps steering. Take the right stick out of `racingPad`'s lean.
 - Right stick orbits the camera and changes its altitude. The chase view stays at the pose that stick last set, instead of springing back to the speed blend on every frame.

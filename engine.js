@@ -2036,11 +2036,12 @@ function stepRideFlight() {
     // Land on the live pose even if it moved since the flight was planned.
     D *= Math.pow(pose.distance / (Math.exp(fl.lnM1) * f * ppm), k);
     pitch = pose.pitch * k;
-    bearing = FLAT_BEARING + angleDelta(FLAT_BEARING, heading) * k;
+    const landHd = heading + chaseOrbit();
+    bearing = FLAT_BEARING + angleDelta(FLAT_BEARING, landHd) * k;
     const ahead = Math.max(0, D * Math.sin(pitch) - pose.behindM * ppm);
     const mid = boardMiddle(pos.x, pos.y, heading);
-    const cx = mid.x + Math.cos(heading) * ahead;
-    const cy = mid.y + Math.sin(heading) * ahead;
+    const cx = mid.x + Math.cos(landHd) * ahead;
+    const cy = mid.y + Math.sin(landHd) * ahead;
     lx = fl.look0.x + (cx - fl.look0.x) * k;
     ly = fl.look0.y + (cy - fl.look0.y) * k;
     pRef = pose.pitch;
@@ -3299,8 +3300,9 @@ function swingThroughFlat(dt) {
   return dt - need;
 }
 
-// DualShock and other standard gamepads. Either stick's sideways axis sets
-// the lean, and either trigger is the throttle, so the pad works in either hand.
+// DualShock and other standard gamepads. The left stick's sideways axis
+// sets the lean and its click is the rail turn. Either trigger is the
+// throttle. The right stick is the camera (stepPadCamera).
 const PAD_STICK_DEAD = 0.15;
 const PAD_TRIGGER_DEAD = 0.04;
 
@@ -3332,16 +3334,14 @@ function racingPad() {
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
     connected = true;
-    for (const raw of [pad.axes[0], pad.axes[2]]) {
-      const x = padStick(raw);
-      if (Math.abs(x) > Math.abs(steer)) {
-        steer = x;
-        steerOn = true;
-      }
+    const x = padStick(pad.axes[0]);
+    if (Math.abs(x) > Math.abs(steer)) {
+      steer = x;
+      steerOn = true;
     }
     throttle = Math.max(throttle, padTrigger(pad.buttons[6]), padTrigger(pad.buttons[7]));
-    // The click under either stick. Tilting still only sets the lean.
-    rail = rail || padButtonDown(pad.buttons[10]) || padButtonDown(pad.buttons[11]);
+    // The click under the left stick, same as Shift.
+    rail = rail || padButtonDown(pad.buttons[10]);
   }
   return { steer, steerOn, throttle, rail, connected };
 }
@@ -3350,7 +3350,7 @@ let padThrottle = 0;
 
 // Face buttons and the d-pad, on the standard layout. DualShock names:
 // Cross is the bottom button, Circle the right, Square the left, Triangle the top.
-const padDown = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, up: false, down: false, left: false, right: false };
+const padDown = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
 let padNudgeAt = 0;
 
 function pollPadButtons(dt) {
@@ -3359,7 +3359,7 @@ function pollPadButtons(dt) {
     padNudgeAt = 0;
     return;
   }
-  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, up: false, down: false, left: false, right: false };
+  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -3373,6 +3373,7 @@ function pollPadButtons(dt) {
     now.triangle = now.triangle || on(3);
     now.l1 = now.l1 || on(4);
     now.r1 = now.r1 || on(5);
+    now.r3 = now.r3 || on(11);
     now.up = now.up || on(12);
     now.down = now.down || on(13);
     now.left = now.left || on(14);
@@ -3381,6 +3382,7 @@ function pollPadButtons(dt) {
   const rose = (name) => now[name] && !padDown[name];
   const pro = document.body.classList.contains('pro-open');
   if (rose('triangle')) cycleZoomStop(1);
+  if (rose('r3')) resetPadChase();
   if (rose('square') && !pro) setProRackOpen(true);
   if (pro && !proReverting) {
     if (rose('up')) cycleProSlider(-1);
@@ -3404,10 +3406,76 @@ function pollPadButtons(dt) {
     if (rose('circle')) revertProAndClose();
   } else if (!pro) {
     padNudgeAt = 0;
+    // L1 zooms in and R1 out, through the same stops as a pinch. Past 5 km,
+    // R1 climbs to the globe. In the customizer they still switch boards.
+    if (rose('l1')) nudgeZoomStop(-1);
+    if (rose('r1') && !nudgeZoomStop(1)) requestAtlas();
     if (rose('up')) toggleGhostLabel();
     if (rose('down')) toggleKeepCurrentGhost();
   }
   for (const key of Object.keys(padDown)) padDown[key] = now[key];
+}
+
+// The right stick flies the chase camera. Sideways orbits it round the
+// board, up and down raise and lower it, and it stays where the stick left
+// it at any speed. A click on that stick puts it back to PAD_CHASE_DEFAULT.
+// Until the stick is first used, chase keeps the speed blend in
+// chaseSettings (V Camera).
+const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
+const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
+const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
+const PAD_BOARD_BELOW_DEG = 4;
+let padChase = null;           // { behindM, heightM, orbit }
+
+function resetPadChase() {
+  padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  if (zoomStopIndex !== 0) {
+    zoomStopIndex = 0;
+    zoomHintUntil = performance.now() + 1800;
+    prefetchGeoTiles();
+  }
+}
+
+/** Radians the chase camera sits round from straight behind the board. */
+function chaseOrbit() {
+  return padChase ? padChase.orbit : 0;
+}
+
+function stepPadCamera(dt) {
+  if (atlas.open || camFlight || !isChaseZoom() || !(dt > 0)) return;
+  if (document.body.classList.contains('pro-open')) return;
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  let x = 0;
+  let y = 0;
+  for (const pad of list) {
+    if (!pad || !pad.connected) continue;
+    const px = padStick(pad.axes[2]);
+    const py = padStick(pad.axes[3]);
+    if (Math.abs(px) > Math.abs(x)) x = px;
+    if (Math.abs(py) > Math.abs(y)) y = py;
+  }
+  if (!x && !y) return;
+  if (!padChase) padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  // Pushing right swings the view to the right. Pushing up climbs.
+  padChase.orbit = angleDelta(0, padChase.orbit + x * PAD_ORBIT_RATE * dt);
+  const [lo, hi] = CHASE_LIMITS.heightM;
+  padChase.heightM = Math.max(lo, Math.min(hi, padChase.heightM * Math.exp(-y * PAD_CLIMB_RATE * dt)));
+}
+
+// The pad pose as chase settings: the same pose at every speed. The look
+// tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
+// at any height.
+function padChaseSettings() {
+  const { behindM, heightM } = padChase;
+  const toBoard = Math.atan2(heightM, Math.max(0.1, behindM)) * 180 / Math.PI;
+  const [lo, hi] = CHASE_LIMITS.lookDownDeg;
+  const look = Math.max(lo, Math.min(hi, toBoard - PAD_BOARD_BELOW_DEG));
+  return {
+    ...chaseSettings,
+    slowHeightM: heightM, fastHeightM: heightM,
+    slowBehindM: behindM, fastBehindM: behindM,
+    slowLookDownDeg: look, fastLookDownDeg: look
+  };
 }
 
 // Move the lean toward `target` degrees. Pushing further uses the rider's
@@ -3818,6 +3886,8 @@ function setChaseSettings(next) {
     merged.slowKmh = Math.max(CHASE_LIMITS.kmh[0], merged.fastKmh - 1);
   }
   chaseSettings = clampChaseSettings(merged);
+  // Editing the camera panel hands chase back to those settings.
+  padChase = null;
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
 }
 
@@ -3828,7 +3898,7 @@ function currentChasePose() {
   return chaseFraming(
     kmh,
     pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
-    chaseSettings,
+    padChase ? padChaseSettings() : chaseSettings,
     liftM
   );
 }
@@ -3951,10 +4021,11 @@ function updateFollowCamera(dt) {
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
   const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
-  viewBearing = easeAngle(viewBearing, chasing ? hd : FLAT_BEARING, dt, bearingTau);
+  const orbitHd = hd + (focus ? 0 : chaseOrbit());
+  viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
   stepHeadTilt(dt, chasing && !focus && pose.blend >= 1, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
-    const dir = focus ? hd : chaseLookDir(pose, hd);
+    const dir = focus ? hd : chaseLookDir(pose, orbitHd);
     // Aim from the eased tilt and distance, not their targets, so the eye
     // stays the chosen distance behind the board while a speed change eases
     // in. Aiming at the target pushed a first-person eye metres ahead of
@@ -3968,7 +4039,11 @@ function updateFollowCamera(dt) {
     const ly = mid.y + Math.sin(dir) * ahead;
     tx = w / 2 - lx * s;
     ty = h / 2 - ly * s;
-    tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose));
+    // The follow lag trails the camera behind the board. Swung round to the
+    // side or the front that trail would slide the board off the screen, so
+    // the camera holds on tighter the further it is from straight behind.
+    const fromBehind = Math.max(0.04, Math.cos(chaseOrbit()));
+    tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose)) * fromBehind;
     if (focus) introCamReturning = true;
   } else if (focus) {
     const look = Math.min(70, 28 / Math.max(0.25, s));
@@ -6615,6 +6690,7 @@ function gameLoop(timestamp) {
   lastTimestamp = timestamp;
   if (dt > 0.1) dt = 0.1;
   pollPadButtons(dt);
+  stepPadCamera(dt);
 
   const settleReveal = (rideOverlayPending && rideOverlayTo > rideOverlayFrom) || rideIntroPending;
   stepRideOverlay(timestamp);

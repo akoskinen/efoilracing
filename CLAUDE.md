@@ -50,20 +50,18 @@ Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws th
 - The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Keep `ZOOM_STOPS` as it is.
 - Known, older than this change: going from 5 km back to chase, the map shows as a floating patch against the sky for a moment while the camera tilts. The tilted tile range does not reach the horizon from that height.
 
-## Then: gamepad camera
+## Just landed: gamepad camera (waiting for Antti's Safari check with a pad)
 
-Current mapping is in `racingPad` and `pollPadButtons` in `engine.js`. Either stick steers. Either stick click is the rail turn. L1 and R1 switch boards only while the customizer is open. Triangle cycles **Z**.
+In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are in the roadmap under "Milestone: gamepad camera".
 
-Build this:
-
-- Left stick steers. The right stick leaves the lean path.
-- Right stick orbits the camera and sets its altitude. That pose stays as the chase view.
-- Right-stick click (button 11) returns to a default chase **20 m behind and 5 m above**. That is not today's fast pose in `CHASE_DEFAULTS` (15 m behind, 8.4 m above). Left-stick click (button 10) stays the rail turn.
-- L1 zooms in, R1 zooms out. L1 and R1 are the customizer's board switch today. Keep that shortcut while the customizer is open, unless Antti says to drop it.
+- Left stick steers, and its click (button 10) is the rail turn. The right stick no longer leans.
+- Right stick sideways orbits the chase camera round the board. Up climbs, down descends. Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
+- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
+- L1 zooms in and R1 out through the Z stops, like a pinch. R1 past 5 km opens the globe. In the customizer, L1 and R1 still switch boards.
 
 ## How to work
 
-- One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in, waiting for Antti's Safari check. The gamepad camera is next. The scroll direction and the zoom floor are already in. Leave them.
+- One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
 - Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.
