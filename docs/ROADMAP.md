@@ -64,7 +64,7 @@ Still worth a Safari pass: the listener returns unless the atlas is open and `at
 
 ### Planet to chase is one flight
 
-Landed with Claude on 9 December 2026. Not yet checked in Safari.
+Landed with Claude on 9 December 2026. Antti checked it in Safari on 10 December: the hand-over feels right.
 
 The globe and the ride camera share one number: ground metres per screen pixel at the middle of the screen. A flight eases the logarithm of that number on a single sine curve (`flightAt` in `engine.js`, about 600 ms per e-fold, 2.6 to 8 s in all). Above the seam the globe draws it. Below the seam the ride camera does.
 
@@ -98,7 +98,7 @@ The top-down views are a different drawing of the board, at a different size. Th
 
 **Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The HUD label is the *next* stop, so "Z · race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
 
-The middle stop in code is **1 km** (`id: 'km1'`, `meters: 1000`). The milestone as described says **2 km** and 5 km. When this is built, decide whether that middle stop moves from 1 km to 2 km. Do not rename it silently.
+The middle stop is **1 km** (`id: 'km1'`, `meters: 1000`), and it stays 1 km. Antti confirmed that on 10 December 2026; an earlier description said 2 km by mistake.
 
 `CRAFT_DRAW_SCALE` is `2`. The chase mesh is drawn at twice life size. `chaseBoard3d.js` says the glTF is authored that way: 1 unit is 1 metre at the 2× chase scale, for a 1.60 × 0.60 m deck, 85 cm of mast, and a 45 cm front wing. Stance lengths in `engine.js` (`MAST_M`, `BOARD_LENGTH_M`, and the rest) are already multiplied by that 2.
 

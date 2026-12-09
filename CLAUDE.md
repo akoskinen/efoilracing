@@ -38,7 +38,7 @@ Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude
 
 Antti confirmed both in Safari.
 
-**The planet-to-chase flight is in, waiting for Antti's Safari check.** One eased curve runs from orbit to the chase pose and back. The globe draws it down to a straight-down view 5 km across, then the ride camera takes over with the same picture and tips into chase. **T** in a ride rises the same way. The 5 km "Race <name>?" dialog is built. Details and the constants are in the roadmap under "Planet to chase is one flight". If Antti reports a jump, look at the seam first: the wash, the tile readiness check, and the city mesh fade.
+**The planet-to-chase flight is in. Antti checked it in Safari on 10 December 2026 and the hand-over feels right.** One eased curve runs from orbit to the chase pose and back. The globe draws it down to a straight-down view 5 km across, then the ride camera takes over with the same picture and tips into chase. **T** in a ride rises the same way. The 5 km "Race <name>?" dialog is built. Details and the constants are in the roadmap under "Planet to chase is one flight". If Antti reports a jump, look at the seam first: the wash, the tile readiness check, and the city mesh fade.
 
 ## Then: one camera, board at real size
 
@@ -46,7 +46,7 @@ The top-down views draw a different board at a different size. Remove that. Chas
 
 - `CRAFT_DRAW_SCALE` is `2`. The Lift X mesh in `chaseBoard3d.js` is authored at that 2× scale (1 unit is 1 metre at 2×). Make the board 1:1, and change every stance, spray, and wake length that multiplies by that constant in the same change. A 1:1 board with 2× spray will sit off the mast.
 - `cameraIsFlat()` draws a flat marker through `withWorldMarker`. `boardViewBlend()` eases between that marker and the 2× mesh. Both go away. The mesh is the board in every view.
-- The **Z** cycle in code is chase → race zoom → **1 km** → 5 km → chase. Antti described the middle stop as **2 km**. Ask him which altitude that stop should be before you change `ZOOM_STOPS`. Do not rename 1 km to 2 km on your own.
+- The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Antti confirmed 1 km on 10 December 2026; the earlier "2 km" was a slip. Keep `ZOOM_STOPS` as it is.
 - The planet-to-chase move above is this same camera pulled out, not a second system.
 
 ## Then: gamepad camera
@@ -62,7 +62,7 @@ Build this:
 
 ## How to work
 
-- One milestone at a time. The planet-to-chase flight is in; after Antti's Safari check, the next milestone is one camera with the board at real size. The scroll direction and the zoom floor are already in. Leave them.
+- One milestone at a time. The planet-to-chase flight is in and checked. The next milestone is one camera with the board at real size. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
 - Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.
