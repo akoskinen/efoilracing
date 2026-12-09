@@ -28,7 +28,7 @@ Leave this alone unless a bug in it is reported again.
 
 [docs/MILESTONE-6.md](docs/MILESTONE-6.md) describes an older flat map. The screen is the globe in `globe.js` now. Do not "restore" that note.
 
-## Do this next: the dive into a course
+## Just landed: the globe zoom and the dive into a course
 
 Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude). Do not flip the wheel sign again, and do not remove the zoom floor.
 
@@ -36,13 +36,9 @@ Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude
 - The world view rests at zoom 2.35, but the camera already stops pulling back around zoom 3.6 to 4.7, depending on canvas height. Zoom spent below that drew the same picture, so the first scrolls looked dead until a marker dive climbed past it. `clampViewZoom` / `farthestZoom` in `globe.js` hold the view at that floor. `drawAtlas` lifts an idle view up to the floor once the globe has drawn.
 - Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not cancel the flight. A later wheel still sets `atlas.anim = null` and takes over.
 
-Antti should confirm those two in Safari. The open globe work is the flight itself.
+Antti confirmed both in Safari.
 
-**The flight from the planet down to the chase view is a cut, and it misbehaves as you get close to a course.** This needs a real pass on a track, in Safari, not a screenshot of the world view. The end state is one camera from orbit all the way to chase, same water, same board. Today `diveToPreset` animates the globe, then `selectTrack` swaps to the ride renderer. **T** leaves chase by tilting up to a top-down picture and only then opening the globe.
-
-When the camera comes in to about a 5 km radius over a course, show a dialog asking whether to race the nearest track. That dialog is not built. A single-course marker still flies straight in today.
-
-Do not rebuild the chase camera while you are only tracing the close-in weirdness. The one-camera milestone below is how the seamless flight should be built.
+**The planet-to-chase flight is in, waiting for Antti's Safari check.** One eased curve runs from orbit to the chase pose and back. The globe draws it down to a straight-down view 5 km across, then the ride camera takes over with the same picture and tips into chase. **T** in a ride rises the same way. The 5 km "Race <name>?" dialog is built. Details and the constants are in the roadmap under "Planet to chase is one flight". If Antti reports a jump, look at the seam first: the wash, the tile readiness check, and the city mesh fade.
 
 ## Then: one camera, board at real size
 
@@ -66,7 +62,7 @@ Build this:
 
 ## How to work
 
-- One milestone at a time. The seamless planet-to-chase flight is the next thing to ship. The scroll direction and the zoom floor are already in. Leave them.
+- One milestone at a time. The planet-to-chase flight is in; after Antti's Safari check, the next milestone is one camera with the board at real size. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
 - Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.

@@ -62,22 +62,26 @@ Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treate
 
 Still worth a Safari pass: the listener returns unless the atlas is open and `atlas.globe !== false`, and it is bound on the canvas only.
 
-### The dive into a course is not one camera
+### Planet to chase is one flight
 
-Coming closer to a course does odd things. This needs a thorough pass on a real track, not a screenshot of the world view. The end state is one smooth move from the planet all the way down to the chase camera, with the same water and the same board the whole way.
+Landed with Claude on 9 December 2026. Not yet checked in Safari.
 
-Today it is two renderers and a cut:
+The globe and the ride camera share one number: ground metres per screen pixel at the middle of the screen. A flight eases the logarithm of that number on a single sine curve (`flightAt` in `engine.js`, about 600 ms per e-fold, 2.6 to 8 s in all). Above the seam the globe draws it. Below the seam the ride camera does.
 
-1. The globe is its own three.js scene (`globe.js`), blitted into the 2D canvas.
-2. Choosing a course runs `diveToPreset`. That animates the globe view to `atlasEffectiveZoomForTrack` (the ride camera's effective zoom, around the 160 m race view, not a fixed z12).
-3. When that animation finishes, `onDone` calls `selectTrack` and closes the atlas. The course mesh is loaded only then. The frame after that is the ride renderer, which starts in chase view, not on the picture the globe just showed.
-4. Leaving a ride with **T** does the reverse in pieces. `openAtlas` eases a pitched chase camera up until `cameraIsFlat()`, then `launchAtlasFlight` zooms that top-down picture out to the globe.
+- The seam is a straight-down view `SEAM_VIEW_M` (5 km) across. The earth is flat to well under a metre over 5 km and both renderers use Esri Web Mercator, so the globe and the ride draw the same picture there. `drawAtlas` brings in the ride's 0.32 wash as the globe comes down, so the brightness does not step.
+- Down (`startDive`, marker or the 5 km question or **T** on the globe): the globe pans to the start position first, done 70% of the way to the seam, then goes straight down. At the seam `landFlight` loads the course if needed, closes the atlas, and `stepRideFlight` drives the ride camera. It tips forward and turns to the board's heading as it descends, and it ends exactly on the chase pose (`currentChasePose`). The board stays drawn. The course intro (gates, buoys, racing line) starts once the camera has landed.
+- Up (**T** in a ride, `startLift`): the reverse. The camera flattens and turns north by 85% of the way to the seam, centred on the rider, while the course and HUD fade. `liftToGlobe` opens the globe at the same picture and the same curve continues out to the planet. The hand-over waits until the globe has its tiles (`globeTilesReady`), up to four times the seam height, so the screen does not go dark.
+- While a flight is in the ride part, **Z**, pinch stops, and **T** are ignored. On the globe a click does nothing during a flight. A drag or a wheel (after `ATLAS_WHEEL_GRACE_MS`) still takes over.
+- The Helsinki city mesh fades out between 1.2 and 3 km of eye height (`SHORE_FADE_FROM_M`, `SHORE_FADE_TO_M`). From higher up it was only coarse tiles cutting the water, and the globe it climbs into has no mesh. This also applies on the 5 km Z stop.
+- The pale grey sea with dark shapes on some Helsinki bays is Esri's winter photo (sea ice) at z12 to z15, on the globe and in the ride alike. It is not a rendering bug.
 
-A proposed step on the way down, not built: when the camera comes in to about a 5 km radius over a course, ask with a dialog whether to race the nearest track. Today there is no such question. A marker that covers one course flies straight in. A marker that still covers several layouts of the same spot opens the list, and the flight starts only after a choice. Tracks with no coordinates stay under **Layouts**.
+The 5 km question: once the globe's view is within `ATLAS_RACE_RADIUS_M` (5 km from the middle to the nearest edge) of a listed course, a dialog asks "Race <name>?" with **Race** and **Not now**. **Race** flies in from where the globe is. **Not now** is remembered for that course until the view zooms back out past twice the radius. One marker that is a single course still flies straight in, as decided.
+
+What this is not: the ride part is the existing chase camera, driven along a path, not the single camera of the next milestone. The board is still the flat marker until the tilt starts, then the 2x mesh. That goes with the milestone below.
 
 ### Other globe limits worth knowing
 
-- Coarse tiles are faceted. The ocean sphere sits at radius 0.94 so those facets do not show the ocean through the land. Finer tiles are drawn slightly proud of coarser ones so they win the depth test. If diamond holes come back, that radius and the per-zoom tile radius in `globe.js` are the place to look.
+- The globe camera now comes down to about 13 m (`NEAREST` in `globe.js`), not 1.02 earth radii (127 km). Every tile sits on the unit sphere and is drawn coarse to fine with no depth test (`renderOrder` is the zoom) and back faces culled, so a finer tile always covers the coarser one and the far side never paints over. Each tile's vertices are stored relative to its own centre to keep float precision at a few km. The ocean sphere at radius 0.94 is drawn first. `unprojectLatLng` uses the stable near root and `projectLatLng` only rejects points behind the eye; both used to give up below a few km.
 - Mercator imagery stops near ±85°. Each polar tile adds a flat fan to the pole using one rim texel, so the Arctic and Antarctic are a solid colour wedge, not a photo. That is acceptable until the camera is actually over the pole.
 - Drag follows the pointer, and a flick keeps the earth turning (`throwVelocity` / `coastView` in `globe.js`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.

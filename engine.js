@@ -24,7 +24,7 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import {
-  clampViewZoom, clampZoom, clusterPlaces, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  clampViewZoom, clampZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
@@ -1295,7 +1295,10 @@ let rideIntroPending = false;
 let rideIntroT0 = 0;
 let rideIntroFrame = null;
 let introCamReturning = false;
-let mapDepart = false;
+// The part of a planet-to-chase flight the ride camera draws (see camFlight below).
+let camFlight = null;
+// A flight lands on the board, so the board stays drawn while the course fades in.
+let rideIntroRiderOn = false;
 const rideHudEls = [
   document.getElementById('rideMeter'),
   document.getElementById('lapHistory'),
@@ -1315,6 +1318,7 @@ const atlasEls = {
   layoutsBtn: document.getElementById('atlasLayoutsBtn'),
   empty: document.getElementById('atlasEmpty'),
   confirm: document.getElementById('atlasConfirm'),
+  race: document.getElementById('atlasRace'),
   hint: document.getElementById('atlasHint')
 };
 const atlas = {
@@ -1329,7 +1333,8 @@ const atlas = {
   usedTouch: false,
   ignoreClickUntil: 0,
   concealing: false,
-  pendingFrom: null,
+  raceOffer: null,
+  raceDismissed: null,
   pointers: new Map(),
   pinchStartDist: 0,
   pinchFired: false,
@@ -1369,21 +1374,6 @@ function atlasViewLookingAt(lat, lng, zoom, screenX, screenY) {
   return { lat: ll.lat, lng: ll.lng, zoom };
 }
 
-function atlasEffectiveZoomForTrack(track) {
-  if (!hasGeo(track) || !canvas.width || !canvas.height) return 12.5;
-  const geo = track.geo;
-  const latRad = geo.origin.lat * Math.PI / 180;
-  let z = Math.round(Math.log2(156543.03392 * Math.cos(latRad) / 0.25));
-  z = Math.max(12, Math.min(19, z));
-  const m0 = latLngToWorldPx(geo.origin.lat, geo.origin.lng, z);
-  const ll1 = metersToLatLng(geo, 100, 0);
-  const m1 = latLngToWorldPx(ll1.lat, ll1.lng, z);
-  const mercPerM = Math.hypot(m1.x - m0.x, m1.y - m0.y) / 100;
-  const targetPpm = Math.min(canvas.width, canvas.height) / RACE_VIEW_METERS;
-  const scale = mercPerM > 0 ? targetPpm / mercPerM : 1;
-  return z + Math.log2(Math.max(0.02, scale));
-}
-
 /** Lat/lng the ride camera frames: start position, not the geo origin pin. */
 function atlasRideLookLatLng(track) {
   if (!hasGeo(track)) return null;
@@ -1392,18 +1382,6 @@ function atlasRideLookLatLng(track) {
     return metersToLatLng(track.geo, sp.x, sp.y);
   }
   return { lat: track.geo.origin.lat, lng: track.geo.origin.lng };
-}
-
-function cameraLookLatLng() {
-  if (hasGeo(currentTrack) && geoCanvasTransform && canvas.width) {
-    const s = followCam.scale || 1;
-    const wx = (canvas.width / 2 - followCam.tx) / s;
-    const wy = (canvas.height / 2 - followCam.ty) / s;
-    const merc = canvasToMercator(wx, wy);
-    return worldPxToLatLng(merc.x, merc.y, geoCanvasTransform.zoom);
-  }
-  if (hasGeo(currentTrack)) return atlasRideLookLatLng(currentTrack);
-  return { lat: ATLAS_WORLD.lat, lng: ATLAS_WORLD.lng };
 }
 
 function atlasZoomProgress(u, fromZoom, toZoom) {
@@ -1429,19 +1407,6 @@ function startAtlasFocusAnim({ lat, lng, fromZoom, toZoom, fromScreen, toScreen,
     onDone: onDone || null
   };
   prefetchAtlasStops(lat, lng, fromZoom, toZoom);
-}
-
-function cameraLatLngZoom() {
-  if (hasGeo(currentTrack) && geoCanvasTransform) {
-    const look = cameraLookLatLng();
-    const scale = (geoCanvasTransform.scale || 1) * (followCam.scale || 1);
-    return {
-      lat: look.lat,
-      lng: look.lng,
-      zoom: geoCanvasTransform.zoom + Math.log2(Math.max(0.02, scale))
-    };
-  }
-  return { ...ATLAS_WORLD };
 }
 
 function listedTrackPresets() {
@@ -1515,7 +1480,10 @@ function pinOpacity(pin, index, now) {
     : index * 0.04;
   let a = Math.max(0, Math.min(1, (t - start) / 0.55));
   // A flight into a course hides the dots. Fitting a cluster keeps them.
-  if (atlas.anim?.onDone && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
+  const fl = atlas.anim?.flight;
+  if (fl) {
+    if (fl.dir === 'down') a *= 1 - Math.min(1, (now - fl.t0) / fl.dur / fl.uPan);
+  } else if (atlas.anim?.onDone && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
     const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
     a *= 1 - atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   }
@@ -1566,12 +1534,13 @@ function hitAtlasPin(sx, sy) {
 }
 
 function atlasPinsInteractive() {
+  if (atlas.anim?.flight) return false;
   if (atlas.anim && atlas.anim.toZoom < atlas.anim.fromZoom - 0.2) return false;
   return atlas.pins.some((pin, i) => pinOpacity(pin, i, performance.now()) >= 0.4);
 }
 
 function atlasChromeTarget(el) {
-  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm'));
+  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace'));
 }
 
 function resetAtlasPointers() {
@@ -1691,6 +1660,7 @@ function rideOverlayEase(t) {
 
 function startRideReveal() {
   rideConcealDone = null;
+  rideIntroRiderOn = false;
   rideOverlay = 1;
   rideOverlayFrom = 1;
   rideOverlayTo = 1;
@@ -1766,6 +1736,8 @@ function stepRideOverlay(now) {
 
 function stepRideIntro(now) {
   if (!rideIntroActive) return;
+  // The course fades in once the camera has landed, not on the way down.
+  if (camFlight) return;
   if (rideIntroPending) {
     rideIntroPending = false;
     rideIntroT0 = now;
@@ -1800,7 +1772,7 @@ function getRideIntro(now) {
       turnFade: () => 0,
       turns: [],
       markers: 0,
-      rider: 0,
+      rider: rideIntroRiderOn ? 1 : 0,
       lineProg: 0,
       line: null,
       hud: 0
@@ -1816,7 +1788,7 @@ function getRideIntro(now) {
     : 0;
   const markersStart = turns.length ? lastTurnStart + RIDE_REVEAL_MS : turnStart;
   const markers = introFadeAt(age, markersStart);
-  const rider = markers;
+  const rider = rideIntroRiderOn ? 1 : markers;
   const hud = markers;
   const line = introFocusRacingLine();
   const lineStart = markersStart + RIDE_REVEAL_MS;
@@ -1852,6 +1824,7 @@ function setAtlasOpen(on) {
   atlasEls.empty.classList.remove('open');
   atlasEls.layoutsBtn.classList.remove('show');
   atlasEls.confirm.classList.remove('open');
+  hideAtlasRace();
   startRideReveal();
   if (rideSimPaused && !lapActive) resumeRideSim({ music: false });
 }
@@ -1890,64 +1863,313 @@ function keepRacingFromAtlasConfirm() {
   resumeRideSim({ music: true });
 }
 
-function beginAtlasWorldFlight() {
-  refreshAtlasChrome();
-  const from = atlas.pendingFrom || cameraLatLngZoom();
-  atlas.pendingFrom = null;
-  const center = atlasScreenCenter();
-  atlas.view = { ...from };
-  atlas.openedAt = performance.now();
-  startAtlasFocusAnim({
-    lat: from.lat,
-    lng: from.lng,
-    fromZoom: from.zoom,
-    toZoom: ATLAS_WORLD.zoom,
-    fromScreen: center,
-    toScreen: center
+// --- One camera from orbit to chase ---
+//
+// The globe and the ride share one number: ground metres per screen pixel at
+// the middle of the screen. A flight eases its logarithm from start to end on
+// one curve. Above the seam the globe draws it; below the seam the ride
+// camera does. At the seam the ride camera looks straight down at a view
+// SEAM_VIEW_M across, where the earth is flat to well under a metre, so the
+// two renderers draw the same picture and the hand-over is not a cut.
+// Below the seam the ride camera tips forward and turns to the board's
+// heading as it comes down, and ends exactly on the chase pose.
+const SEAM_VIEW_M = 5000;
+const SHORE_FADE_FROM_M = 1200;
+const SHORE_FADE_TO_M = 3000;
+const FLIGHT_MS_PER_E = 600;
+const FLIGHT_MIN_MS = 2600;
+const FLIGHT_MAX_MS = 8000;
+const EARTH_CIRCUMFERENCE_M = 40075016.686;
+// The globe asks whether to race the nearest course once its view is this
+// many metres from the middle to the nearest edge.
+const ATLAS_RACE_RADIUS_M = 5000;
+
+function globeMpp(view) {
+  return Math.cos(view.lat * Math.PI / 180) * EARTH_CIRCUMFERENCE_M / (256 * 2 ** view.zoom);
+}
+
+function globeZoomForMpp(lat, mpp) {
+  const c = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+  return Math.log2(c * EARTH_CIRCUMFERENCE_M / (256 * Math.max(1e-6, mpp)));
+}
+
+function seamMpp() {
+  return SEAM_VIEW_M / Math.max(1, Math.min(canvas.width, canvas.height));
+}
+
+function smoothUnit(t) {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * (3 - 2 * u);
+}
+
+function newFlight(m0, m1, extra) {
+  const lnM0 = Math.log(m0);
+  const lnM1 = Math.log(m1);
+  const dur = Math.max(FLIGHT_MIN_MS, Math.min(FLIGHT_MAX_MS, Math.abs(lnM1 - lnM0) * FLIGHT_MS_PER_E));
+  return { lnM0, lnM1, t0: performance.now(), dur, ...extra };
+}
+
+// Sine in-out: moves visibly from the first frames after a click or T, and
+// still starts and stops without a jerk. A cubic sat still for a second.
+function flightEase(u) {
+  return (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, u)))) / 2;
+}
+
+function flightAt(fl, now) {
+  const u = Math.max(0, Math.min(1, (now - fl.t0) / fl.dur));
+  const e = flightEase(u);
+  return { u, m: Math.exp(fl.lnM0 + (fl.lnM1 - fl.lnM0) * e) };
+}
+
+/** Time (0..1) at which the flight reaches ln(metres per pixel) `lnM`. */
+function flightUAt(fl, lnM) {
+  const span = fl.lnM1 - fl.lnM0;
+  if (Math.abs(span) < 1e-6) return 0;
+  const target = Math.max(0, Math.min(1, (lnM - fl.lnM0) / span));
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (flightEase(mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Ask for every globe tile `view` draws, ahead of the map they are for. */
+function requestGlobeTiles(view) {
+  for (const t of tilesForView(view, canvas.width, canvas.height)) {
+    requestGeoTile(t.z, t.x, t.y, t.z <= 2 ? -3 : -2);
+  }
+}
+
+/**
+ * The globe can take over from the ride once the whole-earth layer and most
+ * of the sharp tiles for this view are in. Until then it would draw a dark
+ * screen, so the ride keeps the picture a little longer.
+ */
+function globeTilesReady(view) {
+  let shell = true;
+  let sharp = 0;
+  let sharpOk = 0;
+  for (const t of tilesForView(view, canvas.width, canvas.height)) {
+    const ok = geoTileCache.get(geoTileKey(t.z, t.x, t.y))?.status === 'ok';
+    if (t.z <= 2) shell = shell && ok;
+    else {
+      sharp++;
+      if (ok) sharpOk++;
+    }
+  }
+  return shell && (sharp === 0 || sharpOk >= sharp * 0.6);
+}
+
+function riderLatLng() {
+  if (!hasGeo(currentTrack) || !geoCanvasTransform) return null;
+  const m = pixelToTrackMeters(pos.x, pos.y);
+  return metersToLatLng(currentTrack.geo, m.x, m.y);
+}
+
+/** Where a flight down ends: the chase pose, as metres per screen pixel. */
+function chaseEndMpp(select) {
+  const f = focalLength(canvas.height || 1);
+  if (!select) {
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    return currentChasePose().distance / (f * ppm);
+  }
+  // A new course starts at rest with the board on the water.
+  return chaseFraming(0, 1, chaseSettings, 0).distance / f;
+}
+
+/** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
+function startDive({ key, look, select }) {
+  resetAtlasPointers();
+  closeAtlasCards();
+  hideAtlasRace();
+  const seam = seamMpp();
+  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select), {
+    dir: 'down',
+    key,
+    select,
+    look,
+    fromLat: atlas.view.lat,
+    fromLng: atlas.view.lng,
+    lnSeam: Math.log(seam)
   });
+  // The pan is done well before the seam, so the course is centred while
+  // the zoom is still far out and the last part is straight down.
+  fl.uPan = fl.lnM0 > fl.lnSeam + 0.2
+    ? Math.max(0.15, flightUAt(fl, fl.lnM0 - 0.7 * (fl.lnM0 - fl.lnSeam)))
+    : 0.25;
+  atlas.spin = null;
+  atlas.anim = {
+    flight: fl,
+    t0: fl.t0,
+    dur: fl.dur,
+    fromZoom: atlas.view.zoom,
+    toZoom: globeZoomForMpp(look.lat, seam),
+    onDone: null
+  };
+  prefetchAtlasStops(look.lat, look.lng, atlas.view.zoom, atlas.anim.toZoom);
+}
+
+/** Globe part of a flight. Hands over to the ride camera at the seam. */
+function stepAtlasFlight(now) {
+  const fl = atlas.anim.flight;
+  const { u, m } = flightAt(fl, now);
+  if (fl.dir === 'up') {
+    atlas.view = { lat: fl.look.lat, lng: fl.look.lng, zoom: globeZoomForMpp(fl.look.lat, m) };
+    if (u >= 1) atlas.anim = null;
+    return;
+  }
+  const P = atlasEaseInOut(Math.min(1, u / fl.uPan));
+  const lat = fl.fromLat + (fl.look.lat - fl.fromLat) * P;
+  const lng = lerpLng(fl.fromLng, fl.look.lng, P);
+  atlas.view = { lat, lng, zoom: globeZoomForMpp(lat, m) };
+  if (P >= 1 && (Math.log(m) <= fl.lnSeam || u >= 1)) landFlight(fl, m);
+}
+
+function landFlight(fl, m) {
+  if (fl.select) selectTrack(fl.key);
+  zoomStopIndex = 0;
+  camFlight = {
+    ...fl,
+    lnSeam: Math.log(m),
+    look0: { x: pos.x, y: pos.y }
+  };
+  setAtlasOpen(false);
+  rideIntroRiderOn = true;
+  stepRideFlight();
+}
+
+/** Leave the ride for the globe: rise from wherever the camera is. */
+function startLift() {
+  const look = riderLatLng();
+  if (!look) return false;
+  const h = canvas.height || 1;
+  const f = focalLength(h);
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const cam = viewCamera();
+  const seam = seamMpp();
+  const world = globeMpp({ lat: look.lat, zoom: farthestZoom(look.lat, h) });
+  camFlight = newFlight(cam.D / (f * ppm), world, {
+    dir: 'up',
+    lnSeam: Math.log(seam),
+    p0: { lx: cam.lx, ly: cam.ly, pitch: viewPitch, bearing: viewBearing }
+  });
+  // The course and the HUD fade as the camera rises.
+  startRideConceal();
+  const seamZoom = globeZoomForMpp(look.lat, seam);
+  camFlight.seamView = { lat: look.lat, lng: look.lng, zoom: seamZoom };
+  requestGlobeTiles(camFlight.seamView);
+  prefetchAtlasStops(look.lat, look.lng, seamZoom, farthestZoom(look.lat, h));
+  return true;
+}
+
+function liftToGlobe(m) {
+  const fl = camFlight;
+  camFlight = null;
+  const look = riderLatLng() || { lat: ATLAS_WORLD.lat, lng: ATLAS_WORLD.lng };
+  refreshAtlasChrome();
+  atlas.view = { lat: look.lat, lng: look.lng, zoom: globeZoomForMpp(look.lat, m) };
+  atlas.openedAt = performance.now();
+  atlas.spin = null;
+  atlas.anim = {
+    flight: { ...fl, look },
+    t0: fl.t0,
+    dur: fl.dur,
+    fromZoom: atlas.view.zoom,
+    toZoom: farthestZoom(look.lat, canvas.height || 1),
+    onDone: null
+  };
   setAtlasOpen(true);
 }
 
-function launchAtlasFlight() {
-  mapDepart = false;
-  const from = cameraLatLngZoom();
-  atlas.pendingFrom = from;
-  prefetchAtlasStops(from.lat, from.lng, from.zoom, ATLAS_WORLD.zoom);
-  beginAtlasWorldFlight();
+/** Ride part of a flight. Called in place of the follow camera. */
+function stepRideFlight() {
+  const fl = camFlight;
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!fl || !w || !h) return;
+  const { u, m } = flightAt(fl, performance.now());
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const f = focalLength(h);
+  let D = m * f * ppm;
+  let pitch;
+  let bearing;
+  let lx;
+  let ly;
+  let pRef;
+  let done = false;
+  if (fl.dir === 'down') {
+    const span = fl.lnSeam - fl.lnM1;
+    const v = span > 0.05 ? Math.max(0, Math.min(1, (fl.lnSeam - Math.log(m)) / span)) : u;
+    // 0 straight down at the seam, 1 on the chase pose.
+    const k = smoothUnit((v - 0.1) / 0.9);
+    const pose = currentChasePose();
+    // Land on the live pose even if it moved since the flight was planned.
+    D *= Math.pow(pose.distance / (Math.exp(fl.lnM1) * f * ppm), k);
+    pitch = pose.pitch * k;
+    bearing = FLAT_BEARING + angleDelta(FLAT_BEARING, heading) * k;
+    const ahead = Math.max(0, D * Math.sin(pitch) - pose.behindM * ppm);
+    const mid = boardMiddle(pos.x, pos.y, heading);
+    const cx = mid.x + Math.cos(heading) * ahead;
+    const cy = mid.y + Math.sin(heading) * ahead;
+    lx = fl.look0.x + (cx - fl.look0.x) * k;
+    ly = fl.look0.y + (cy - fl.look0.y) * k;
+    pRef = pose.pitch;
+    done = u >= 1;
+  } else {
+    const span = fl.lnSeam - fl.lnM0;
+    const v = span > 0.05 ? Math.max(0, Math.min(1, (Math.log(m) - fl.lnM0) / span)) : Math.min(1, u * 4);
+    // 0 on the starting pose, 1 straight down over the board at the seam.
+    const k = smoothUnit(v / 0.85);
+    pitch = fl.p0.pitch * (1 - k);
+    bearing = fl.p0.bearing + angleDelta(fl.p0.bearing, FLAT_BEARING) * k;
+    lx = fl.p0.lx + (pos.x - fl.p0.lx) * k;
+    ly = fl.p0.ly + (pos.y - fl.p0.ly) * k;
+    pRef = fl.p0.pitch;
+    // Past the seam the ride keeps drawing (straight down, still rising)
+    // until the globe has its tiles, for up to four times the seam height.
+    const ready = globeTilesReady(fl.seamView) || Math.log(m) >= fl.lnSeam + Math.log(4);
+    if (k >= 1 && ((Math.log(m) >= fl.lnSeam - 0.02 && ready) || u >= 1)) {
+      pitch = 0;
+      bearing = FLAT_BEARING;
+      done = true;
+    }
+  }
+  // Flat views draw at scale f / D; the chase view at 1. Move between them
+  // with the tilt, so markers keep their size through the change.
+  const sExp = pRef > 1e-3 ? Math.max(0, Math.min(1, 1 - pitch / pRef)) : 1;
+  const s = Math.pow(Math.min(1, f / D), sExp);
+  followCam.scale = s;
+  followCam.tx = w / 2 - lx * s;
+  followCam.ty = h / 2 - ly * s;
+  viewPitch = pitch;
+  viewDistance = D;
+  viewBearing = bearing;
+  resetHeadTilt();
+  if (!done) return;
+  if (fl.dir === 'down') {
+    camFlight = null;
+  } else {
+    liftToGlobe(m);
+  }
 }
 
 function openAtlas({ immediate } = {}) {
-  if (atlas.open || atlas.concealing || mapDepart) return;
+  if (atlas.open || atlas.concealing || camFlight) return;
   hideAtlasConfirm();
-  if (immediate) {
-    refreshAtlasChrome();
-    atlas.view = { ...ATLAS_WORLD };
-    atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
-    rideOverlay = 0;
-    rideOverlayFrom = 0;
-    rideOverlayTo = 0;
-    rideOverlayT0 = 0;
-    rideConcealDone = null;
-    setRideHudOpacity(0);
-    setAtlasOpen(true);
-    return;
-  }
-  // Stay on the ride picture. A pitched chase view eases up to the same
-  // top-down frame, then the atlas zooms out from that exact lat/lng/zoom.
-  // Fading the ground out first was a cut, worst from the chase camera.
-  if (cameraIsFlat()) {
-    launchAtlasFlight();
-    return;
-  }
-  mapDepart = true;
-  const from = cameraLatLngZoom();
-  prefetchAtlasStops(from.lat, from.lng, from.zoom, ATLAS_WORLD.zoom);
-}
-
-function stepMapDepart() {
-  if (!mapDepart || atlas.open) return;
-  if (!cameraIsFlat()) return;
-  launchAtlasFlight();
+  if (!immediate && startLift()) return;
+  refreshAtlasChrome();
+  atlas.view = { ...ATLAS_WORLD };
+  atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
+  rideOverlay = 0;
+  rideOverlayFrom = 0;
+  rideOverlayTo = 0;
+  rideOverlayT0 = 0;
+  rideConcealDone = null;
+  setRideHudOpacity(0);
+  setAtlasOpen(true);
 }
 
 function closeAtlas() {
@@ -1955,25 +2177,17 @@ function closeAtlas() {
   hideAtlasConfirm();
   closeAtlasCards();
   resetAtlasPointers();
-  const to = cameraLatLngZoom();
-  if (!hasGeo(currentTrack)) {
+  hideAtlasRace();
+  const look = riderLatLng();
+  if (!look) {
     setAtlasOpen(false);
     return;
   }
-  const pin = atlasLatLngToScreen(to.lat, to.lng, atlas.view);
-  startAtlasFocusAnim({
-    lat: to.lat,
-    lng: to.lng,
-    fromZoom: atlas.view.zoom,
-    toZoom: to.zoom,
-    fromScreen: pin,
-    toScreen: atlasScreenCenter(),
-    onDone: () => setAtlasOpen(false)
-  });
+  startDive({ key: currentTrackKey, look, select: false });
 }
 
 function requestAtlas() {
-  if (atlas.concealing || mapDepart) return;
+  if (atlas.concealing || camFlight) return;
   if (atlas.open) {
     closeAtlas();
     return;
@@ -1998,19 +2212,55 @@ function diveToPreset(preset) {
     setAtlasOpen(false);
     return;
   }
-  const fromScreen = atlasLatLngToScreen(look.lat, look.lng, atlas.view);
-  startAtlasFocusAnim({
-    lat: look.lat,
-    lng: look.lng,
-    fromZoom: atlas.view.zoom,
-    toZoom: atlasEffectiveZoomForTrack(track),
-    fromScreen,
-    toScreen: atlasScreenCenter(),
-    onDone: () => {
-      selectTrack(key);
-      setAtlasOpen(false);
+  startDive({ key, look, select: true });
+}
+
+// --- "Race this course?" once the globe is close to one ---
+function nearestAtlasPreset(view, withinM) {
+  let best = null;
+  let bestD = withinM;
+  for (const place of atlasPlaces()) {
+    const d = haversineMeters(place, view);
+    if (d < bestD) {
+      bestD = d;
+      best = place.preset;
     }
-  });
+  }
+  return best;
+}
+
+function showAtlasRace(preset) {
+  const el = atlasEls.race;
+  if (!el) return;
+  if (atlas.raceOffer?.id !== preset.id) {
+    const text = document.getElementById('atlasRaceText');
+    if (text) text.textContent = `Race ${preset.name || 'this course'}?`;
+  }
+  atlas.raceOffer = preset;
+  el.classList.add('open');
+}
+
+function hideAtlasRace() {
+  atlas.raceOffer = null;
+  atlasEls.race?.classList.remove('open');
+}
+
+function updateAtlasRaceOffer() {
+  if (!atlasEls.race) return;
+  const radius = Math.min(canvas.width, canvas.height) * globeMpp(atlas.view) / 2;
+  // Zooming back out clears a "not now", so coming in again asks again.
+  if (radius > ATLAS_RACE_RADIUS_M * 2) atlas.raceDismissed = null;
+  const busy = atlas.anim || atlas.selectedKey || atlasEls.layouts.classList.contains('open');
+  if (busy || radius > ATLAS_RACE_RADIUS_M * (atlas.raceOffer ? 1.2 : 1)) {
+    if (atlas.raceOffer) hideAtlasRace();
+    return;
+  }
+  const preset = nearestAtlasPreset(atlas.view, radius * 1.5);
+  if (!preset || preset.id === atlas.raceDismissed) {
+    if (atlas.raceOffer) hideAtlasRace();
+    return;
+  }
+  if (atlas.raceOffer?.id !== preset.id) showAtlasRace(preset);
 }
 
 function stepAtlasSpin(now) {
@@ -2029,6 +2279,10 @@ function stepAtlasSpin(now) {
 function stepAtlas(now) {
   if (!atlas.anim) {
     stepAtlasSpin(now);
+    return;
+  }
+  if (atlas.anim.flight) {
+    stepAtlasFlight(now);
     return;
   }
   const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
@@ -2283,6 +2537,14 @@ function drawAtlas() {
     ctx.fillStyle = 'rgba(6,14,20,0.32)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   } else {
+    // The ride lays a dark wash over its water. Bring the same wash in as
+    // the globe comes down, so the hand-over at the seam is not a step in
+    // brightness.
+    const wash = 0.32 * smoothUnit(Math.log(16 * seamMpp() / globeMpp(v)) / Math.log(16));
+    if (wash > 0.001) {
+      ctx.fillStyle = `rgba(6,14,20,${wash})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     updateGeoAttribution(true);
     const keep = new Set(
       tilesForView(v, canvas.width, canvas.height).map(t => geoTileKey(t.z, t.x, t.y))
@@ -2293,6 +2555,7 @@ function drawAtlas() {
   const now = performance.now();
   const currentId = currentTrackKey.startsWith('saved_') ? currentTrackKey.slice('saved_'.length) : null;
   if (drew) {
+    updateAtlasRaceOffer();
     atlas.clusters = atlasMarkerClusters();
     atlas.clusters.forEach((cluster, i) => {
       const screen = projectLatLng(cluster.lat, cluster.lng, v, canvas.width, canvas.height);
@@ -2348,6 +2611,8 @@ function onAtlasMove(e) {
 
 function onAtlasClick(e) {
   if (!atlas.open) return;
+  // A flight in or out is already going somewhere. A click is not a new choice.
+  if (atlas.anim?.flight) return;
   if (atlasEls.confirm.classList.contains('open')) return;
   if (performance.now() < (atlas.ignoreClickUntil || 0)) return;
   const { x, y } = atlasPointerPos(e);
@@ -2654,6 +2919,15 @@ document.getElementById('atlasConfirmYes')?.addEventListener('click', () => {
   openAtlas();
 });
 document.getElementById('atlasConfirmNo')?.addEventListener('click', keepRacingFromAtlasConfirm);
+bindChromeTap(document.getElementById('atlasRaceYes'), () => {
+  const preset = atlas.raceOffer;
+  hideAtlasRace();
+  if (preset) diveToPreset(preset);
+});
+bindChromeTap(document.getElementById('atlasRaceNo'), () => {
+  atlas.raceDismissed = atlas.raceOffer?.id || null;
+  hideAtlasRace();
+});
 
 if (atlasEls.hud) {
   const opts = { passive: false };
@@ -3708,6 +3982,10 @@ function updateFollowCamera(dt) {
   const w = canvas.width;
   const h = canvas.height;
   if (!w || !h) return;
+  if (camFlight) {
+    stepRideFlight();
+    return;
+  }
 
   const targetScale = followTargetScale();
   const scaleA = 1 - Math.exp(-dt / CAM_SCALE_TAU);
@@ -3731,17 +4009,15 @@ function updateFollowCamera(dt) {
   let ty;
   let tau = isOverviewZoom() ? OVERVIEW_CENTER_TAU : FOLLOW_TAU;
   const pose = currentChasePose();
-  const lifting = mapDepart;
-  const chasing = isChaseZoom() && !lifting;
-  const pitchTau = lifting ? 0.34 : PITCH_TAU;
-  const pitchA = 1 - Math.exp(-dt / pitchTau);
+  const chasing = isChaseZoom();
+  const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
   const flatD = focalLength(h) / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
   if (!(viewDistance > 1)) viewDistance = targetDist;
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
-  const bearingTau = lifting ? 0.34 : (chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU);
+  const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
   viewBearing = easeAngle(viewBearing, chasing ? hd : FLAT_BEARING, dt, bearingTau);
   stepHeadTilt(dt, chasing && !focus && pose.blend >= 1, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
@@ -3930,7 +4206,7 @@ function strokeWorldLine(x1, y1, x2, y2) {
 }
 
 function cycleZoomStop(dir = 1) {
-  if (mapDepart) mapDepart = false;
+  if (camFlight) return;
   if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const step = dir < 0 ? -1 : 1;
@@ -3941,7 +4217,7 @@ function cycleZoomStop(dir = 1) {
 
 /** Discrete zoom for pinch: +1 zooms out (chase→race→1km→5km), -1 zooms in. Clamps at ends (no Z-style wrap). */
 function nudgeZoomStop(dir) {
-  if (mapDepart) mapDepart = false;
+  if (camFlight) return false;
   if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const next = zoomStopIndex + (dir < 0 ? -1 : 1);
@@ -6610,7 +6886,6 @@ function gameLoop(timestamp) {
   } else if (rideIntroFrame) {
     updateFollowCamera(dt);
   }
-  stepMapDepart();
   syncCameraPanel();
   if (atlas.open) {
     setGroundVisible(false);
@@ -6672,7 +6947,17 @@ function gameLoop(timestamp) {
     shoreFrame.air = air ? { dim: air.dim, thin: air.thin } : { dim: 0.32, thin: 0 };
     // Chase, race zoom, and the overhead views. The mesh has to be in the
     // wide camera too, or the city looks like it stops at the beach.
-    drawChaseShore(ctx, camNow, shoreFrame);
+    // Above a couple of km it is only coarse tiles that cut the water badly,
+    // and the globe the camera climbs into has no mesh at all, so it fades
+    // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
+    const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+    const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
+    if (shoreA > 0.01) {
+      ctx.save();
+      ctx.globalAlpha *= shoreA;
+      drawChaseShore(ctx, camNow, shoreFrame);
+      ctx.restore();
+    }
     if (!flat && !air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
@@ -7430,7 +7715,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #ghostCustomize')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize')) return;
     e.preventDefault();
 }, { passive: false });
 

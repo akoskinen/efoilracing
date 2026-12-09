@@ -51,6 +51,11 @@ export function centroidLatLng(places) {
 
 // The camera never goes farther out than this, in earth radii.
 const FARTHEST = 4.2;
+// Nor closer than this: about 13 m up. The globe used to stop at 1.02 radii
+// (127 km), so every zoom past ~10 drew the same picture and a dive into a
+// course froze there before cutting to the ride. It now comes down to the
+// 5 km view where the ride camera takes over, and further if you zoom.
+const NEAREST = 1 + 2e-6;
 
 /** Camera distance from the earth's centre, in earth radii. */
 export function cameraDistance(zoom, lat, viewH) {
@@ -58,7 +63,7 @@ export function cameraDistance(zoom, lat, viewH) {
   const ground = Math.max(1, viewH) * mpp;
   const half = (GLOBE_FOV * Math.PI / 180) / 2;
   const dist = 1 + (ground / 2) / Math.tan(half) / EARTH_M;
-  return Math.min(FARTHEST, Math.max(1.02, dist));
+  return Math.min(FARTHEST, Math.max(NEAREST, dist));
 }
 
 /**
@@ -106,7 +111,9 @@ export function projectLatLng(lat, lng, view, width, height) {
   const vz = rel.x * forward.x + rel.y * forward.y + rel.z * forward.z;
   const vx = rel.x * right.x + rel.y * right.y + rel.z * right.z;
   const vy = rel.x * up.x + rel.y * up.y + rel.z * up.z;
-  if (!(vz > 0.02)) return { x: 0, y: 0, front: false };
+  // In front of the eye at all. The camera now comes down to a few metres,
+  // so this cannot be a fixed fraction of the earth's radius.
+  if (!(vz > 1e-12)) return { x: 0, y: 0, front: false };
   const f = (height / 2) / Math.tan((GLOBE_FOV * Math.PI / 180) / 2);
   return { x: width / 2 + f * vx / vz, y: height / 2 - f * vy / vz, front };
 }
@@ -168,9 +175,16 @@ export function unprojectLatLng(sx, sy, view, width, height) {
   const disc = b * b - 4 * a * c;
   if (disc < 0 || !(a > 0)) return null;
   const s = Math.sqrt(disc);
-  let t = (-b - s) / (2 * a);
-  if (!(t > 0.001)) t = (-b + s) / (2 * a);
-  if (!(t > 0.001)) return null;
+  // The near root is c / q. Written as (-b - s) / 2a it cancels to noise
+  // when the camera is a few km up, and the far side of the earth won.
+  const q = -0.5 * (b + (b < 0 ? -s : s));
+  if (q === 0) return null;
+  const r1 = q / a;
+  const r2 = c / q;
+  const near = Math.min(r1, r2);
+  const far = Math.max(r1, r2);
+  const t = near > 1e-12 ? near : far;
+  if (!(t > 1e-12)) return null;
   return dirToLatLng({
     x: cam.x + dir.x * t,
     y: cam.y + dir.y * t,
@@ -390,17 +404,20 @@ function mercatorLat(mercY) {
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
 }
 
+// Tiles all sit on the unit sphere and are drawn coarse to fine without a
+// depth test (renderOrder is the zoom), so a finer tile always covers the
+// coarser one under it. They used to float up to 25 km proud of each other
+// to win the depth test, which is fine from orbit and wrong from 5 km.
+// Back faces are culled, so the far side of the earth never paints over.
+// Each tile's vertices are stored relative to its own centre, which keeps
+// float precision to millimetres when the camera is a few km up.
 function tileGeometry(z, x, y) {
-  // Coarse tiles need more facets, and they sit a little outside the ocean
-  // sphere so a flat facet cannot dip through it and leave a hole.
   const segs = z <= 3 ? 16 : 8;
   const n = 1 << z;
   const positions = [];
   const uvs = [];
   const indices = [];
-  // Finer tiles sit slightly further out, so they cover the coarser ones
-  // underneath. The camera never comes closer than 1.02 radii.
-  const radius = z <= 2 ? 1 : z === 3 ? 1.002 : 1.004;
+  const radius = 1;
   for (let j = 0; j <= segs; j++) {
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
@@ -416,7 +433,8 @@ function tileGeometry(z, x, y) {
   for (let j = 0; j < segs; j++) {
     for (let i = 0; i < segs; i++) {
       const a = j * row + i;
-      indices.push(a, a + 1, a + row, a + 1, a + row + 1, a + row);
+      // Counter-clockwise seen from outside the earth.
+      indices.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
     }
   }
   // Mercator stops near 85°. A fan in the rim texel closes the pole. Every
@@ -434,11 +452,25 @@ function tileGeometry(z, x, y) {
     positions.push(p.x * radius, p.y * radius, p.z * radius);
     uvs.push(0.5, uvY);
     const pole = base + segs + 1;
-    for (let i = 0; i < segs; i++) indices.push(base + i, base + i + 1, pole);
+    const north = poleLat > 0;
+    for (let i = 0; i < segs; i++) {
+      if (north) indices.push(base + i, base + i + 1, pole);
+      else indices.push(base + i + 1, base + i, pole);
+    }
   };
   if (y === 0) capPole(90, mercatorLat(y / n), 0.985);
   if (y === n - 1) capPole(-90, mercatorLat((y + 1) / n), 0.015);
+  const mid = latLngToDir(
+    mercatorLat((y + 0.5) / n),
+    ((x + 0.5) / n) * 360 - 180
+  );
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] -= mid.x;
+    positions[i + 1] -= mid.y;
+    positions[i + 2] -= mid.z;
+  }
   const geo = new THREE.BufferGeometry();
+  geo.userData.centre = mid;
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
   geo.setIndex(indices);
@@ -461,7 +493,7 @@ function setupGlobe() {
     camera = new THREE.PerspectiveCamera(GLOBE_FOV, 1, 0.001, 40);
     base = new THREE.Mesh(
       new THREE.SphereGeometry(0.94, 64, 48),
-      new THREE.MeshBasicMaterial({ color: 0x0c3344 })
+      new THREE.MeshBasicMaterial({ color: 0x0c3344, depthTest: false, depthWrite: false })
     );
     base.renderOrder = 0;
     scene.add(base);
@@ -480,12 +512,14 @@ function tileMesh(z, x, y, image) {
   if (!entry) {
     const mat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -4
+      side: THREE.FrontSide,
+      depthTest: false,
+      depthWrite: false
     });
-    entry = { mesh: new THREE.Mesh(tileGeometry(z, x, y), mat), texture: null, image: null };
+    const geo = tileGeometry(z, x, y);
+    entry = { mesh: new THREE.Mesh(geo, mat), texture: null, image: null };
+    const c = geo.userData.centre;
+    entry.mesh.position.set(c.x, c.y, c.z);
     entry.mesh.renderOrder = z;
     scene.add(entry.mesh);
     meshes.set(key, entry);
@@ -540,7 +574,9 @@ export function renderGlobe(ctx, view, getImage) {
   camera.position.set(cam.x, cam.y, cam.z);
   camera.up.set(up.x, up.y, up.z);
   camera.lookAt(0, 0, 0);
-  camera.near = Math.max(0.01, dist - 1.5);
+  // Nothing is depth tested, so the planes only clip. Near has to stay in
+  // front of the ground straight below, however low the camera comes.
+  camera.near = Math.max(1e-7, (dist - 1) * 0.5);
   camera.far = dist + 1.5;
   camera.updateProjectionMatrix();
   gl.setSize(width, height, false);
