@@ -4,7 +4,7 @@ import { clampTune, presetTune, riderById } from './riders.js';
 import {
   RAIL_DURATION_DEFAULT, RAIL_EASE_S, createRailDrag, createRailTurn,
   RAIL_WAKE_SCALE, railClearanceM, railDragFraction, railLateralM, railRadiusScale,
-  railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
+  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from './railTurn.js';
 
 const DT = 1 / 60;
@@ -131,6 +131,17 @@ test('a press before full lean carries into the rail turn, and holding through t
   ride(held, DT, { button: false, full: true, bankMag: 55, duration: 1.5 });
   const restarted = ride(held, RAIL_EASE_S, { button: true, full: true, bankMag: 55, duration: 1.5 });
   nearly(restarted, 65, 2);
+});
+
+test('a commitment made before upright still arms the next side', () => {
+  const state = createRailTurn();
+  ride(state, 1.5 + RAIL_EASE_S, { button: true, full: true, bankMag: 55, duration: 1.5 });
+  assert.equal(state.armed, false);
+  noteRailSideChange(state);
+  assert.equal(state.phase, 'off');
+  assert.equal(state.armed, true);
+  const next = ride(state, 0.4, { button: true, full: true, bankMag: 55, duration: 1.5 });
+  assert.ok(next > 56, next);
 });
 
 test('a half-second duration only just reaches the water', () => {

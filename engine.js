@@ -21,7 +21,7 @@ import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
-  railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
+  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
@@ -3025,9 +3025,9 @@ function updateBankAngle(dt, stick, railDown) {
   const button = !!railDown && !document.body.classList.contains('pro-open');
 
   if (!cmd.sign) {
-    railState.phase = 'off';
-    railState.t = 0;
-    railState.armed = !button;
+    // Letting the lean fall through upright keeps a held press as the
+    // commitment for the next turn, even if it went down on the old side.
+    noteRailSideChange(railState);
     if (Math.abs(bankAngleDeg) < 0.5) {
       bankAngleDeg = 0;
     } else {
@@ -3038,9 +3038,8 @@ function updateBankAngle(dt, stick, railDown) {
   }
 
   if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== cmd.sign) {
-    railState.phase = 'off';
-    railState.t = 0;
-    railState.armed = !button;
+    // A press before the board crosses 0° is already the next rail turn.
+    noteRailSideChange(railState);
     dt = swingThroughFlat(dt);
     if (dt <= 0) return;
   }

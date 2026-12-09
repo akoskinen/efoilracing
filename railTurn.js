@@ -4,6 +4,8 @@
 // A full turn stops at 55° unless Shift, or the click of either
 // stick, is held. The press can come before the lean arrives.
 // Holding it as the board reaches 55° carries the lean on to 65°.
+// A press made before the board crosses upright still counts for the
+// turn on the other side.
 // The click is on or off, the same as the key. How long it is held
 // is what carries the board through the dip and onto the water.
 ////////////////////////////////////////////////////////////
@@ -51,6 +53,7 @@ function angleWhileHeld(heldS) {
  * The button can go down before the lean arrives. Holding it as the
  * board reaches 55° starts the move. Letting go before then cancels
  * it. Holding it through the return does not start another one.
+ * Crossing upright is a new turn: see noteRailSideChange.
  */
 export function stepRailTurn(state, dt, input) {
   const step = Math.max(0, Number(dt) || 0);
@@ -105,6 +108,17 @@ export function stepRailTurn(state, dt, input) {
     return null;
   }
   return BANK_ANGLE_MAX + extra;
+}
+
+/**
+ * The lean is leaving this side, through upright or straight into the
+ * other way. A button already held is the next turn's rail, so the
+ * post-rail lockout does not survive the midpoint.
+ */
+export function noteRailSideChange(state) {
+  state.phase = 'off';
+  state.t = 0;
+  state.armed = true;
 }
 
 /** Path radius as a fraction of a normal full-lean turn. 1 at 55°, 0.8 at 65°. */
