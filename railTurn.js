@@ -164,17 +164,18 @@ export function stepRailDrag(state, dt, absDeg, speed) {
 }
 
 /**
- * Spray and wake width. A dry dip adds a little. The moment the rail
- * touches, the sheet steps up, and a full rail is three times the
- * normal mast spray.
+ * How many times a normal mast sheet the rail throws. Nothing until the
+ * rail is on the water. A kiss throws one sheet, and 65° throws three.
  */
 export function railSprayGain(absDeg) {
-  if (absDeg <= BANK_ANGLE_MAX) return 1;
-  if (absDeg < RAIL_TOUCH_DEG) {
-    const u = (absDeg - BANK_ANGLE_MAX) / (RAIL_TOUCH_DEG - BANK_ANGLE_MAX);
-    return 1 + 0.35 * u;
-  }
+  if (absDeg < RAIL_TOUCH_DEG) return 0;
   const span = RAIL_BANK_MAX - RAIL_TOUCH_DEG;
   const u = Math.min(1, (absDeg - RAIL_TOUCH_DEG) / span);
-  return 2 + u;
+  return 1 + 2 * u;
+}
+
+/** Sideways distance, in real metres, from the wing out to the low rail. */
+export function railLateralM(absDeg, mastM, beamM) {
+  const a = absDeg * Math.PI / 180;
+  return mastM * Math.sin(a) + beamM * Math.cos(a);
 }

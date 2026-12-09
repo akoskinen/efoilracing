@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { clampTune, presetTune, riderById } from './riders.js';
 import {
   RAIL_DURATION_DEFAULT, RAIL_EASE_S, createRailDrag, createRailTurn,
-  railClearanceM, railDragFraction, railRadiusScale, railSprayGain,
+  railClearanceM, railDragFraction, railLateralM, railRadiusScale, railSprayGain,
   railWingDepthM, stepRailDrag, stepRailTurn
 } from './railTurn.js';
 
@@ -44,15 +44,19 @@ test('the rail stays clear until 60°, then rides on the water and the wing rise
   nearly(depth60, depth55, 1);
   nearly(depth65, 0.087, 2);
   nearly(depth55 - depth65, 0.084, 2);
+  // The low rail sits well outside the mast's cut, so its spray is not the mast's.
+  nearly(railLateralM(60, 0.85, 0.3), 0.886, 2);
+  nearly(railLateralM(65, 0.85, 0.3), 0.897, 2);
+  assert.ok(railLateralM(65, 0.85, 0.3) > depth65 * Math.tan(65 * Math.PI / 180) + 0.5);
 });
 
 test('drag and spray stay off the water until the rail touches', () => {
   assert.equal(railDragFraction(59), 0);
   nearly(railDragFraction(60), 0.08);
   nearly(railDragFraction(65), 0.16);
-  assert.equal(railSprayGain(55), 1);
-  nearly(railSprayGain(57.5), 1.175);
-  assert.equal(railSprayGain(60), 2);
+  assert.equal(railSprayGain(55), 0);
+  assert.equal(railSprayGain(59), 0);
+  assert.equal(railSprayGain(60), 1);
   assert.equal(railSprayGain(65), 3);
 });
 

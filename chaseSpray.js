@@ -34,6 +34,7 @@ export const spray = {
 
 let carry = 0;
 let tipCarry = 0;
+let railCarry = 0;
 
 // Launch `budget` droplets (keeping the fraction for next frame) from a
 // cut in the water at `at`, spread along the heading over `span` metres
@@ -79,8 +80,10 @@ function kill(i) {
  * craft's draw scale). The mast chord runs `chordM` either side of `src`.
  * `tip`, when set, is a wing tip out of the water: `{ x, y, side, strength }`
  * with `side` -1 for the left tip and `strength` 0–1 for how far it is out.
- * `railGain`, above 1 while the rail is dipped, multiplies the mast sheet's
- * droplet rate and how wide it is thrown. The wing tip is left as it is.
+ * `rail`, when the board's low rail is in the water, is that edge:
+ * `{ x, y, side, gain, spanM }`. `side` is -1 when the rail is to the left.
+ * `gain` is how many mast-sheets it throws, and `spanM` is how far along
+ * the rail the sheet runs. The mast sheet itself stays the same.
  */
 export function stepSpray(dt, src) {
   const step = Math.max(0, Number(dt) || 0);
@@ -116,12 +119,11 @@ export function stepSpray(dt, src) {
   const speedUp = Math.max(0, Math.min(1, (kmh - 14) / 30));
   const frame = { fx, fy, rx, ry, v, k, ppm };
   const lean = src.rollRad || 0;
-  const railGain = src.railGain > 1 ? src.railGain : 1;
-  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * railGain * step, frame, {
+  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * step, frame, {
     x: src.x, y: src.y,
     from: -src.chordM, span: src.chordM * 1.4,
     leftOdds: 0.5 + Math.sin(lean) * 0.35,
-    throwOut: 0.4 * railGain, throwUp: 1
+    throwOut: 0.4, throwUp: 1
   });
   // A wing tip out of the water cuts a smaller sheet, thrown mostly away
   // from the board.
@@ -135,6 +137,20 @@ export function stepSpray(dt, src) {
     });
   } else {
     tipCarry = 0;
+  }
+  // The low rail, once it is in the water, peels its own sheet off the edge.
+  // It does not fatten the mast's spray.
+  const rail = src.rail;
+  if (rail && rail.gain > 0 && rail.spanM > 0) {
+    const gain = rail.gain;
+    railCarry = emit(railCarry + speedUp * Math.max(0, src.foil) * 2600 * gain * step, frame, {
+      x: rail.x, y: rail.y,
+      from: -rail.spanM / 2, span: rail.spanM,
+      leftOdds: rail.side > 0 ? 0.14 : 0.86,
+      throwOut: 0.5 * gain, throwUp: 0.7
+    });
+  } else {
+    railCarry = 0;
   }
 
   for (let i = 0; i < spray.count; i++) {
@@ -156,4 +172,5 @@ export function clearSpray() {
   spray.bounds = null;
   carry = 0;
   tipCarry = 0;
+  railCarry = 0;
 }

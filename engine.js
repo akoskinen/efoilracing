@@ -20,7 +20,7 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import {
-  createRailDrag, createRailTurn, railRadiusScale, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn
+  createRailDrag, createRailTurn, railLateralM, railRadiusScale, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn
 } from "./railTurn.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
@@ -4973,14 +4973,14 @@ function drawWake(){
   };
   for (let i = 1; i < wakeTrail.length; i++){
     const t = i / wakeTrail.length;
-    const width = wash(wakeTrail[i], t) * (wakeTrail[i].sheet || 1);
+    const width = wash(wakeTrail[i], t);
     strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
   }
   // The trail is sampled before the move, so join it to where the mast
   // meets the water now.
   const last = wakeTrail[wakeTrail.length - 1];
   const origin = wakeOrigin();
-  const width = wash(last, 1) * (last.sheet || 1);
+  const width = wash(last, 1);
   strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   drawTipWake();
 
@@ -5354,12 +5354,17 @@ function foilStance(liftM, rollRad) {
   const wingZ = (deckReal - MAST_REAL_M * c) * k;
   // The high tip is on the outside of the turn.
   const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s) * k;
+  const absDeg = Math.abs(rollRad) * 180 / Math.PI;
+  // The low rail, out past the mast. Draw scale, from the wing.
+  const railSideM = (rollRad < 0 ? -1 : 1) * railLateralM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M) * k;
   return {
     deckM: deckReal * k,
     deckSideM: rise * MAST_REAL_M * s * k,
     waterSideM: -wingZ * s / Math.max(0.2, c),
     tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c * k,
     tipBreachM: rise > 0.98 ? Math.max(0, tipZ) : 0,
+    railSideM,
+    railAheadM: DECK_AHEAD_OF_MAST_M,
     rollRad
   };
 }
@@ -5384,6 +5389,22 @@ function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   return { x: x + (fx * aheadM - fy * meters) * ppm, y: y + (fy * aheadM + fx * meters) * ppm };
+}
+
+// The sheet the low rail throws once it is on the water. The mast's own
+// spray is left alone. Span is the visual mid-rail, at the draw scale,
+// so it sits on the board rather than on the mast.
+const RAIL_SPRAY_SPAN_M = 1.6 * 0.75 * CRAFT_DRAW_SCALE;
+function railSpraySource(stance, leanDeg, liftM, x, y, worldHeading) {
+  const gain = railSprayGain(Math.abs(leanDeg));
+  if (gain <= 0 || liftM < BOARD_LIFT_M * 0.98) return null;
+  const at = offsetRight(x, y, worldHeading, stance.railSideM, stance.railAheadM);
+  return {
+    x: at.x, y: at.y,
+    side: Math.sign(stance.railSideM) || 1,
+    gain,
+    spanM: RAIL_SPRAY_SPAN_M
+  };
 }
 
 function wakeOrigin() {
@@ -5421,7 +5442,7 @@ function stepWakes(dt) {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
-    railGain: railSprayGain(Math.abs(bankAngleDeg)),
+    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading),
     tip
   });
 }
@@ -5453,7 +5474,7 @@ function stepReplaySpray(dt) {
     ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
-    railGain: railSprayGain(Math.abs(replay.leanDeg || 0)),
+    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading),
     tip
   });
 }
@@ -6144,11 +6165,7 @@ function gameLoop(timestamp) {
     if (ghostReplay && !lapActive) {
       stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
     } else {
-      wakeTrail.push({
-        ...wakeOrigin(),
-        foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M),
-        sheet: railSprayGain(Math.abs(bankAngleDeg))
-      });
+      wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
       stepWakes(dt);
       const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
       while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
