@@ -1,8 +1,9 @@
 ////////////////////////////////////////////////////////////
 // railTurn.js — the extra lean past a full turn.
 //
-// A full turn already stops at 55°. Shift, or the click of either
-// stick, can dip the rail further, up to 65°, for a limited time.
+// A full turn stops at 55° unless Shift, or the click of either
+// stick, is held. The press can come before the lean arrives.
+// Holding it as the board reaches 55° carries the lean on to 65°.
 // The click is on or off, the same as the key. How long it is held
 // is what carries the board through the dip and onto the water.
 ////////////////////////////////////////////////////////////
@@ -47,8 +48,9 @@ function angleWhileHeld(heldS) {
  *
  * `button` is Shift or a stick click. `full` means the rider is still
  * asking for a full lean. `bankMag` is the lean before this step.
- * The button has to go down while the board is already at the cap;
- * holding it early, then arriving at 55°, does not start the move.
+ * The button can go down before the lean arrives. Holding it as the
+ * board reaches 55° starts the move. Letting go before then cancels
+ * it. Holding it through the return does not start another one.
  */
 export function stepRailTurn(state, dt, input) {
   const step = Math.max(0, Number(dt) || 0);
@@ -58,7 +60,6 @@ export function stepRailTurn(state, dt, input) {
   const atCap = input.bankMag >= BANK_ANGLE_MAX - CAP_SLACK_DEG;
 
   if (!button) state.armed = true;
-  else if (state.phase === 'off' && !atCap) state.armed = false;
 
   // Easing the lean off drops the move. The normal lean brings it back.
   if (!full) {

@@ -111,16 +111,18 @@ test('releasing the button eases back to 55°, and letting the lean go drops the
   assert.equal(dropped.phase, 'off');
 });
 
-test('the button has to go down at full lean, and holding through the return does not restart it', () => {
+test('a press before full lean carries into the rail turn, and holding through the return does not restart it', () => {
   const early = createRailTurn();
   const still = ride(early, 0.5, { button: true, full: true, bankMag: 40, duration: 1.5 });
   assert.equal(still, 40);
   const arrived = ride(early, 0.3, { button: true, full: true, bankMag: 55, duration: 1.5 });
-  assert.equal(arrived, 55);
+  assert.ok(arrived > 56, arrived);
 
-  ride(early, DT, { button: false, full: true, bankMag: 55, duration: 1.5 });
-  const started = ride(early, 0.4, { button: true, full: true, bankMag: 55, duration: 1.5 });
-  assert.ok(started > 56, started);
+  const tapped = createRailTurn();
+  ride(tapped, 0.2, { button: true, full: true, bankMag: 40, duration: 1.5 });
+  ride(tapped, DT, { button: false, full: true, bankMag: 40, duration: 1.5 });
+  const missed = ride(tapped, 0.3, { button: false, full: true, bankMag: 55, duration: 1.5 });
+  assert.equal(missed, 55);
 
   const held = createRailTurn();
   ride(held, 1.5 + RAIL_EASE_S, { button: true, full: true, bankMag: 55, duration: 1.5 });
