@@ -23,6 +23,10 @@ import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
+import {
+  clampZoom, clusterPlaces, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  projectLatLng, renderGlobe, tilesForView
+} from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
@@ -1409,6 +1413,8 @@ function atlasZoomProgress(u, fromZoom, toZoom) {
 
 function startAtlasFocusAnim({ lat, lng, fromZoom, toZoom, fromScreen, toScreen, onDone }) {
   atlas.anim = {
+    fromLat: atlas.view.lat,
+    fromLng: atlas.view.lng,
     lat,
     lng,
     fromZoom,
@@ -1501,9 +1507,12 @@ function atlasLatLngToScreen(lat, lng, view) {
 
 function pinOpacity(pin, index, now) {
   const t = (now - atlas.openedAt) / 1000;
-  const start = ATLAS_TRANSITION_MS / 1000 * 0.72 + index * 0.08;
+  const start = atlas.globe === false
+    ? ATLAS_TRANSITION_MS / 1000 * 0.72 + index * 0.08
+    : index * 0.04;
   let a = Math.max(0, Math.min(1, (t - start) / 0.55));
-  if (atlas.anim && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
+  // A flight into a course hides the dots. Fitting a cluster keeps them.
+  if (atlas.anim?.onDone && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
     const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
     a *= 1 - atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   }
@@ -1511,6 +1520,10 @@ function pinOpacity(pin, index, now) {
 }
 
 function activateAtlasPin(pin) {
+  if (pin?.places) {
+    activateCluster(pin);
+    return;
+  }
   if (!pin?.presets?.length) return;
   if (atlas.selectedKey === pin.key) {
     diveToPreset(pin.presets[0]);
@@ -1522,8 +1535,23 @@ function activateAtlasPin(pin) {
 function hitAtlasPin(sx, sy) {
   let best = null;
   let bestD = atlas.usedTouch ? ATLAS_HIT_R_TOUCH : ATLAS_HIT_R;
+  const now = performance.now();
+  if (atlas.globe !== false) {
+    const clusters = atlas.clusters?.length ? atlas.clusters : atlasMarkerClusters();
+    clusters.forEach((cluster, i) => {
+      if (pinOpacity({ key: clusterKey(cluster) }, i, now) < 0.4) return;
+      const p = projectLatLng(cluster.lat, cluster.lng, atlas.view, canvas.width, canvas.height);
+      if (!p.front) return;
+      const d = Math.hypot(p.x - sx, p.y - sy);
+      if (d < bestD) {
+        best = cluster;
+        bestD = d;
+      }
+    });
+    return best;
+  }
   atlas.pins.forEach((pin, i) => {
-    if (pinOpacity(pin, i, performance.now()) < 0.4) return;
+    if (pinOpacity(pin, i, now) < 0.4) return;
     const p = atlasLatLngToScreen(pin.lat, pin.lng, atlas.view);
     const d = Math.hypot(p.x - sx, p.y - sy);
     if (d < bestD) {
@@ -1561,12 +1589,6 @@ function atlasPointerCenterAndDist() {
   };
 }
 
-function atlasPinchZoomToCurrent() {
-  if (!atlas.open || atlas.concealing) return;
-  if (atlas.anim && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) return;
-  closeAtlas();
-}
-
 function contactsAreViewPinch(points) {
   if (!points || points.length !== 2) return false;
   const w = window.innerWidth;
@@ -1586,17 +1608,17 @@ function handleAtlasPinch() {
   if (!contactsAreViewPinch(pts)) return;
   const cd = atlasPointerCenterAndDist();
   if (cd.dist < 8) return;
-  if (atlas.pinchStartDist < 8) {
+  if (!(atlas.pinchStartDist > 8) || atlas.pinchZoom0 == null) {
     atlas.pinchStartDist = cd.dist;
+    atlas.pinchZoom0 = atlas.view.zoom;
     return;
   }
-  if (atlas.pinchFired) return;
-  const ratio = cd.dist / atlas.pinchStartDist;
-  // Same as race: spread (pinch out) zooms in — here, back to the pulsating current course.
-  if (ratio > 1.18) {
-    atlas.pinchFired = true;
-    atlasPinchZoomToCurrent();
-  }
+  // Spread zooms in, a pinch zooms out. The earth stays put under the gesture.
+  atlas.anim = null;
+  atlas.view = {
+    ...atlas.view,
+    zoom: clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist))
+  };
 }
 
 function closeAtlasCards() {
@@ -1644,7 +1666,7 @@ function refreshAtlasChrome() {
   } else if (atlas.selectedKey) {
     const pin = pins.find(p => p.key === atlas.selectedKey);
     if (pin) showAtlasCountry(pin);
-    else closeAtlasCards();
+    else if (!String(atlas.selectedKey).includes('|')) closeAtlasCards();
   }
 }
 
@@ -1990,9 +2012,17 @@ function stepAtlas(now) {
   const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
   const e = atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   const zoom = atlasLogLerp(atlas.anim.fromZoom, atlas.anim.toZoom, e);
-  const sx = atlas.anim.fromScreen.x + (atlas.anim.toScreen.x - atlas.anim.fromScreen.x) * e;
-  const sy = atlas.anim.fromScreen.y + (atlas.anim.toScreen.y - atlas.anim.fromScreen.y) * e;
-  atlas.view = atlasViewLookingAt(atlas.anim.lat, atlas.anim.lng, zoom, sx, sy);
+  if (Number.isFinite(atlas.anim.fromLat)) {
+    atlas.view = {
+      lat: atlas.anim.fromLat + (atlas.anim.lat - atlas.anim.fromLat) * e,
+      lng: lerpLng(atlas.anim.fromLng, atlas.anim.lng, e),
+      zoom
+    };
+  } else {
+    const sx = atlas.anim.fromScreen.x + (atlas.anim.toScreen.x - atlas.anim.fromScreen.x) * e;
+    const sy = atlas.anim.fromScreen.y + (atlas.anim.toScreen.y - atlas.anim.fromScreen.y) * e;
+    atlas.view = atlasViewLookingAt(atlas.anim.lat, atlas.anim.lng, zoom, sx, sy);
+  }
   if (u >= 1) {
     const done = atlas.anim.onDone;
     atlas.anim = null;
@@ -2131,38 +2161,140 @@ function drawWorldTiles(lat, lng, zoom) {
   updateGeoAttribution(drawn);
 }
 
+const ATLAS_CLUSTER_PX = 44;
+const ATLAS_SAME_SPOT_M = 150;
+
+function atlasPlaces() {
+  const out = [];
+  for (const preset of listedTrackPresets()) {
+    const ll = presetGeoLatLng(preset);
+    if (!ll) continue;
+    out.push({ lat: ll.lat, lng: ll.lng, preset });
+  }
+  return out;
+}
+
+function clusterKey(cluster) {
+  return cluster.places.map(p => p.preset.id).join('|');
+}
+
+function atlasMarkerClusters() {
+  return clusterPlaces(
+    atlasPlaces(),
+    (lat, lng) => projectLatLng(lat, lng, atlas.view, canvas.width, canvas.height),
+    ATLAS_CLUSTER_PX,
+    ATLAS_SAME_SPOT_M
+  );
+}
+
+function showClusterList(cluster) {
+  const presets = cluster.places.map(p => p.preset);
+  atlas.selectedKey = clusterKey(cluster);
+  atlasEls.layouts.classList.remove('open');
+  renderAtlasTrackList(atlasEls.card, `${presets.length} tracks`, '', presets);
+}
+
+function activateCluster(cluster) {
+  if (!cluster?.places?.length) return;
+  if (cluster.places.length === 1) {
+    diveToPreset(cluster.places[0].preset);
+    return;
+  }
+  const zoom = fitClusterZoom(cluster.places, canvas.width, canvas.height);
+  const span = placeSpanM(cluster.places);
+  if (span < ATLAS_SAME_SPOT_M || zoom < atlas.view.zoom + 0.35) {
+    showClusterList(cluster);
+    return;
+  }
+  closeAtlasCards();
+  const center = atlasScreenCenter();
+  startAtlasFocusAnim({
+    lat: cluster.lat,
+    lng: cluster.lng,
+    fromZoom: atlas.view.zoom,
+    toZoom: zoom,
+    fromScreen: center,
+    toScreen: center
+  });
+}
+
+function drawAtlasMarker(x, y, r, count) {
+  ctx.beginPath();
+  ctx.arc(x, y, r + 6, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 213, 74, 0.22)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffd54a';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.stroke();
+  if (count > 1) {
+    ctx.fillStyle = '#1a1404';
+    ctx.font = `700 ${Math.max(10, r)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(count), x, y + 0.5);
+  }
+}
+
 function drawAtlas() {
   const v = atlas.view;
   ctx.fillStyle = '#0c1a22';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  drawWorldTiles(v.lat, v.lng, v.zoom);
-  ctx.fillStyle = 'rgba(6,14,20,0.32)';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const drew = renderGlobe(ctx, v, (z, x, y) => {
+    requestGeoTile(z, x, y, z <= 2 ? -2 : -1);
+    const e = geoTileCache.get(geoTileKey(z, x, y));
+    return e?.status === 'ok' ? e.img : null;
+  });
+  atlas.globe = drew;
+  if (!drew) {
+    drawWorldTiles(v.lat, v.lng, v.zoom);
+    ctx.fillStyle = 'rgba(6,14,20,0.32)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else {
+    updateGeoAttribution(true);
+    const keep = new Set(
+      tilesForView(v, canvas.width, canvas.height).map(t => geoTileKey(t.z, t.x, t.y))
+    );
+    pruneGeoTileCache(keep);
+  }
 
   const now = performance.now();
+  const currentId = currentTrackKey.startsWith('saved_') ? currentTrackKey.slice('saved_'.length) : null;
+  if (drew) {
+    atlas.clusters = atlasMarkerClusters();
+    atlas.clusters.forEach((cluster, i) => {
+      const screen = projectLatLng(cluster.lat, cluster.lng, v, canvas.width, canvas.height);
+      if (!screen.front) return;
+      const key = clusterKey(cluster);
+      const a = pinOpacity({ key }, i, now);
+      if (a <= 0) return;
+      const selected = atlas.selectedKey === key || atlas.hoverKey === key;
+      const here = cluster.places.some(p => p.preset.id === currentId);
+      const pulse = here ? 1 + 0.18 * Math.sin(now / 280) : 1;
+      const count = cluster.places.length;
+      const r = ATLAS_DOT_R * pulse * (selected ? 1.15 : 1) * (count > 9 ? 1.45 : count > 1 ? 1.2 : 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      drawAtlasMarker(screen.x, screen.y, r, count);
+      ctx.restore();
+    });
+    return;
+  }
+
   const currentKey = currentAtlasCountryKey();
   atlas.pins.forEach((pin, i) => {
     const a = pinOpacity(pin, i, now);
     if (a <= 0) return;
     const p = atlasLatLngToScreen(pin.lat, pin.lng, v);
     const selected = atlas.selectedKey === pin.key || atlas.hoverKey === pin.key;
-    const pulse = pin.key === currentKey
-      ? 1 + 0.18 * Math.sin(now / 280)
-      : 1;
+    const pulse = pin.key === currentKey ? 1 + 0.18 * Math.sin(now / 280) : 1;
     const r = ATLAS_DOT_R * pulse * (selected ? 1.15 : 1);
     ctx.save();
     ctx.globalAlpha = a;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 213, 74, 0.22)';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffd54a';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-    ctx.stroke();
+    drawAtlasMarker(p.x, p.y, r, pin.presets.length);
     ctx.restore();
   });
 }
@@ -2179,11 +2311,10 @@ function onAtlasMove(e) {
   if (!atlas.open || atlas.usedTouch) return;
   const { x, y } = atlasPointerPos(e);
   const pin = hitAtlasPin(x, y);
-  atlas.hoverKey = pin ? pin.key : null;
+  atlas.hoverKey = pin ? (pin.places ? clusterKey(pin) : pin.key) : null;
   const pointer = pin ? 'pointer' : '';
   canvas.style.cursor = pointer;
   if (atlasEls.hud) atlasEls.hud.style.cursor = pointer;
-  if (pin && atlas.selectedKey !== pin.key) showAtlasCountry(pin);
 }
 
 function onAtlasClick(e) {
@@ -2227,6 +2358,7 @@ function onAtlasPointerDown(e) {
     return;
   }
   atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  atlas.dragLast = { x: e.clientX, y: e.clientY };
 }
 
 function onAtlasPointerMove(e) {
@@ -2243,7 +2375,22 @@ function onAtlasPointerMove(e) {
   }
   if (atlas.tap && atlas.tap.id === e.pointerId) {
     const d = Math.hypot(e.clientX - atlas.tap.x, e.clientY - atlas.tap.y);
-    if (d > 16) atlas.tap.moved = true;
+    if (d > 8) {
+      atlas.tap.moved = true;
+      // The click that follows a drag must not pick a marker or leave the globe.
+      atlas.ignoreClickUntil = performance.now() + 700;
+    }
+    if (atlas.tap.moved && atlas.globe !== false) {
+      const rect = canvas.getBoundingClientRect();
+      const prev = atlas.dragLast || { x: e.clientX, y: e.clientY };
+      const dx = (e.clientX - prev.x) * (canvas.width / Math.max(1, rect.width));
+      const dy = (e.clientY - prev.y) * (canvas.height / Math.max(1, rect.height));
+      atlas.dragLast = { x: e.clientX, y: e.clientY };
+      if (dx || dy) {
+        atlas.anim = null;
+        atlas.view = dragView(atlas.view, dx, dy, canvas.height);
+      }
+    }
   } else if (e.pointerType !== 'touch') {
     onAtlasMove(e);
   }
@@ -2256,8 +2403,10 @@ function onAtlasPointerUp(e) {
   atlas.pointers.delete(e.pointerId);
   if (atlas.pointers.size < 2) {
     atlas.pinchStartDist = 0;
+    atlas.pinchZoom0 = null;
     atlas.pinchFired = false;
   }
+  if (!atlas.pointers.size) atlas.dragLast = null;
   if (wasTap) {
     const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
     if (touch) {
@@ -2266,6 +2415,8 @@ function onAtlasPointerUp(e) {
       onAtlasClick({ clientX: tap.x, clientY: tap.y });
       atlas.ignoreClickUntil = performance.now() + 600;
     }
+  } else if (tap && tap.moved) {
+    atlas.ignoreClickUntil = performance.now() + 700;
   }
   if (tap && tap.id === e.pointerId) atlas.tap = null;
 }
@@ -2469,6 +2620,14 @@ if (atlasEls.hud) {
 }
 canvas.addEventListener('mousemove', onAtlasMove);
 canvas.addEventListener('click', onAtlasClick);
+canvas.addEventListener('wheel', (e) => {
+  if (!atlas.open || atlas.concealing || atlas.globe === false) return;
+  if (atlasChromeTarget(e.target)) return;
+  e.preventDefault();
+  atlas.anim = null;
+  const dy = Math.max(-80, Math.min(80, e.deltaY));
+  atlas.view = { ...atlas.view, zoom: clampZoom(atlas.view.zoom - dy * 0.0025) };
+}, { passive: false });
 
 function trackHasRacingLines(track) {
   return (track?.racingLines || []).some(l => l.visible !== false && l.points?.length >= 2);
