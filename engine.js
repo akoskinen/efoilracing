@@ -19,6 +19,9 @@ import {
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
+import {
+  createRailDrag, createRailTurn, railRadiusScale, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn
+} from "./railTurn.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
@@ -1206,9 +1209,18 @@ function registerCustomTrack(key, track) {
   if (!availableTrackKeys.includes(key)) availableTrackKeys.push(key);
 }
 
+let railState = createRailTurn();
+let railDrag = createRailDrag();
+
+function clearRailMotion() {
+  railState = createRailTurn();
+  railDrag = createRailDrag();
+}
+
 function resetRideForNewTrack() {
   speed = 0;
   bankAngleDeg = 0;
+  clearRailMotion();
   shownBoardLiftM = 0;
   boardLiftT = 0;
   wakeTrail = [];
@@ -2877,11 +2889,16 @@ function padTrigger(button) {
   return Math.min(1, (raw - PAD_TRIGGER_DEAD) / (1 - PAD_TRIGGER_DEAD));
 }
 
+function padButtonDown(button) {
+  return !!(button && (button.pressed || button.value > 0.5));
+}
+
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   let steer = 0;
   let steerOn = false;
   let throttle = 0;
+  let rail = false;
   let connected = false;
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -2894,8 +2911,10 @@ function racingPad() {
       }
     }
     throttle = Math.max(throttle, padTrigger(pad.buttons[6]), padTrigger(pad.buttons[7]));
+    // The click under either stick. Tilting still only sets the lean.
+    rail = rail || padButtonDown(pad.buttons[10]) || padButtonDown(pad.buttons[11]);
   }
-  return { steer, steerOn, throttle, connected };
+  return { steer, steerOn, throttle, rail, connected };
 }
 
 let padThrottle = 0;
@@ -2982,33 +3001,75 @@ function approachBank(dt, target) {
   if (Math.abs(bankAngleDeg) < 0.05 && Math.abs(capped) < 0.05) bankAngleDeg = 0;
 }
 
-function updateBankAngle(dt, stick) {
+// What the rider is asking the lean to do. The last bit of stick travel
+// counts as the gate, so a pad that never quite reports 1 still reaches
+// 55° and can take the rail. Anywhere short of that is a smaller lean.
+// The arrow keys are a full lean.
+function leanCommand(stick) {
   if (typeof stick === 'number') {
-    approachBank(dt, stick * BANK_ANGLE_MAX);
-    return;
+    const mag = Math.abs(stick);
+    if (mag < 0.04) return { sign: 0, full: false, deflection: 0 };
+    const sign = Math.sign(stick);
+    const full = mag >= 0.96;
+    return { sign, full, deflection: full ? sign : stick };
   }
-  let targetSign = 0;
-  if (keys['ArrowLeft'])  targetSign = -1;
-  if (keys['ArrowRight']) targetSign =  1;
-  
-  if (targetSign !== 0) {
-    if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== targetSign) {
-      dt = swingThroughFlat(dt);
-      if (dt <= 0) return;
-    }
-    let currentMag = Math.abs(bankAngleDeg);
-    let rate = (currentMag < 30) ? activeRider.lean0 : activeRider.lean30;
-    currentMag += rate * dt;
-    if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
-    bankAngleDeg = targetSign * currentMag;
-  } else {
+  let sign = 0;
+  if (keys['ArrowLeft']) sign = -1;
+  if (keys['ArrowRight']) sign = 1;
+  return { sign, full: sign !== 0, deflection: null };
+}
+
+function updateBankAngle(dt, stick, railDown) {
+  const cmd = leanCommand(stick);
+  const button = !!railDown && !document.body.classList.contains('pro-open');
+
+  if (!cmd.sign) {
+    railState.phase = 'off';
+    railState.t = 0;
+    railState.armed = !button;
     if (Math.abs(bankAngleDeg) < 0.5) {
       bankAngleDeg = 0;
     } else {
       unleanToward(dt, 0);
       if (Math.abs(bankAngleDeg) < 0.05) bankAngleDeg = 0;
     }
+    return;
   }
+
+  if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== cmd.sign) {
+    railState.phase = 'off';
+    railState.t = 0;
+    railState.armed = !button;
+    dt = swingThroughFlat(dt);
+    if (dt <= 0) return;
+  }
+
+  const duration = Number(activeRider.stats.railSec);
+  const owned = stepRailTurn(railState, dt, {
+    button,
+    full: cmd.full,
+    bankMag: Math.abs(bankAngleDeg),
+    duration: Number.isFinite(duration) ? duration : 1.5
+  });
+  if (owned != null) {
+    bankAngleDeg = cmd.sign * owned;
+    return;
+  }
+
+  if (cmd.deflection != null) {
+    approachBank(dt, cmd.deflection * BANK_ANGLE_MAX);
+    return;
+  }
+
+  let currentMag = Math.abs(bankAngleDeg);
+  if (currentMag > BANK_ANGLE_MAX) {
+    unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
+    return;
+  }
+  const rate = currentMag < 30 ? activeRider.lean0 : activeRider.lean30;
+  currentMag += rate * dt;
+  if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
+  bankAngleDeg = cmd.sign * currentMag;
 }
 
 // --- Turn Radius Interpolation ---
@@ -4377,7 +4438,9 @@ const keys = {};
 document.addEventListener('keydown', function(e) {
   // Don't process keyboard shortcuts if game is paused or if typing in an input
   const tag = e.target && e.target.tagName;
-  if (gamePaused || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (e.key === 'Shift' && !typing) keys.Shift = true;
+  if (gamePaused || typing) {
     return;
   }
   if (handleProKey(e)) return;
@@ -4484,6 +4547,7 @@ document.addEventListener('keydown', function(e) {
 });
 
 document.addEventListener('keyup', function(e) {
+  if (e.key === 'Shift') keys.Shift = false;
   switch(e.key) {
     case 'ArrowUp':
     case 'i':
@@ -4511,6 +4575,8 @@ document.addEventListener('keyup', function(e) {
   // Keep your other existing key handlers
   // ...
 });
+
+window.addEventListener('blur', () => { keys.Shift = false; });
 
 // --- Intersection & Timing Line Crossing ---
 function orientation(p, q, r){
@@ -4789,12 +4855,18 @@ function update(dt){
   speed = Math.max(0, Math.min(activeRider.maxSpeed, speed));
   stepBoardLift(dt);
 
-  updateBankAngle(dt, pad.steerOn ? pad.steer : null);
-  
+  updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
+  speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+
   const speedKmh = speed * speedConversion;
-  const radius   = getTurnRadius(speedKmh, Math.abs(bankAngleDeg));
-  const angleRad = (bankAngleDeg * Math.PI) / 180;
-  const turnFactor = Math.sign(bankAngleDeg) * (Math.abs(angleRad) * turnGain) * ((1 / radius) + lowFactor);
+  // The turn table already saturates at 50°. Extra lean past 55° scales the
+  // whole yaw, so a full rail is a 20% tighter path and still follows speed.
+  const absBank = Math.abs(bankAngleDeg);
+  const steerDeg = Math.min(absBank, BANK_ANGLE_MAX);
+  const radius = getTurnRadius(speedKmh, steerDeg);
+  const steerRad = steerDeg * Math.PI / 180;
+  const railScale = railRadiusScale(absBank);
+  const turnFactor = Math.sign(bankAngleDeg) * (steerRad * turnGain) * ((1 / radius) + lowFactor) / railScale;
   heading += turnFactor * dt;
 
   advancePositionBySpeed(speedKmh, dt);
@@ -4901,14 +4973,14 @@ function drawWake(){
   };
   for (let i = 1; i < wakeTrail.length; i++){
     const t = i / wakeTrail.length;
-    const width = wash(wakeTrail[i], t);
+    const width = wash(wakeTrail[i], t) * (wakeTrail[i].sheet || 1);
     strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
   }
   // The trail is sampled before the move, so join it to where the mast
   // meets the water now.
   const last = wakeTrail[wakeTrail.length - 1];
   const origin = wakeOrigin();
-  const width = wash(last, 1);
+  const width = wash(last, 1) * (last.sheet || 1);
   strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   drawTipWake();
 
@@ -5256,9 +5328,14 @@ function smoothMin(a, b, k) {
 // water, so past about 43° the rider brings the board higher on the mast,
 // keeping the rail RAIL_CLEARANCE_REAL_M clear. The wing and the motor pod,
 // 10 cm above it, stay under; only at the full 55° does the high wing tip
-// just break the surface.
+// just break the surface. A rail turn past that eases the clearance to
+// nothing at 60°. From there the rail is the pivot and the wing rises.
 function wingDepthRealM(rollRad) {
   const a = Math.abs(rollRad);
+  const deg = a * 180 / Math.PI;
+  if (deg > BANK_ANGLE_MAX) {
+    return railWingDepthM(deg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
+  }
   const level = MAST_REAL_M - BOARD_LIFT_M;
   const rail = MAST_REAL_M * Math.cos(a) - BOARD_HALF_BEAM_REAL_M * Math.sin(a) - RAIL_CLEARANCE_REAL_M;
   return smoothMin(level, rail, 0.04);
@@ -5344,6 +5421,7 @@ function stepWakes(dt) {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    railGain: railSprayGain(Math.abs(bankAngleDeg)),
     tip
   });
 }
@@ -5375,6 +5453,7 @@ function stepReplaySpray(dt) {
     ppm,
     scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    railGain: railSprayGain(Math.abs(replay.leanDeg || 0)),
     tip
   });
 }
@@ -6065,7 +6144,11 @@ function gameLoop(timestamp) {
     if (ghostReplay && !lapActive) {
       stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
     } else {
-      wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
+      wakeTrail.push({
+        ...wakeOrigin(),
+        foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M),
+        sheet: railSprayGain(Math.abs(bankAngleDeg))
+      });
       stepWakes(dt);
       const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
       while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
@@ -6461,6 +6544,7 @@ async function importSessionTrackText(text, fileName, kind) {
   placePlayerAtStart();
   speed = 0;
   bankAngleDeg = 0;
+  clearRailMotion();
   shownBoardLiftM = 0;
   boardLiftT = 0;
   wakeTrail = [];
@@ -7084,6 +7168,7 @@ function crossedGateInCorrectDirection(oldPos, newPos, gate) {
 function resetTrack() {
     speed = 0;
     bankAngleDeg = 0;
+    clearRailMotion();
     shownBoardLiftM = 0;
     boardLiftT = 0;
     wakeTrail = [];
@@ -7187,7 +7272,8 @@ const PRO_SLIDERS = [
   { id: 'riderAccel', key: 'accelKmhS', label: 'Acceleration', unit: 'km/h/s', digits: 1 },
   { id: 'riderLean0', key: 'lean0', label: 'Lean to 30°', unit: '°/s', digits: 0 },
   { id: 'riderLean30', key: 'lean30', label: 'Lean past 30°', unit: '°/s', digits: 0 },
-  { id: 'riderArc', key: 'arc60', label: 'Arc at 60 km/h', unit: 'm', digits: 0 }
+  { id: 'riderArc', key: 'arc60', label: 'Arc at 60 km/h', unit: 'm', digits: 0 },
+  { id: 'riderRail', key: 'railSec', label: 'Rail turn duration', unit: 's', digits: 1 }
 ];
 
 let savedTunes = JSON.parse(JSON.stringify(riderState.tunes));

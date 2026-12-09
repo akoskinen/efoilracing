@@ -79,6 +79,8 @@ function kill(i) {
  * craft's draw scale). The mast chord runs `chordM` either side of `src`.
  * `tip`, when set, is a wing tip out of the water: `{ x, y, side, strength }`
  * with `side` -1 for the left tip and `strength` 0–1 for how far it is out.
+ * `railGain`, above 1 while the rail is dipped, multiplies the mast sheet's
+ * droplet rate and how wide it is thrown. The wing tip is left as it is.
  */
 export function stepSpray(dt, src) {
   const step = Math.max(0, Number(dt) || 0);
@@ -114,11 +116,12 @@ export function stepSpray(dt, src) {
   const speedUp = Math.max(0, Math.min(1, (kmh - 14) / 30));
   const frame = { fx, fy, rx, ry, v, k, ppm };
   const lean = src.rollRad || 0;
-  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * step, frame, {
+  const railGain = src.railGain > 1 ? src.railGain : 1;
+  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * railGain * step, frame, {
     x: src.x, y: src.y,
     from: -src.chordM, span: src.chordM * 1.4,
     leftOdds: 0.5 + Math.sin(lean) * 0.35,
-    throwOut: 0.4, throwUp: 1
+    throwOut: 0.4 * railGain, throwUp: 1
   });
   // A wing tip out of the water cuts a smaller sheet, thrown mostly away
   // from the board.
