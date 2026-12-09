@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { clampTune, presetTune, riderById } from './riders.js';
 import {
   RAIL_DURATION_DEFAULT, RAIL_EASE_S, createRailDrag, createRailTurn,
-  railClearanceM, railDragFraction, railLateralM, railRadiusScale, railSprayGain,
-  railWingDepthM, stepRailDrag, stepRailTurn
+  RAIL_WAKE_SCALE, railClearanceM, railDragFraction, railLateralM, railRadiusScale,
+  railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from './railTurn.js';
 
 const DT = 1 / 60;
@@ -56,8 +56,14 @@ test('drag and spray stay off the water until the rail touches', () => {
   nearly(railDragFraction(65), 0.16);
   assert.equal(railSprayGain(55), 0);
   assert.equal(railSprayGain(59), 0);
-  assert.equal(railSprayGain(60), 1);
-  assert.equal(railSprayGain(65), 3);
+  assert.equal(railSprayGain(60), 2);
+  assert.equal(railSprayGain(65), 5);
+  assert.equal(tipWakeScale(40), 0.5);
+  assert.equal(tipWakeScale(55), 0.5);
+  assert.equal(tipWakeScale(60), 1);
+  assert.equal(tipWakeScale(65), 1.5);
+  assert.equal(tipWakeScale(70), 1.5);
+  assert.equal(RAIL_WAKE_SCALE, 2);
 });
 
 test('the speed falls once, holds, and a later touch costs a new drop', () => {

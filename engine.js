@@ -20,7 +20,8 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { stepSpray, clearSpray } from "./chaseSpray.js";
 import {
-  createRailDrag, createRailTurn, railLateralM, railRadiusScale, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn
+  RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
+  railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
@@ -3150,9 +3151,15 @@ let rideOdoLast = null;
 // Spray from a wing tip breaking the surface: { x, y, atM, run }, where atM
 // is the odometer when it was laid and run groups one breach.
 const TIP_WAKE_FADE_M = 25;
+// Flying, the mast's line is this many screen pixels. The tip and the rail
+// are thicknesses of that line.
+const MAST_WAKE_PX = 2;
 let tipWake = [];
 let tipWakeRun = 0;
 let tipWakeOn = false;
+let railWake = [];
+let railWakeRun = 0;
+let railWakeOn = false;
 // The displacement wake off the water: { x, y, h, atM, t, v, power }, one
 // sample per stretch ridden, with the heading and speed it was laid at.
 const HULL_WAKE_FADE_M = 20;
@@ -3161,6 +3168,8 @@ let hullWake = [];
 function clearTipWake() {
   tipWake = [];
   tipWakeOn = false;
+  railWake = [];
+  railWakeOn = false;
   hullWake = [];
   rideOdoLast = null;
   clearSpray();
@@ -3195,11 +3204,17 @@ let ghostWakeTrail = new Array();
 let ghostTipWake = [];
 let ghostTipRun = 0;
 let ghostTipOn = false;
+let ghostRailWake = [];
+let ghostRailRun = 0;
+let ghostRailOn = false;
 function clearGhostTrails() {
   ghostWakeTrail.length = 0;
   ghostTipWake.length = 0;
   ghostTipRun = 0;
   ghostTipOn = false;
+  ghostRailWake.length = 0;
+  ghostRailRun = 0;
+  ghostRailOn = false;
 }
 let ghostDeltaSearchIdx = 0;
 let ghostDeltaGhost = null;
@@ -4048,9 +4063,23 @@ function drawGhostFrame() {
       if (!ghostTipOn) ghostTipRun++;
       ghostTipOn = true;
       const tip = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.tipSideM);
-      ghostTipWake.push({ x: tip.x, y: tip.y, run: ghostTipRun });
+      ghostTipWake.push({
+        x: tip.x, y: tip.y, run: ghostTipRun,
+        px: MAST_WAKE_PX * tipWakeScale(Math.abs(world.leanDeg))
+      });
     } else {
       ghostTipOn = false;
+    }
+    if (world.liftM >= BOARD_LIFT_M * 0.98 && railSprayGain(Math.abs(world.leanDeg)) > 0) {
+      if (!ghostRailOn) ghostRailRun++;
+      ghostRailOn = true;
+      const rail = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.railSideM, ghostStance.railAheadM);
+      ghostRailWake.push({
+        x: rail.x, y: rail.y, run: ghostRailRun,
+        px: MAST_WAKE_PX * RAIL_WAKE_SCALE
+      });
+    } else {
+      ghostRailOn = false;
     }
     const targetWakeLength = 200;
     while (ghostWakeTrail.length > 1 && totalTrailDistance(ghostWakeTrail) > targetWakeLength) {
@@ -4059,6 +4088,9 @@ function drawGhostFrame() {
     const tipLen = TIP_WAKE_FADE_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
     while (ghostTipWake.length > 1 && totalTrailDistance(ghostTipWake) > tipLen) {
         ghostTipWake.shift();
+    }
+    while (ghostRailWake.length > 1 && totalTrailDistance(ghostRailWake) > tipLen) {
+        ghostRailWake.shift();
     }
 }
 
@@ -4963,26 +4995,28 @@ function strokeSlimWake(x1, y1, x2, y2, px = 2) {
 function drawWake(){
   // Draw player wake
   drawHullWake();
-  if (wakeTrail.length < 2) return;
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
-  const wash = (p, alpha) => {
-    const water = 1 - (p.foil ?? 1);
-    ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
-    return 2 + water * 5;
-  };
-  for (let i = 1; i < wakeTrail.length; i++){
-    const t = i / wakeTrail.length;
-    const width = wash(wakeTrail[i], t);
-    strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
+  if (wakeTrail.length >= 2) {
+    const wash = (p, alpha) => {
+      const water = 1 - (p.foil ?? 1);
+      ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
+      return MAST_WAKE_PX + water * 5;
+    };
+    for (let i = 1; i < wakeTrail.length; i++){
+      const t = i / wakeTrail.length;
+      const width = wash(wakeTrail[i], t);
+      strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
+    }
+    // The trail is sampled before the move, so join it to where the mast
+    // meets the water now.
+    const last = wakeTrail[wakeTrail.length - 1];
+    const origin = wakeOrigin();
+    const width = wash(last, 1);
+    strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   }
-  // The trail is sampled before the move, so join it to where the mast
-  // meets the water now.
-  const last = wakeTrail[wakeTrail.length - 1];
-  const origin = wakeOrigin();
-  const width = wash(last, 1);
-  strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   drawTipWake();
+  drawRailWake();
 
   // Draw ghost wake during active laps or free preview
   if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
@@ -5003,7 +5037,16 @@ function drawWake(){
       const fade = i / ghostTipWake.length;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
-      strokeSlimWake(a.x, a.y, b.x, b.y);
+      strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
+    }
+    for (let i = 1; i < ghostRailWake.length; i++) {
+      const a = ghostRailWake[i - 1];
+      const b = ghostRailWake[i];
+      if (a.run !== b.run) continue;
+      const fade = i / ghostRailWake.length;
+      const wash = ghostReplay ? '255,255,255' : '255,136,255';
+      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
   }
 }
@@ -5425,6 +5468,7 @@ function stepWakes(dt) {
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   const speedMs = speed * speedConversion / 3.6;
   stepTipWake(stance, ppm);
+  stepRailWake(stance, ppm);
   stepHullWake(foil, speedMs, ppm);
   const cut = offsetRight(pos.x, pos.y, heading, stance.waterSideM);
   // The tip is only about 2.5 cm out (at the draw scale) at 55°, so spray
@@ -5488,12 +5532,35 @@ function stepTipWake(stance, ppm) {
     const tip = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
     const prev = tipWake[tipWake.length - 1];
     if (!prev || prev.run !== tipWakeRun || Math.hypot(tip.x - prev.x, tip.y - prev.y) / ppm > 0.25) {
-      tipWake.push({ x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun });
+      tipWake.push({
+        x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun,
+        px: MAST_WAKE_PX * tipWakeScale(Math.abs(bankAngleDeg))
+      });
     }
   } else {
     tipWakeOn = false;
   }
   while (tipWake.length && rideOdoM - tipWake[0].atM > TIP_WAKE_FADE_M) tipWake.shift();
+}
+
+// The low rail, while it is on the water, leaves a line twice the mast's.
+function stepRailWake(stance, ppm) {
+  const foiling = shownBoardLiftM >= BOARD_LIFT_M * 0.98;
+  if (foiling && railSprayGain(Math.abs(bankAngleDeg)) > 0) {
+    if (!railWakeOn) railWakeRun++;
+    railWakeOn = true;
+    const at = offsetRight(pos.x, pos.y, heading, stance.railSideM, stance.railAheadM);
+    const prev = railWake[railWake.length - 1];
+    if (!prev || prev.run !== railWakeRun || Math.hypot(at.x - prev.x, at.y - prev.y) / ppm > 0.25) {
+      railWake.push({
+        x: at.x, y: at.y, atM: rideOdoM, run: railWakeRun,
+        px: MAST_WAKE_PX * RAIL_WAKE_SCALE
+      });
+    }
+  } else {
+    railWakeOn = false;
+  }
+  while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
 }
 
 // Off the foil the board is a hull pushing water aside. Its wake is
@@ -5520,7 +5587,19 @@ function drawTipWake() {
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
     ctx.strokeStyle = `rgba(255,255,255,${(0.9 * fade).toFixed(2)})`;
-    strokeSlimWake(a.x, a.y, b.x, b.y);
+    strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
+  }
+}
+
+function drawRailWake() {
+  for (let i = 1; i < railWake.length; i++) {
+    const a = railWake[i - 1];
+    const b = railWake[i];
+    if (a.run !== b.run) continue;
+    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    if (fade <= 0) continue;
+    ctx.strokeStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(2)})`;
+    strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
 

@@ -8,7 +8,7 @@
 // Positions are world pixels for x/y and draw-scale metres for z.
 ////////////////////////////////////////////////////////////
 
-export const SPRAY_MAX = 3200;
+export const SPRAY_MAX = 15000;
 const GRAVITY = 9.81;
 const DRAG = 1.1;
 
@@ -58,8 +58,10 @@ function emit(budget, f, at) {
     spray.vy[i] = (f.fy * fwd + f.ry * out) * f.ppm;
     spray.vz[i] = mist ? up * 0.55 : up;
     spray.age[i] = 0;
-    spray.life[i] = mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7;
-    spray.size[i] = mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03;
+    const lifeK = at.life > 0 ? at.life : 1;
+    const sizeK = at.size > 0 ? at.size : 1;
+    spray.life[i] = (mist ? 0.35 + Math.random() * 0.35 : 0.7 + Math.random() * 0.7) * lifeK;
+    spray.size[i] = (mist ? 0.08 + Math.random() * 0.12 : 0.014 + Math.random() * 0.03) * sizeK;
     spray.mist[i] = mist ? 1 : 0;
   }
   return Math.min(budget, 1);
@@ -119,7 +121,23 @@ export function stepSpray(dt, src) {
   const speedUp = Math.max(0, Math.min(1, (kmh - 14) / 30));
   const frame = { fx, fy, rx, ry, v, k, ppm };
   const lean = src.rollRad || 0;
-  carry = emit(carry + speedUp * Math.max(0, src.foil) * 2600 * step, frame, {
+  const foil = Math.max(0, src.foil);
+  // The rail goes first, so a full sheet is not crowded out by the mast.
+  const rail = src.rail;
+  if (rail && rail.gain > 0 && rail.spanM > 0) {
+    const gain = rail.gain;
+    const u = Math.max(0, Math.min(1, (gain - 2) / 3));
+    railCarry = emit(railCarry + speedUp * foil * 2600 * gain * step, frame, {
+      x: rail.x, y: rail.y,
+      from: -rail.spanM / 2, span: rail.spanM,
+      leftOdds: rail.side > 0 ? 0.12 : 0.88,
+      throwOut: 1.2 + u * 0.8, throwUp: 1.45,
+      size: 2.4, life: 1.25
+    });
+  } else {
+    railCarry = 0;
+  }
+  carry = emit(carry + speedUp * foil * 2600 * step, frame, {
     x: src.x, y: src.y,
     from: -src.chordM, span: src.chordM * 1.4,
     leftOdds: 0.5 + Math.sin(lean) * 0.35,
@@ -129,7 +147,7 @@ export function stepSpray(dt, src) {
   // from the board.
   const tip = src.tip;
   if (tip && tip.strength > 0) {
-    tipCarry = emit(tipCarry + speedUp * Math.min(1, tip.strength) * 1400 * step, frame, {
+    tipCarry = emit(tipCarry + speedUp * foil * Math.min(1, tip.strength) * 1400 * step, frame, {
       x: tip.x, y: tip.y,
       from: -0.05, span: 0.08,
       leftOdds: tip.side < 0 ? 0.88 : 0.12,
@@ -138,21 +156,6 @@ export function stepSpray(dt, src) {
   } else {
     tipCarry = 0;
   }
-  // The low rail, once it is in the water, peels its own sheet off the edge.
-  // It does not fatten the mast's spray.
-  const rail = src.rail;
-  if (rail && rail.gain > 0 && rail.spanM > 0) {
-    const gain = rail.gain;
-    railCarry = emit(railCarry + speedUp * Math.max(0, src.foil) * 2600 * gain * step, frame, {
-      x: rail.x, y: rail.y,
-      from: -rail.spanM / 2, span: rail.spanM,
-      leftOdds: rail.side > 0 ? 0.14 : 0.86,
-      throwOut: 0.5 * gain, throwUp: 0.7
-    });
-  } else {
-    railCarry = 0;
-  }
-
   for (let i = 0; i < spray.count; i++) {
     const z = spray.z[i] * ppm;
     if (spray.x[i] < minX) minX = spray.x[i];
