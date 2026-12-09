@@ -3413,8 +3413,9 @@ function pollPadButtons(dt) {
 }
 
 // The right stick flies the chase camera. Sideways orbits it round the
-// board, up and down raise and lower it. L1 and R1, held, glide it in and
-// out (in the customizer they switch boards instead). In race zoom and the
+// board. Pushing up lowers it and pulling down raises it, the way a
+// third-person game tips the view. R1 and L1, held, glide it in and out
+// (in the customizer they switch boards instead). In race zoom and the
 // overviews L1 and R1 zoom the view the same smooth way. Every move eases
 // in and out over PAD_EASE_S, so a run filmed off the screen is smooth.
 // Once moved, chase stays where the pad left it at any speed. A click on
@@ -3423,7 +3424,7 @@ function pollPadButtons(dt) {
 const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
 const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
 const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
-const PAD_ZOOM_RATE = 0.9;     // e-folds of distance per second, L1 or R1 held
+const PAD_ZOOM_RATE = 0.9;     // e-folds of distance per second, R1 or L1 held
 const PAD_EASE_S = 0.25;
 const PAD_BOARD_BELOW_DEG = 4;
 const PAD_CHASE_NEAR_M = 1.5;
@@ -3478,13 +3479,14 @@ function stepPadCamera(dt) {
       const py = padStick(pad.axes[3]);
       if (Math.abs(px) > Math.abs(x)) x = px;
       if (Math.abs(py) > Math.abs(y)) y = py;
-      z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[5]) ? 1 : 0) - (padButtonDown(pad.buttons[4]) ? 1 : 0)));
+      z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[4]) ? 1 : 0) - (padButtonDown(pad.buttons[5]) ? 1 : 0)));
     }
   }
-  // Pushing right swings the view right. Pushing up climbs. R1 pulls out.
+  // Pushing right swings the view right. Pushing up (negative y) lowers
+  // the camera. R1 pulls in, L1 out.
   const a = 1 - Math.exp(-dt / PAD_EASE_S);
   padCamVel.orbit += (x * PAD_ORBIT_RATE - padCamVel.orbit) * a;
-  padCamVel.climb += (-y * PAD_CLIMB_RATE - padCamVel.climb) * a;
+  padCamVel.climb += (y * PAD_CLIMB_RATE - padCamVel.climb) * a;
   padCamVel.zoom += (z * PAD_ZOOM_RATE - padCamVel.zoom) * a;
   for (const key of ['orbit', 'climb', 'zoom']) {
     if (Math.abs(padCamVel[key]) < 1e-4) padCamVel[key] = 0;

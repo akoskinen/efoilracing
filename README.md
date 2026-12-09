@@ -112,7 +112,7 @@ A browser can point at a different worker with `localStorage.setItem('efoil_clou
 
 1. **Globe.** Scroll direction, the first-zoom floor, the planet-to-chase flight, and the 5 km "Race?" dialog are in (`2f2e223`, `c600678`). Antti checked the flight in Safari on 10 December 2026 and the hand-over feels right. If a later jump shows up, look at the seam.
 2. **One camera, board at 1:1.** In, waiting for a Safari check. Chase, race zoom, the 1 km overview, and 5 km are the same camera moved to a new position, and the scanned board is drawn at real size in all of them. The middle stop stays **1 km**.
-3. **Gamepad camera.** In, waiting for a check with a pad. Left stick steers. Right stick orbits and sets altitude, and that pose stays as the chase view. A right-stick click returns to 20 m behind and 5 m above. L1 and R1, held, zoom smoothly in and out; Triangle cycles the zoom stops. In the customizer L1 and R1 still switch boards.
+3. **Gamepad camera.** In, waiting for a check with a pad. Left stick steers. Right stick orbits and sets altitude, and that pose stays as the chase view. A right-stick click returns to 20 m behind and 5 m above. R1 and L1, held, zoom smoothly in and out; Triangle cycles the zoom stops. In the customizer L1 and R1 still switch boards.
 
 ## License
 

@@ -135,9 +135,9 @@ Landed with Claude on 10 December 2026. Tested with a simulated pad in Chrome; n
 | Left stick X | axis 0 | Lean |
 | Left stick click | button 10 | Rail turn, same as Shift |
 | Right stick X | axis 2 | Orbits the chase camera round the board, `PAD_ORBIT_RATE` 2.4 rad/s at full stick. Pushing right swings the view right |
-| Right stick Y | axis 3 | Up climbs, down descends, `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
+| Right stick Y | axis 3 | Pushing up lowers the camera, pulling down raises it, like a third-person game. `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
 | Right stick click | button 11 | Back to `PAD_CHASE_DEFAULT` (20 m behind, 5 m above, straight behind) and the chase stop |
-| L1, R1 | buttons 4, 5 | Held, a smooth zoom in and out. In chase they glide the camera along its line to the board (`PAD_ZOOM_RATE` 0.9 e-folds/s, 1.5 m to 250 m). In race zoom and the overviews they scale that stop's view (`padViewZoom`, up to 6× either way, reset when the stop changes). In the customizer they still switch boards |
+| L1, R1 | buttons 4, 5 | Held, a smooth zoom: R1 in, L1 out. In chase they glide the camera along its line to the board (`PAD_ZOOM_RATE` 0.9 e-folds/s, 1.5 m to 250 m). In race zoom and the overviews they scale that stop's view (`padViewZoom`, up to 6× either way, reset when the stop changes). In the customizer they still switch boards |
 | Triangle | button 3 | Cycles the zoom stops, like Z |
 
 - Every move eases toward its stick or button over `PAD_EASE_S` (0.25 s), so starting and stopping a move is smooth on video. Antti asked for granular, smooth control for filmed camera runs.

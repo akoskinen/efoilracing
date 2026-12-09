@@ -55,11 +55,11 @@ Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws th
 In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are in the roadmap under "Milestone: gamepad camera".
 
 - Left stick steers, and its click (button 10) is the rail turn. The right stick no longer leans.
-- Right stick sideways orbits the chase camera round the board. Up climbs, down descends. Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
+- Right stick sideways orbits the chase camera round the board. Pushing up lowers the camera and pulling down raises it, like a third-person game (Antti's choice). Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
 - Every pad camera move eases in and out (`PAD_EASE_S`). Antti wants smooth camera runs he can film for Instagram, so keep the moves granular and eased.
 - The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
 - Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
-- L1 and R1, held, are a smooth zoom: in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
+- R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
 
 ## How to work
 
