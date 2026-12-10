@@ -10,7 +10,7 @@ Practice a course **at the real venue**: satellite imagery, meter-accurate motio
 
 Fully static — no backend, no accounts. Tracks are JSON in **meters**. Geo-anchored tracks add a lat/lng origin and rotation so the same layout sits on Esri World Imagery.
 
-Picking this up on another account: start with [CLAUDE.md](CLAUDE.md), then [docs/ROADMAP.md](docs/ROADMAP.md). The branch is `cursor/mast-sheet-cb0f`.
+Picking this up on another account: start with [CLAUDE.md](CLAUDE.md), then [docs/ROADMAP.md](docs/ROADMAP.md). Work from `main`.
 
 ## Run locally
 
@@ -106,7 +106,7 @@ A browser can point at a different worker with `localStorage.setItem('efoil_clou
 
 **6 — World atlas & smooth tile flights** — the earlier flat **T** map, look-at-locked 6 s dives, LOD crossfades, sequenced landing. See [docs/MILESTONE-6.md](docs/MILESTONE-6.md). The map on screen now is the 3D globe, and that note no longer matches it.
 
-**7 — Chase camera, rail turn, mast spray, globe** *(current branch, `cursor/mast-sheet-cb0f`)* — pitched chase view with the Lift X at real size, rail turns, mast spray, and the satellite globe. Open bugs and the next milestones are in [docs/ROADMAP.md](docs/ROADMAP.md).
+**7 — Chase camera, rail turn, mast spray, globe** *(merged into `main` 10 December 2026)* — pitched chase view with the Lift X at real size, rail turns, mast spray, and the satellite globe. Open bugs and the next milestones are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ### Next
 

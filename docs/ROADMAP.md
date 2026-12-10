@@ -1,11 +1,9 @@
 # Continuing development
 
-Handoff written 9 December 2026, on branch `cursor/mast-sheet-cb0f`.
-That branch is the tip of the stack and the one to check out if you pick this up on another account. [CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull the branch, then serve the repo and reload. There is no build step.
+Handoff written 9 December 2026. On 10 December 2026 the whole stack was merged into `main` (`194dfe8`), so `main` is the branch to check out if you pick this up on another account. [CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull the branch, then serve the repo and reload. There is no build step.
 
 ```bash
-git fetch origin cursor/mast-sheet-cb0f
-git checkout cursor/mast-sheet-cb0f
+git checkout main
 git pull
 python3 -m http.server 8081 --bind 127.0.0.1
 ```
@@ -20,15 +18,15 @@ node --test *.test.js
 
 ## Which branch has what
 
-The work is stacked. Each pull request is based on the branch under it, not on `main`.
+Everything below is in `main` now. `main` is served by GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Cut new work from `main` and open pull requests against it.
+
+The stack that was merged, for history:
 
 | Branch | Pull request | Base | What landed |
 |---|---|---|---|
 | `cursor/rail-turn-cb0f` | #79 | `main` | Rail turn (Shift or stick click), rail spray, rail wake, rail ripples |
 | `cursor/globe-map-cb0f` | #80 | `cursor/rail-turn-cb0f` | 3D satellite globe, markers, flights into a course |
-| `cursor/mast-sheet-cb0f` | #82 | `cursor/globe-map-cb0f` | Mast spray that leans with the mast, droplet rings, globe drag/zoom, this note |
-
-`main` does not have the chase camera, the rail turn, or the globe. Do not start from `main` if you want the current sim.
+| `cursor/mast-sheet-cb0f` | #82 | `cursor/globe-map-cb0f` | Mast spray that leans with the mast, droplet rings, globe drag/zoom, planet-to-chase flight, real-size board, gamepad camera, this note |
 
 Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, session ghosts) and [MILESTONE-6.md](MILESTONE-6.md) (the earlier flat world map and its 6 s flights). Milestone 6 is history. The map the rider sees now is the globe in `globe.js`, and several things in that note no longer match the screen.
 
