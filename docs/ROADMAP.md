@@ -1,11 +1,11 @@
 # Continuing development
 
-Handoff written 9 December 2026, on branch `cursor/mast-sheet-cb0f`.
-That branch is the tip of the stack and the one to check out if you pick this up on another account. [CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull the branch, then serve the repo and reload. There is no build step.
+Handoff updated 10 December 2026. The work is on `main`, at `194dfe8`.
+[CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull `main`, then serve the repo and reload. There is no build step.
 
 ```bash
-git fetch origin cursor/mast-sheet-cb0f
-git checkout cursor/mast-sheet-cb0f
+git fetch origin main
+git checkout main
 git pull
 python3 -m http.server 8081 --bind 127.0.0.1
 ```
@@ -20,15 +20,15 @@ node --test *.test.js
 
 ## Which branch has what
 
-The work is stacked. Each pull request is based on the branch under it, not on `main`.
+This stack is on `main` as `194dfe8` (10 December 2026). New work branches from `main`.
 
-| Branch | Pull request | Base | What landed |
-|---|---|---|---|
-| `cursor/rail-turn-cb0f` | #79 | `main` | Rail turn (Shift or stick click), rail spray, rail wake, rail ripples |
-| `cursor/globe-map-cb0f` | #80 | `cursor/rail-turn-cb0f` | 3D satellite globe, markers, flights into a course |
-| `cursor/mast-sheet-cb0f` | #82 | `cursor/globe-map-cb0f` | Mast spray that leans with the mast, droplet rings, globe drag/zoom, this note |
+| Branch | Pull request | What it was |
+|---|---|---|
+| `cursor/rail-turn-cb0f` | #79, merged | Rail turn, rail spray, rail wake, rail ripples |
+| `cursor/globe-map-cb0f` | #80, closed | 3D satellite globe. Its commits are in `main` via the mast-sheet merge |
+| `cursor/mast-sheet-cb0f` | #82, closed | Mast spray, globe zoom, the planet-to-chase flight, the 1:1 board, the pad camera. Merged straight into `main` because GitHub would not retarget the stack |
 
-`main` does not have the chase camera, the rail turn, or the globe. Do not start from `main` if you want the current sim.
+Do not reopen #80 or #82. Do not start from those branches.
 
 Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, session ghosts) and [MILESTONE-6.md](MILESTONE-6.md) (the earlier flat world map and its 6 s flights). Milestone 6 is history. The map the rider sees now is the globe in `globe.js`, and several things in that note no longer match the screen.
 
