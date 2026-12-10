@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Antti Koskinen — public profile</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;700&family=Nunito+Sans:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'Manrope', sans-serif;
+      background: #282828;
+      color: #fff;
+    }
+
+    .efoil-profile-container {
+      background-color: #282828;
+      width: 100%;
+      position: relative;
+      overflow: hidden;
+      padding: 0 62px 80px;
+      min-height: 100vh;
+    }
+
+    .profile-wallpaper {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100vh;
+      z-index: 0;
+      overflow: hidden;
+    }
+
+    .profile-wallpaper img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center top;
+      filter: blur(40px);
+      transform: scale(1.08);
+    }
+
+    .profile-wallpaper-overlay {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to bottom, rgba(0, 0, 0, 0.35) 0%, #282828 100%);
+    }
+
+    .rider-information {
+      position: relative;
+      z-index: 1;
+      padding-top: 64px;
+    }
+
+    .sample-mark {
+      display: inline-block;
+      margin-bottom: 28px;
+      padding: 8px 14px;
+      border: 1px solid #f7d848;
+      border-radius: 999px;
+      font-family: 'Nunito Sans', sans-serif;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.14em;
+      color: #f7d848;
+    }
+
+    .sample-note {
+      font-family: 'Nunito Sans', sans-serif;
+      font-size: 18px;
+      color: #dadada;
+      margin: -12px 0 28px;
+      max-width: 40rem;
+    }
+
+    .riding-label,
+    .hailing-from {
+      font-family: 'Nunito Sans', sans-serif;
+      font-size: 28px;
+      color: #dadada;
+    }
+
+    .riding-label { margin-bottom: 16px; }
+    .hailing-from { margin-bottom: 40px; }
+
+    .riding-label .highlight,
+    .hailing-from .highlight,
+    .rider-stats .highlight {
+      color: #f7d848;
+    }
+
+    .rider-name {
+      font-family: 'Manrope', sans-serif;
+      font-weight: 700;
+      font-size: 110px;
+      color: white;
+      line-height: 1.1;
+      margin-bottom: 20px;
+    }
+
+    .profile-content {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+    }
+
+    .speedtrack-score {
+      width: 446px;
+      height: 446px;
+      perspective: 1000px;
+      cursor: pointer;
+      flex-shrink: 0;
+      border: none;
+      padding: 0;
+      background: transparent;
+      text-align: inherit;
+      color: inherit;
+    }
+
+    .flip-card-inner {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transition: transform 0.8s;
+      transform-style: preserve-3d;
+    }
+
+    .speedtrack-score.flipped .flip-card-inner {
+      transform: rotateY(180deg);
+    }
+
+    .flip-card-front,
+    .flip-card-back {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+    }
+
+    .flip-card-back { transform: rotateY(180deg); }
+
+    .score-card,
+    .score-card-back {
+      background-color: #171717;
+      border-radius: 20px;
+      width: 100%;
+      height: 100%;
+    }
+
+    .score-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .speedtrack-label,
+    .score-label {
+      font-family: 'Manrope', sans-serif;
+      font-weight: 400;
+      font-size: 36px;
+      color: #f7d848;
+      position: absolute;
+      text-align: center;
+    }
+
+    .speedtrack-label { top: 66px; }
+    .score-label { bottom: 66px; }
+
+    .score-number {
+      font-family: 'Manrope', sans-serif;
+      font-weight: 700;
+      font-size: 170px;
+      color: white;
+      line-height: 1;
+    }
+
+    .score-card-back {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .explanation-text {
+      font-family: 'Nunito Sans', sans-serif;
+      font-size: 19px;
+      color: #b3b3b3;
+      line-height: 1.5;
+      text-align: left;
+    }
+
+    .explanation-text a { color: #b3b3b3; }
+    .explanation-text a:hover { color: #f7d848; }
+
+    .right-column {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      flex: 1;
+      height: 446px;
+      min-width: 0;
+    }
+
+    .user-photo-gallery {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px;
+      align-items: flex-start;
+      align-content: flex-start;
+    }
+
+    .user-photo {
+      width: 100px;
+      height: 100px;
+      border-radius: 20px;
+      object-fit: cover;
+      flex-shrink: 0;
+      background: #171717;
+    }
+
+    .rider-stats {
+      font-family: 'Nunito Sans', sans-serif;
+      font-size: 24px;
+      color: #dadada;
+      line-height: 1.6;
+    }
+
+    .rider-stats p { margin: 0 0 4px; }
+    .rider-stats p:last-child { margin-bottom: 0; }
+
+    @media (max-width: 1200px) {
+      .profile-content { flex-direction: column; }
+      .right-column {
+        width: 100%;
+        height: auto;
+        justify-content: flex-start;
+      }
+      .rider-stats { margin-top: 40px; }
+    }
+
+    @media (max-width: 768px) {
+      .efoil-profile-container { padding: 0 20px 60px; }
+      .riding-label, .hailing-from { font-size: 18px; }
+      .hailing-from { margin-bottom: 28px; }
+      .rider-name { font-size: 52px; }
+      .sample-note { font-size: 16px; }
+      .rider-stats { font-size: 18px; }
+      .speedtrack-score {
+        width: 100%;
+        max-width: 350px;
+        height: 350px;
+      }
+      .score-number { font-size: 120px; }
+      .speedtrack-label, .score-label { font-size: 28px; }
+      .explanation-text { font-size: 16px; }
+      .score-card-back { padding: 20px; }
+      .user-photo { width: 80px; height: 80px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="efoil-profile-container">
+    <div class="profile-wallpaper">
+      <img src="https://images.squarespace-cdn.com/content/v1/6751c7719197a51c35db95c0/21ae8ed8-2f70-476a-bc75-ad8fb8e0cf2c/023A1750.JPG?format=1500w" alt="">
+      <div class="profile-wallpaper-overlay"></div>
+    </div>
+
+    <div class="rider-information">
+      <p class="sample-mark">SAMPLE DATA</p>
+      <p class="sample-note">This page is an example rider, not a saved account. The photos are stills from the team site.</p>
+
+      <p class="riding-label"><span class="highlight">RIDING:</span> LIFT FOILS</p>
+      <h1 class="rider-name">ANTTI KOSKINEN</h1>
+      <p class="hailing-from"><span class="highlight">HAILING FROM:</span> HELSINKI, FINLAND</p>
+
+      <div class="profile-content">
+        <div class="speedtrack-score" id="flipCard" role="button" tabindex="0" aria-pressed="false" aria-label="Speedtrack Score. Show what the number counts.">
+          <div class="flip-card-inner">
+            <div class="flip-card-front">
+              <div class="score-card">
+                <div class="speedtrack-label">SPEEDTRACK</div>
+                <div class="score-number" id="speedtrack-score">—</div>
+                <div class="score-label">SCORE</div>
+              </div>
+            </div>
+            <div class="flip-card-back">
+              <div class="score-card-back">
+                <div class="explanation-text">
+                  The Speedtrack Score is a progress number from how often this rider has been riding and the places they hold. A win moves it more than a lower place. Position on a course stays on the <a href="index.html">leaderboard</a>, and that place is the lap time alone. Turn-exit, top speed, and G-force are not part of this number.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="right-column">
+          <div class="user-photo-gallery">
+            <img class="user-photo" alt="Placeholder still from the eFoil Racing team site" src="https://images.squarespace-cdn.com/content/v1/6751c7719197a51c35db95c0/21ae8ed8-2f70-476a-bc75-ad8fb8e0cf2c/023A1750.JPG?format=500w">
+            <img class="user-photo" alt="Placeholder still from the eFoil Racing team site" src="https://images.squarespace-cdn.com/content/v1/6751c7719197a51c35db95c0/f9d8a1a3-c205-42c5-85cc-e573714179b4/023A1527.JPG?format=500w">
+            <img class="user-photo" alt="Placeholder still from the eFoil Racing team site" src="https://images.squarespace-cdn.com/content/v1/6751c7719197a51c35db95c0/0997a73c-df78-4337-99f1-08a6f4120855/DSC04390.JPG?format=500w">
+            <img class="user-photo" alt="Placeholder still from the eFoil Racing team site" src="https://images.squarespace-cdn.com/content/v1/6751c7719197a51c35db95c0/62104936-7b82-4554-86c6-97b6dd068690/023A1759.JPG?format=500w">
+          </div>
+
+          <div class="rider-stats">
+            <p><span class="highlight">AGE:</span> 49</p>
+            <p><span class="highlight">RACING SINCE:</span> 2019</p>
+            <p><span class="highlight">REPRESENTING:</span> FINLAND</p>
+            <p><span class="highlight">AVERAGE SPEED:</span> 42.34 km/h</p>
+            <p><span class="highlight">SPEEDTRACK LAPTIME:</span> 29.04 s.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="profile.js"></script>
+</body>
+</html>
