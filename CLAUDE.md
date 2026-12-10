@@ -5,17 +5,17 @@ You are continuing Antti Koskinen's eFoil racing simulator. The previous session
 ## Start here
 
 ```bash
-git fetch origin cursor/mast-sheet-cb0f
-git checkout cursor/mast-sheet-cb0f
+git fetch origin main
+git checkout main
 git pull
 python3 -m http.server 8081 --bind 127.0.0.1
 ```
 
 Open http://127.0.0.1:8081/. There is no build step. Tests are `node --test *.test.js`.
 
-Stay on `cursor/mast-sheet-cb0f`. That is pull request #82, based on `cursor/globe-map-cb0f` (#80), which is based on `cursor/rail-turn-cb0f` (#79). `main` does not have the chase camera, the rail turn, or the globe. Do not branch from `main`, and do not retarget these pull requests onto `main`.
+Start from `main`. On 10 December 2026 Antti merged this work there as `194dfe8`. That commit has the rail turn, the globe, the mast spray, the planet-to-chase flight, the board at real size, and the pad camera. Pull request #79 is merged. #80 and #82 were closed after that, because GitHub would not retarget the stack and the branch was merged straight into `main`. Do not reopen them, and do not keep working on `cursor/mast-sheet-cb0f`. Branch new work from `main`.
 
-Antti tests by pulling that branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
+Antti tests by pulling `main` and reloading in Safari, with a trackpad and a pad. Tell him the branch name when something is ready to try. Verify the map in Safari.
 
 ## What is already in good shape
 
@@ -66,4 +66,4 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
 - HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
-- Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.
+- Branch from `main` and push so he can pull. Say what to try, in Safari.
