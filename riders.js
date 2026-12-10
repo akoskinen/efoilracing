@@ -32,7 +32,8 @@ export const RIDER_LIMITS = {
   accelKmhS: { min: 2, max: 8, step: 0.1 },
   lean0: { min: 15, max: 90, step: 1 },
   lean30: { min: 5, max: 60, step: 1 },
-  arc60: { min: 30, max: 140, step: 1 }
+  arc60: { min: 30, max: 140, step: 1 },
+  railSec: { min: 0.5, max: 3, step: 0.1 }
 };
 
 const TUNE_KEYS = Object.keys(RIDER_LIMITS);
@@ -43,11 +44,11 @@ const TUNE_KEYS = Object.keys(RIDER_LIMITS);
  * their color through 70% of the length, then fall off to black.
  */
 export const RIDERS = [
-  { id: 'standard', name: 'Standard', color: '#00ccff', gloss: 'solid', topKmh: 48, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72 },
-  { id: 'antti', name: 'KOSKINEN', color: '#141414', gloss: 'solid', topKmh: 52, accelKmhS: 3.4, lean0: 60, lean30: 28, arc60: 62 },
-  { id: 'carmine', name: 'MAKA', color: '#d5d8de', gloss: 'silver', topKmh: 54.5, accelKmhS: 4.5, lean0: 70, lean30: 30, arc60: 66 },
-  { id: 'piet', name: 'VARKEVISSER', color: '#d4a017', gloss: 'gold', topKmh: 57.5, accelKmhS: 5, lean0: 61, lean30: 22, arc60: 70 },
-  { id: 'manel', name: 'ARPA', color: '#e53935', gloss: 'red', topKmh: 59.5, accelKmhS: 5.2, lean0: 72, lean30: 42, arc60: 50 }
+  { id: 'standard', name: 'Standard', color: '#00ccff', gloss: 'solid', topKmh: 48, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72, railSec: 1.5 },
+  { id: 'antti', name: 'KOSKINEN', color: '#141414', gloss: 'solid', topKmh: 52, accelKmhS: 3.4, lean0: 60, lean30: 28, arc60: 62, railSec: 1.5 },
+  { id: 'carmine', name: 'MAKA', color: '#d5d8de', gloss: 'silver', topKmh: 54.5, accelKmhS: 4.5, lean0: 70, lean30: 30, arc60: 66, railSec: 1.5 },
+  { id: 'piet', name: 'VARKEVISSER', color: '#d4a017', gloss: 'gold', topKmh: 57.5, accelKmhS: 5, lean0: 61, lean30: 22, arc60: 70, railSec: 1.5 },
+  { id: 'manel', name: 'ARPA', color: '#e53935', gloss: 'red', topKmh: 59.5, accelKmhS: 5.2, lean0: 72, lean30: 42, arc60: 50, railSec: 1.5 }
 ];
 
 /** Stock before this tune pass. A save that still matches it takes the new stock. */

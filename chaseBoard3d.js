@@ -2,9 +2,9 @@
 // chaseBoard3d.js — the Lift X efoil, drawn in chase view.
 //
 // assets/board/efoil.glb is baked so its origin is the wing under the mast,
-// +Z is the nose, +Y is up, and 1 unit is 1 metre at the 2× chase scale:
-// a 1.60 × 0.60 m deck, 85 cm from its underside to the wing, and a 45 cm
-// front wing. The part below the water is clipped. A second copy, mirrored
+// +Z is the nose, +Y is up. It was authored at twice life size, so one
+// model unit is half a metre: MODEL_M scales it to a real 1.60 × 0.60 m
+// deck, 85 cm from its underside to the wing, and a 45 cm front wing. The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
 // stay under. Triangles that face the sky are left out of that copy, so
@@ -13,9 +13,11 @@
 
 import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectHeight } from './chaseCam.js';
-import { spray, SPRAY_MAX } from './chaseSpray.js';
+import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
+// Metres per model unit. The board is drawn at real size in every view.
+const MODEL_M = 0.5;
 // Streaks show how far a droplet moves against the board in this long, so
 // the camera riding along sees them smear back from the mast.
 const STREAK_S = 0.028;
@@ -131,9 +133,8 @@ function materialFor(json, bin, textures, index, water) {
 }
 
 // Full strength at the waterline, gone before a mirrored rider's head.
-// Model metres are the 2× draw scale, same units as the mesh.
 const REFLECT_OPACITY = 0.28;
-const REFLECT_FADE_M = 3.2;
+const REFLECT_FADE_M = 1.6;
 const REFLECT_TINT = new THREE.Color(0xb7c6d1);
 const reflectFade = { value: REFLECT_FADE_M };
 
@@ -330,18 +331,22 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   float px = aSize * uPx / max(1.0, -mv.z);
-  gl_PointSize = clamp(px, 1.0, 48.0);
-  // Below a pixel, fade instead of shrinking so it does not sparkle.
-  vAlpha = aAlpha * clamp(px, 0.0, 1.0);
+  gl_PointSize = clamp(px, 1.15, 48.0);
+  // A drop smaller than a pixel stays a speck. Fading it all the way out
+  // made the sheet vanish while it was still above the water.
+  vAlpha = aAlpha * clamp(px, 0.7, 1.0);
 }`;
 const DROP_FRAGMENT = `
+uniform vec3 uTint;
+uniform float uTintMix;
 varying float vAlpha;
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float r = dot(c, c);
   if (r > 1.0) discard;
   float a = vAlpha * pow(1.0 - r, 1.4);
-  vec3 col = mix(vec3(0.72, 0.84, 0.92), vec3(1.0), 1.0 - r);
+  vec3 water = mix(vec3(0.72, 0.84, 0.92), vec3(1.0), 1.0 - r);
+  vec3 col = mix(water, uTint, uTintMix);
   gl_FragColor = vec4(col * a, a);
 }`;
 const STREAK_VERTEX = `
@@ -352,20 +357,31 @@ void main() {
   vAlpha = aAlpha;
 }`;
 const STREAK_FRAGMENT = `
+uniform vec3 uTint;
+uniform float uTintMix;
 varying float vAlpha;
 void main() {
-  gl_FragColor = vec4(vec3(0.9, 0.96, 1.0) * vAlpha, vAlpha);
+  vec3 col = mix(vec3(0.9, 0.96, 1.0), uTint, uTintMix);
+  gl_FragColor = vec4(col * vAlpha, vAlpha);
 }`;
 
+// The ghost board is the model colour pulled 82% toward this pink.
+const GHOST_PINK = new THREE.Color(0xff88ff);
+const GHOST_TINT_MIX = 0.82;
+
 let sprayFx = null;
-function setupSpray() {
-  if (sprayFx || !gl) return sprayFx;
+let ghostSprayFx = null;
+function makeSprayFx(tintMix) {
   const common = {
     transparent: true,
     depthWrite: false,
     premultipliedAlpha: true
   };
-  const uniforms = { uPx: { value: 1 } };
+  const uniforms = {
+    uPx: { value: 1 },
+    uTint: { value: GHOST_PINK },
+    uTintMix: { value: tintMix }
+  };
   const dropGeo = new THREE.BufferGeometry();
   const dropPos = new THREE.BufferAttribute(new Float32Array(SPRAY_MAX * 3), 3);
   const dropSize = new THREE.BufferAttribute(new Float32Array(SPRAY_MAX), 1);
@@ -385,7 +401,7 @@ function setupSpray() {
   streakGeo.setAttribute('position', streakPos);
   streakGeo.setAttribute('aAlpha', streakAlpha);
   const streaks = new THREE.LineSegments(streakGeo, new THREE.ShaderMaterial({
-    ...common, vertexShader: STREAK_VERTEX, fragmentShader: STREAK_FRAGMENT
+    ...common, uniforms, vertexShader: STREAK_VERTEX, fragmentShader: STREAK_FRAGMENT
   }));
 
   for (const obj of [drops, streaks]) {
@@ -395,40 +411,44 @@ function setupSpray() {
     obj.visible = false;
     gl.scene.add(obj);
   }
-  sprayFx = { drops, streaks, uniforms, dropPos, dropSize, dropAlpha, streakPos, streakAlpha };
+  return { drops, streaks, uniforms, dropPos, dropSize, dropAlpha, streakPos, streakAlpha };
+}
+
+function setupSpray() {
+  if (!gl) return null;
+  if (!sprayFx) sprayFx = makeSprayFx(0);
+  if (!ghostSprayFx) ghostSprayFx = makeSprayFx(GHOST_TINT_MIX);
   return sprayFx;
 }
 
-// Copy the simulated droplets into the buffers, in scene units.
-function syncSpray() {
-  const fx = setupSpray();
+// Copy one simulated sheet into its buffers, in scene units.
+function syncCloud(fx, cloud) {
   if (!fx) return 0;
-  const n = spray.count;
-  const ppm = spray.ppm;
+  const n = cloud.count;
+  const ppm = cloud.ppm;
   const p = fx.dropPos.array;
   const s = fx.dropSize.array;
   const a = fx.dropAlpha.array;
   const lp = fx.streakPos.array;
   const la = fx.streakAlpha.array;
   for (let i = 0; i < n; i++) {
-    const x = spray.x[i];
-    const y = -spray.y[i];
-    const z = spray.z[i] * ppm;
-    const t = spray.age[i] / spray.life[i];
-    const fade = Math.min(1, spray.age[i] / 0.05) * Math.pow(Math.max(0, 1 - t), 1.2);
-    const mist = spray.mist[i] === 1;
+    const x = cloud.x[i];
+    const y = -cloud.y[i];
+    const z = cloud.z[i] * ppm;
+    const fade = sprayFade(cloud.age[i], cloud.life[i], cloud.mast[i] === 1);
+    const mist = cloud.mist[i] === 1;
     p[i * 3] = x;
     p[i * 3 + 1] = y;
     p[i * 3 + 2] = z;
-    s[i] = spray.size[i] * ppm;
+    s[i] = cloud.size[i] * ppm;
     a[i] = (mist ? 0.2 : 0.9) * fade;
-    const live = !spray.frozen;
+    const live = !cloud.frozen;
     lp[i * 6] = x;
     lp[i * 6 + 1] = y;
     lp[i * 6 + 2] = z;
-    lp[i * 6 + 3] = x - (live ? (spray.vx[i] - spray.boardVx) * STREAK_S : 0);
-    lp[i * 6 + 4] = y + (live ? (spray.vy[i] - spray.boardVy) * STREAK_S : 0);
-    lp[i * 6 + 5] = live ? Math.max(0, z - spray.vz[i] * ppm * STREAK_S) : z;
+    lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * STREAK_S : 0);
+    lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * STREAK_S : 0);
+    lp[i * 6 + 5] = live ? Math.max(0, z - cloud.vz[i] * ppm * STREAK_S) : z;
     la[i * 2] = live && !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }
@@ -440,10 +460,10 @@ function syncSpray() {
   return n;
 }
 
-function setSprayVisible(on) {
-  if (!sprayFx) return;
-  sprayFx.drops.visible = on;
-  sprayFx.streaks.visible = on;
+function setCloudVisible(fx, on) {
+  if (!fx) return;
+  fx.drops.visible = on;
+  fx.streaks.visible = on;
 }
 
 function setCamera(cam, x0, y0, bw, bh, near, far) {
@@ -484,7 +504,7 @@ function place(group, pose, ppm, mirror) {
   const sinH = Math.sin(H);
   const cosR = Math.cos(roll);
   const sinR = Math.sin(roll);
-  const k = ppm;
+  const k = ppm * MODEL_M;
   // Positive roll lowers the right rail.
   const rx = -sinH * cosR;
   const ry = -cosH * cosR;
@@ -494,10 +514,10 @@ function place(group, pose, ppm, mirror) {
   const uz = cosR;
   const fx = cosH;
   const fy = -sinH;
-  const side = (pose.wingSideM || 0) * k;
+  const side = (pose.wingSideM || 0) * ppm;
   const tx = pose.x - sinH * side;
   const ty = -(pose.y + cosH * side);
-  const tz = (pose.wingZM || 0) * k;
+  const tz = (pose.wingZM || 0) * ppm;
   group.matrix.set(
     rx * k, ux * k, fx * k, tx,
     ry * k, uy * k, fy * k, ty,
@@ -522,6 +542,9 @@ function scenePoint(pose, ppm, x, y, z) {
   const sinH = Math.sin(H);
   const cosR = Math.cos(roll);
   const sinR = Math.sin(roll);
+  x *= MODEL_M;
+  y *= MODEL_M;
+  z *= MODEL_M;
   const xr = x * cosR + y * sinR;
   const yr = -x * sinR + y * cosR;
   const side = pose.wingSideM || 0;
@@ -564,7 +587,8 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  const b = pose.spray && spray.count ? spray.bounds : null;
+  const cloud = pose.ghost ? ghostSpray : spray;
+  const b = pose.spray && cloud.count ? cloud.bounds : null;
   if (b) {
     for (const x of [b.minX, b.maxX]) {
       for (const y of [b.minY, b.maxY]) {
@@ -600,8 +624,15 @@ function renderJob(cam, job, ppm) {
   craft.ghostReflect.visible = ghost;
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
   place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
-  setSprayVisible(!!(pose.spray && spray.count));
-  if (sprayFx) sprayFx.uniforms.uPx.value = cam.f * vh / box.bh;
+  const pink = !!ghost;
+  setCloudVisible(sprayFx, !!(pose.spray && !pink && spray.count));
+  setCloudVisible(ghostSprayFx, !!(pose.spray && pink && ghostSpray.count));
+  const fx = pink ? ghostSprayFx : sprayFx;
+  if (fx) {
+    const px = cam.f * vh / box.bh;
+    fx.drops.material.uniforms.uPx.value = px;
+    fx.streaks.material.uniforms.uPx.value = px;
+  }
   const glY = gl.bufH - job.sy - vh;
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);
@@ -665,13 +696,16 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   }
 
   reflectFade.value = REFLECT_FADE_M * ppm;
-  if (jobs.some(job => job.pose.spray)) syncSpray();
+  setupSpray();
+  if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
+  if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
   for (const job of jobs) renderJob(cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
   craft.reflect.visible = false;
   craft.ghostReflect.visible = false;
-  setSprayVisible(false);
+  setCloudVisible(sprayFx, false);
+  setCloudVisible(ghostSprayFx, false);
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;

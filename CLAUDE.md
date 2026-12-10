@@ -1,0 +1,69 @@
+# Brief for taking over eFoil Racing
+
+You are continuing Antti Koskinen's eFoil racing simulator. The previous session stopped after writing the handoff, not after fixing the map. Read [docs/ROADMAP.md](docs/ROADMAP.md) before you change code. It has the file map, the current control mapping, and the decisions that are already closed. This note is the assignment. The roadmap is the detail.
+
+## Start here
+
+```bash
+git fetch origin cursor/mast-sheet-cb0f
+git checkout cursor/mast-sheet-cb0f
+git pull
+python3 -m http.server 8081 --bind 127.0.0.1
+```
+
+Open http://127.0.0.1:8081/. There is no build step. Tests are `node --test *.test.js`.
+
+Stay on `cursor/mast-sheet-cb0f`. That is pull request #82, based on `cursor/globe-map-cb0f` (#80), which is based on `cursor/rail-turn-cb0f` (#79). `main` does not have the chase camera, the rail turn, or the globe. Do not branch from `main`, and do not retarget these pull requests onto `main`.
+
+Antti tests by pulling that branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
+
+## What is already in good shape
+
+Leave this alone unless a bug in it is reported again.
+
+- Rail turn: Shift or a stick click, including a press held through upright. Rail spray, a thicker wake, and ripples. See `railTurn.js`.
+- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`.
+- The pink ghost uses the same spray, tinted. A replay of your own lap stays white.
+- The globe can be dragged and thrown, pinch-out zooms in, and closer zooms ask for sharper Esri tiles. Imagery stays Esri. One course on a marker flies straight in and the mesh loads when the flight lands. Several layouts on one spot open a list.
+
+[docs/MILESTONE-6.md](docs/MILESTONE-6.md) describes an older flat map. The screen is the globe in `globe.js` now. Do not "restore" that note.
+
+## Just landed: the globe zoom and the dive into a course
+
+Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude). Do not flip the wheel sign again, and do not remove the zoom floor.
+
+- A plain wheel uses `atlas.view.zoom - dy * 0.0024`. On a Mac trackpad with natural scrolling, swipe up is a positive `deltaY` and zooms out. Swipe down zooms in. Pinch is unchanged (`ctrlKey`, `zoom - dy * 0.008`).
+- The world view rests at zoom 2.35, but the camera already stops pulling back around zoom 3.6 to 4.7, depending on canvas height. Zoom spent below that drew the same picture, so the first scrolls looked dead until a marker dive climbed past it. `clampViewZoom` / `farthestZoom` in `globe.js` hold the view at that floor. `drawAtlas` lifts an idle view up to the floor once the globe has drawn.
+- Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not cancel the flight. A later wheel still sets `atlas.anim = null` and takes over.
+
+Antti confirmed both in Safari.
+
+**The planet-to-chase flight is in. Antti checked it in Safari on 10 December 2026 and the hand-over feels right.** One eased curve runs from orbit to the chase pose and back. The globe draws it down to a straight-down view 5 km across, then the ride camera takes over with the same picture and tips into chase. **T** in a ride rises the same way. The 5 km "Race <name>?" dialog is built. Details and the constants are in the roadmap under "Planet to chase is one flight". If Antti reports a jump, look at the seam first: the wash, the tile readiness check, and the city mesh fade.
+
+## Just landed: one camera, board at real size (waiting for Antti's Safari check)
+
+Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws through the tilted renderer (`drawChaseGround`, projected markers), including straight down. Details are in the roadmap under "Milestone: one camera, board at real size".
+
+- The board is the scanned mesh at real size in every view. `CRAFT_DRAW_SCALE`, `cameraIsFlat()`, `withWorldMarker`, `boardViewBlend()` and the flat tile painter are gone. `MODEL_M = 0.5` in `chaseBoard3d.js` scales the glTF, which was authored at 2×.
+- Stance, mast, spray and wake lengths are real metres. Gravity on the spray is real.
+- Buoy discs and racing-line arrows are real size and only grow to a few pixels once they would vanish (`groundFloorPx`). A white ring (`drawBoardLocator`) fades in round the board once it is under about 14 px long. It is a locator, not a second board. Ask Antti before removing it.
+- The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Keep `ZOOM_STOPS` as it is.
+- Known, older than this change: going from 5 km back to chase, the map shows as a floating patch against the sky for a moment while the camera tilts. The tilted tile range does not reach the horizon from that height.
+
+## Just landed: gamepad camera (waiting for Antti's Safari check with a pad)
+
+In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are in the roadmap under "Milestone: gamepad camera".
+
+- Left stick steers, and its click (button 10) is the rail turn. The right stick no longer leans.
+- Right stick sideways orbits the chase camera round the board. Pushing up lowers the camera and pulling down raises it, like a third-person game (Antti's choice). Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
+- Every pad camera move eases in and out (`PAD_EASE_S`). Antti wants smooth camera runs he can film for Instagram, so keep the moves granular and eased.
+- The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
+- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
+- R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
+
+## How to work
+
+- One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.
+- Antti's words for the goal matter more than a comment in the code when the two disagree.
+- HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
+- Commit on `cursor/mast-sheet-cb0f` and push so he can pull. Say what to try, in Safari.

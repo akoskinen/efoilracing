@@ -1,0 +1,185 @@
+# Continuing development
+
+Handoff written 9 December 2026, on branch `cursor/mast-sheet-cb0f`.
+That branch is the tip of the stack and the one to check out if you pick this up on another account. [CLAUDE.md](../CLAUDE.md) is the short brief for the next session. This file is the detail behind it. Pull the branch, then serve the repo and reload. There is no build step.
+
+```bash
+git fetch origin cursor/mast-sheet-cb0f
+git checkout cursor/mast-sheet-cb0f
+git pull
+python3 -m http.server 8081 --bind 127.0.0.1
+```
+
+Open http://127.0.0.1:8081/ for the simulator and http://127.0.0.1:8081/designer.html for the designer. Bind IPv4. `localhost` on this machine has been flaky over IPv6.
+
+Tests are plain Node, no install:
+
+```bash
+node --test *.test.js
+```
+
+## Which branch has what
+
+The work is stacked. Each pull request is based on the branch under it, not on `main`.
+
+| Branch | Pull request | Base | What landed |
+|---|---|---|---|
+| `cursor/rail-turn-cb0f` | #79 | `main` | Rail turn (Shift or stick click), rail spray, rail wake, rail ripples |
+| `cursor/globe-map-cb0f` | #80 | `cursor/rail-turn-cb0f` | 3D satellite globe, markers, flights into a course |
+| `cursor/mast-sheet-cb0f` | #82 | `cursor/globe-map-cb0f` | Mast spray that leans with the mast, droplet rings, globe drag/zoom, this note |
+
+`main` does not have the chase camera, the rail turn, or the globe. Do not start from `main` if you want the current sim.
+
+Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, session ghosts) and [MILESTONE-6.md](MILESTONE-6.md) (the earlier flat world map and its 6 s flights). Milestone 6 is history. The map the rider sees now is the globe in `globe.js`, and several things in that note no longer match the screen.
+
+## Where to look
+
+| File | What it owns |
+|---|---|
+| `engine.js` | Physics, the Z camera cycle, the globe session (`atlas`), gamepad, wakes, when spray is drawn |
+| `globe.js` | The unit-sphere earth, drag, coast, zoom-about-cursor, which satellite tiles to ask for |
+| `chaseCam.js` | Chase camera distances and the first-person pose |
+| `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
+| `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
+| `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
+| `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
+| `index.html` | The page, the world-map HUD, the dialogs |
+| `lib/three/` | Vendored three.js. Do not add a bundler for it |
+
+The sim is static files. Tracks are JSON in metres. A geo track adds a lat/lng origin and a rotation so the same layout sits on Esri World Imagery. Imagery is Esri the whole way, on the globe and on the water under the rider. Attribution stays on screen.
+
+## Globe zoom, as of `2f2e223`
+
+Antti landed this with Claude on 9 December 2026. Leave the sign and the floor alone unless a Safari check shows they are still wrong.
+
+A two-finger swipe **up** zooms **out**. A swipe **down** zooms **in**. Pinch out still zooms in and pinch in zooms out.
+
+The plain-wheel line in the canvas `wheel` listener is `atlas.view.zoom - dy * 0.0024`. On a Mac trackpad with natural scrolling, swipe up is a positive `deltaY`. A pinch is a wheel with `ctrlKey` and uses `zoom - dy * 0.008`. `deltaMode` 1 is scaled by 16 and mode 2 by the canvas height, then `dy` is clamped to ±140. `zoomAbout` in `globe.js` keeps the point under the cursor put, and it clamps through `clampViewZoom`.
+
+The idle globe looked dead for a different reason than a swallowed wheel. `ATLAS_WORLD` sits at zoom 2.35, and the camera already stops pulling back near zoom 3.6 to 4.7 (it depends on canvas height, see `farthestZoom`). Every tick spent below that drew the same picture. A marker dive climbed past the floor, which is why zooming seemed to start only after a click. `drawAtlas` now lifts an idle view up to `clampViewZoom` once the globe has drawn, so the first scroll moves the earth.
+
+Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not set `atlas.anim = null`. A later wheel still cancels the flight and takes over.
+
+Still worth a Safari pass: the listener returns unless the atlas is open and `atlas.globe !== false`, and it is bound on the canvas only.
+
+### Planet to chase is one flight
+
+Landed with Claude on 9 December 2026. Antti checked it in Safari on 10 December: the hand-over feels right.
+
+The globe and the ride camera share one number: ground metres per screen pixel at the middle of the screen. A flight eases the logarithm of that number on a single sine curve (`flightAt` in `engine.js`, about 600 ms per e-fold, 2.6 to 8 s in all). Above the seam the globe draws it. Below the seam the ride camera does.
+
+- The seam is a straight-down view `SEAM_VIEW_M` (5 km) across. The earth is flat to well under a metre over 5 km and both renderers use Esri Web Mercator, so the globe and the ride draw the same picture there. `drawAtlas` brings in the ride's 0.32 wash as the globe comes down, so the brightness does not step.
+- Down (`startDive`, marker or the 5 km question or **T** on the globe): the globe pans to the start position first, done 70% of the way to the seam, then goes straight down. At the seam `landFlight` loads the course if needed, closes the atlas, and `stepRideFlight` drives the ride camera. It tips forward and turns to the board's heading as it descends, and it ends exactly on the chase pose (`currentChasePose`). The board stays drawn. The course intro (gates, buoys, racing line) starts once the camera has landed.
+- Up (**T** in a ride, `startLift`): the reverse. The camera flattens and turns north by 85% of the way to the seam, centred on the rider, while the course and HUD fade. `liftToGlobe` opens the globe at the same picture and the same curve continues out to the planet. The hand-over waits until the globe has its tiles (`globeTilesReady`), up to four times the seam height, so the screen does not go dark.
+- While a flight is in the ride part, **Z**, pinch stops, and **T** are ignored. On the globe a click does nothing during a flight. A drag or a wheel (after `ATLAS_WHEEL_GRACE_MS`) still takes over.
+- The Helsinki city mesh fades out between 1.2 and 3 km of eye height (`SHORE_FADE_FROM_M`, `SHORE_FADE_TO_M`). From higher up it was only coarse tiles cutting the water, and the globe it climbs into has no mesh. This also applies on the 5 km Z stop.
+- The pale grey sea with dark shapes on some Helsinki bays is Esri's winter photo (sea ice) at z12 to z15, on the globe and in the ride alike. It is not a rendering bug.
+
+The 5 km question: once the globe's view is within `ATLAS_RACE_RADIUS_M` (5 km from the middle to the nearest edge) of a listed course, a dialog asks "Race <name>?" with **Race** and **Not now**. **Race** flies in from where the globe is. **Not now** is remembered for that course until the view zooms back out past twice the radius. One marker that is a single course still flies straight in, as decided.
+
+The ride part is the follow camera driven along a path. Since the milestone below, that is the one camera every view uses, and the board is the real-size mesh the whole way down.
+
+### Other globe limits worth knowing
+
+- The globe camera now comes down to about 13 m (`NEAREST` in `globe.js`), not 1.02 earth radii (127 km). Every tile sits on the unit sphere and is drawn coarse to fine with no depth test (`renderOrder` is the zoom) and back faces culled, so a finer tile always covers the coarser one and the far side never paints over. Each tile's vertices are stored relative to its own centre to keep float precision at a few km. The ocean sphere at radius 0.94 is drawn first. `unprojectLatLng` uses the stable near root and `projectLatLng` only rejects points behind the eye; both used to give up below a few km.
+- Mercator imagery stops near ±85°. Each polar tile adds a flat fan to the pole using one rim texel, so the Arctic and Antarctic are a solid colour wedge, not a photo. That is acceptable until the camera is actually over the pole.
+- Drag follows the pointer, and a flick keeps the earth turning (`throwVelocity` / `coastView` in `globe.js`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
+- Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
+
+## Milestone: one camera, board at real size
+
+Landed with Claude on 10 December 2026. Not yet checked in Safari.
+
+### What changed
+
+- One renderer. The frame always goes through `drawChaseGround` and projected drawing, straight down included. Pitch 0 with bearing `FLAT_BEARING` gives the same picture the flat 2D transform used to, so the stops did not move. `cameraIsFlat()`, `withWorldMarker`, `displayHeading`, `traceBoard`, `drawGeoTiles` and its tile helpers are gone. `wantsChaseTiles` widens the tile range only while the camera is tilted.
+- Board at 1:1. `CRAFT_DRAW_SCALE` is gone. `chaseBoard3d.js` scales the glTF by `MODEL_M = 0.5` (it was authored at 2×). `foilStance`, `MAST_CHORD_M` (0.12), `MAST_THICK_M` (0.02), `DECK_AHEAD_OF_MAST_M` (0.444), `RAIL_SPRAY_SPAN_M`, `BOARD_LENGTH_M` / `BOARD_BEAM_M`, the reflection fade (1.6 m), and the chase framing's lift are real metres.
+- Spray at 1:1. `chaseSpray.js` no longer takes a `scale`. Gravity, climb and throw are real. Droplet size, sheet thickness, trailing offset and tip span are half what they were, so the sheet keeps its proportion to the board.
+- The mesh draws in every view. The flat outline in `drawBoardOnWater` is only the stand-in while the model loads, at real size.
+- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. `drawBoardLocator` fades a white ring round the board between 14 px and 6 px of board length (pink for the ghost). The mesh stays drawn under it.
+
+What was there before is below, for reference.
+
+The top-down views were a different drawing of the board, at a different size. Chase view, race zoom, the middle overview, and the 5 km overview should be the same view engine. The only change between them is where the camera sits.
+
+### What the code did before
+
+`ZOOM_STOPS` in `engine.js` cycles:
+
+**chase view → race zoom → 1 km → 5 km → chase view.**
+
+**Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The HUD label is the *next* stop, so "Z · race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
+
+The middle stop is **1 km** (`id: 'km1'`, `meters: 1000`), and it stays 1 km. Antti confirmed that on 10 December 2026; an earlier description said 2 km by mistake.
+
+`CRAFT_DRAW_SCALE` is `2`. The chase mesh is drawn at twice life size. `chaseBoard3d.js` says the glTF is authored that way: 1 unit is 1 metre at the 2× chase scale, for a 1.60 × 0.60 m deck, 85 cm of mast, and a 45 cm front wing. Stance lengths in `engine.js` (`MAST_M`, `BOARD_LENGTH_M`, and the rest) are already multiplied by that 2.
+
+When the camera is flat (`cameraIsFlat()`), `drawCraft` does not draw the mesh. It draws the old flat board marker through `withWorldMarker`. `boardViewBlend()` eases the length and beam between that marker and the 2× mesh as the pitch changes, so the board grows or shrinks instead of popping. That blend is the "different scale" to remove.
+
+Race zoom is an edge dead-zone follow camera. Chase eases behind the rider and turns with heading. Under about 10 km/h the wide tilt stays. From there to 45 km/h the camera closes in and tips forward. The numbers for that blend live in `CHASE_DEFAULTS` in `chaseCam.js`: at the slow end, 80 m up and 90 m behind; at 45 km/h, 8.4 m up and 15 m behind. **V Camera** edits those and saves them in the browser.
+
+### What was asked
+
+- Draw the board at 1:1. The glTF comment and every stance length that multiplies by `CRAFT_DRAW_SCALE` have to change together, including spray and wake offsets that use the same scale. A 1:1 board that still emits spray at 2× will look detached from the mast.
+- Delete the flat marker path and `boardViewBlend`'s size mix. The mesh is the board in every view.
+- Keep one camera. Chase, race zoom, the middle overview, and 5 km are positions and tilts of that camera, eased, not a swap of renderer or of board scale. The globe should be the same camera pulled out, so the planet-to-chase move in the section above is this milestone's other half, not a separate system.
+
+## Milestone: gamepad camera
+
+Landed with Claude on 10 December 2026. Tested with a simulated pad in Chrome; not yet checked with a real pad in Safari.
+
+### What changed
+
+| Control | Index | Now |
+|---|---|---|
+| Left stick X | axis 0 | Lean |
+| Left stick click | button 10 | Rail turn, same as Shift |
+| Right stick X | axis 2 | Orbits the chase camera round the board, `PAD_ORBIT_RATE` 2.4 rad/s at full stick. Pushing right swings the view right |
+| Right stick Y | axis 3 | Pushing up lowers the camera, pulling down raises it, like a third-person game. `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
+| Right stick click | button 11 | Back to `PAD_CHASE_DEFAULT` (20 m behind, 5 m above, straight behind) and the chase stop |
+| L1, R1 | buttons 4, 5 | Held, a smooth zoom: R1 in, L1 out. In chase they glide the camera along its line to the board (`PAD_ZOOM_RATE` 0.9 e-folds/s, 1.5 m to 250 m). In race zoom and the overviews they scale that stop's view (`padViewZoom`, up to 6× either way, reset when the stop changes). In the customizer they still switch boards |
+| Triangle | button 3 | Cycles the zoom stops, like Z |
+
+- Every move eases toward its stick or button over `PAD_EASE_S` (0.25 s), so starting and stopping a move is smooth on video. Antti asked for granular, smooth control for filmed camera runs.
+- `padChase` is null until the pad moves the camera or the right stick clicks. The first move starts from the pose the speed blend has at that moment, so nothing jumps. From then chase uses that pose at every speed (`padChaseSettings`), with the look tilt set so the board sits `PAD_BOARD_BELOW_DEG` (4°) below the middle of the screen. Editing **V Camera** sets it back to null.
+- The orbit is added to the heading the chase camera turns to, and to the flight's landing bearing. The follow lag scales with the cosine of the orbit, so from the side or the front the board stays centred instead of drifting off the screen. The horizon tilt with the lean scales the same way: full from behind, gone from the side and the front. Antti wants both lag and tilt from behind.
+- The right stick does nothing outside the chase stop, during a flight, on the globe, or in the customizer.
+
+What was there before is below.
+
+### What the buttons did before
+
+Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
+
+| Control | Index | Now |
+|---|---|---|
+| Left stick X | axis 0 | Lean. The larger of the two stick X values wins |
+| Left stick Y | axis 1 | Unused |
+| Right stick X | axis 2 | Also lean. Same path as the left stick |
+| Right stick Y | axis 3 | Unused |
+| L2, R2 | buttons 6, 7 | Throttle. Either one, and it has to be held |
+| Left stick click | button 10 | Rail turn, same as Shift |
+| Right stick click | button 11 | Rail turn, same as Shift |
+| Triangle | button 3 | Cycles the camera like Z |
+| Square | button 2 | Opens board customization |
+| L1, R1 | buttons 4, 5 | While customizing a board, switch the board. While racing, they do nothing |
+| D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. While customizing: move between settings |
+
+Dead zone on a stick is 0.15 (`PAD_STICK_DEAD`). The face buttons are ignored while the globe is open (`pollPadButtons` returns immediately when `atlas.open`).
+
+### What was asked
+
+- Left stick keeps steering. Take the right stick out of `racingPad`'s lean.
+- Right stick orbits the camera and changes its altitude. The chase view stays at the pose that stick last set, instead of springing back to the speed blend on every frame.
+- A click of that right stick returns the camera to the default chase view: **20 m behind the rider and 5 m above**. That is a new default. It is not the fast pose in `CHASE_DEFAULTS` (15 m behind, 8.4 m above). The left stick's click should stay the rail turn, since that is the Shift equivalent and the right stick is the one that just moved the camera.
+- L1 zooms the camera in. R1 zooms it out. Decide whether L1 and R1 still switch boards while the customizer is open. Today that is the only thing they do, and the customizer would lose its pad shortcut if the new mapping replaces it everywhere.
+
+The stick-click change is easy to get wrong: both clicks are the rail turn today. Moving only button 11 to the camera reset keeps the rail turn on the left stick.
+
+## Already decided, leave it
+
+These came up and were settled. Do not reopen them as part of the milestones above.
+
+- Mast spray climbs halfway from the water to the underside of the board at full speed, not halfway along the 85 cm strut, and not up to the board. It leans with the mast and leaves from the trailing edge. Droplets stay visible until they hit the water, then a small ring fades in about a second. Droplets that would hit the board in a steep lean do **not** bounce. Rail spray and the wing tip are unchanged.
+- One marker that is a single course flies straight in, and the mesh loads when the flight lands. Several layouts on one spot that still share a marker open the list. Imagery stays Esri satellite.
+- A rail turn can be committed before the lean crosses upright. Shift or a stick click held through the middle still counts.

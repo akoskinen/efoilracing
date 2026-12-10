@@ -14,11 +14,19 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings
+  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
-import { stepSpray, clearSpray } from "./chaseSpray.js";
+import { clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import {
+  RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
+  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
+} from "./railTurn.js";
+import {
+  clampViewZoom, clampZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
+} from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
@@ -110,7 +118,7 @@ let geoCanvasTransform = null; // { zoom, scale, offsetX, offsetY }
 // Streaming tile budget for the padded camera view (not a one-shot canvas bake).
 const GEO_TILE_BUDGET = 96;
 const GEO_TILE_CACHE_MAX = 420;
-const GEO_MAX_INFLIGHT = 10;
+const GEO_MAX_INFLIGHT = 16;
 const GEO_PREFETCH_PAD_TILES = 2;
 const GEO_LOOKAHEAD_SEC = 7;
 const GEO_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile';
@@ -501,17 +509,6 @@ function tileWorldRect(z, x, y) {
   return { x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y };
 }
 
-function drawCachedTileImage(z, x, y, dest) {
-  x = wrapTileX(x, z);
-  const e = geoTileCache.get(geoTileKey(z, x, y));
-  if (e?.status === 'ok' && e.img) {
-    ctx.drawImage(e.img, dest.x, dest.y, dest.w, dest.h);
-    e.lastUsed = performance.now();
-    return true;
-  }
-  return false;
-}
-
 function cachedBlit(z, x, y, dest, u0, v0, u1, v1) {
   x = wrapTileX(x, z);
   const e = geoTileCache.get(geoTileKey(z, x, y));
@@ -554,44 +551,6 @@ function tileBlits(z, x, y) {
   return out;
 }
 
-function drawTileWithFallback(z, x, y) {
-  const dest = tileWorldRect(z, x, y);
-  if (drawCachedTileImage(z, x, y, dest)) return true;
-
-  for (let k = 1; k <= 6 && z - k >= 8; k++) {
-    const pz = z - k;
-    const px = x >> k;
-    const py = y >> k;
-    const e = geoTileCache.get(geoTileKey(pz, wrapTileX(px, pz), py));
-    if (e?.status === 'ok' && e.img) {
-      const frac = 256 / (1 << k);
-      const sx = (x - (px << k)) * frac;
-      const sy = (y - (py << k)) * frac;
-      ctx.drawImage(e.img, sx, sy, frac, frac, dest.x, dest.y, dest.w, dest.h);
-      e.lastUsed = performance.now();
-      return true;
-    }
-  }
-
-  const cz = z + 1;
-  if (cz <= 19) {
-    let any = false;
-    for (let dy = 0; dy < 2; dy++) {
-      for (let dx = 0; dx < 2; dx++) {
-        const cd = {
-          x: dest.x + dest.w * dx / 2,
-          y: dest.y + dest.h * dy / 2,
-          w: dest.w / 2,
-          h: dest.h / 2
-        };
-        if (drawCachedTileImage(cz, x * 2 + dx, y * 2 + dy, cd)) any = true;
-      }
-    }
-    if (any) return true;
-  }
-  return false;
-}
-
 function geoLookaheadWorld() {
   const mps = (speed * speedConversion) / 3.6;
   return mps * GEO_LOOKAHEAD_SEC * pixelsPerMeter();
@@ -627,8 +586,10 @@ function currentGeoTilePlan(forPrefetch) {
   return expandChaseTileRange(range, forPrefetch);
 }
 
+// A straight-down view already covers the screen with the plain tile range.
+// A tilt needs the range widened toward the horizon.
 function wantsChaseTiles() {
-  return isChaseZoom() || !cameraIsFlat();
+  return isChaseZoom() || Math.abs(viewPitch) >= 0.004;
 }
 
 // How far past the rider a tilted view may ask for imagery, in ground meters.
@@ -740,32 +701,6 @@ function prefetchGeoTiles() {
   }
   const keep = enqueueTileRange(currentGeoTilePlan(true), 1) || new Set();
   pruneGeoTileCache(keep);
-}
-
-function drawGeoTiles() {
-  if (!geoCanvasTransform) {
-    updateGeoAttribution(false);
-    return false;
-  }
-  const vis = currentGeoTilePlan(false);
-  const pre = currentGeoTilePlan(true);
-  const keep = enqueueTileRange(pre, 1) || new Set();
-  const visKeep = enqueueTileRange(vis, 0);
-  if (visKeep) visKeep.forEach(k => keep.add(k));
-
-  let drawn = false;
-  if (vis) {
-    const n = 1 << vis.z;
-    for (let ty = vis.ty0; ty <= vis.ty1; ty++) {
-      if (ty < 0 || ty >= n) continue;
-      for (let tx = vis.tx0; tx <= vis.tx1; tx++) {
-        if (drawTileWithFallback(vis.z, tx, ty)) drawn = true;
-      }
-    }
-  }
-  pruneGeoTileCache(keep);
-  updateGeoAttribution(drawn);
-  return drawn;
 }
 
 function setGroundVisible(on) {
@@ -1206,9 +1141,18 @@ function registerCustomTrack(key, track) {
   if (!availableTrackKeys.includes(key)) availableTrackKeys.push(key);
 }
 
+let railState = createRailTurn();
+let railDrag = createRailDrag();
+
+function clearRailMotion() {
+  railState = createRailTurn();
+  railDrag = createRailDrag();
+}
+
 function resetRideForNewTrack() {
   speed = 0;
   bankAngleDeg = 0;
+  clearRailMotion();
   shownBoardLiftM = 0;
   boardLiftT = 0;
   wakeTrail = [];
@@ -1257,6 +1201,8 @@ function selectTrack(key) {
 
 // --- World atlas (T) ---
 const ATLAS_WORLD = { lat: 22, lng: 12, zoom: 2.35 };
+// Wheel events this soon after a flight starts are trackpad momentum.
+const ATLAS_WHEEL_GRACE_MS = 450;
 const ATLAS_TRANSITION_MS = 6000;
 const ATLAS_ZOOM_STOPS = [3, 6, 9, 12, 15, 17, 18];
 const ATLAS_LAYER_TILE_MAX = 96;
@@ -1276,7 +1222,10 @@ let rideIntroPending = false;
 let rideIntroT0 = 0;
 let rideIntroFrame = null;
 let introCamReturning = false;
-let mapDepart = false;
+// The part of a planet-to-chase flight the ride camera draws (see camFlight below).
+let camFlight = null;
+// A flight lands on the board, so the board stays drawn while the course fades in.
+let rideIntroRiderOn = false;
 const rideHudEls = [
   document.getElementById('rideMeter'),
   document.getElementById('lapHistory'),
@@ -1296,6 +1245,7 @@ const atlasEls = {
   layoutsBtn: document.getElementById('atlasLayoutsBtn'),
   empty: document.getElementById('atlasEmpty'),
   confirm: document.getElementById('atlasConfirm'),
+  race: document.getElementById('atlasRace'),
   hint: document.getElementById('atlasHint')
 };
 const atlas = {
@@ -1310,7 +1260,8 @@ const atlas = {
   usedTouch: false,
   ignoreClickUntil: 0,
   concealing: false,
-  pendingFrom: null,
+  raceOffer: null,
+  raceDismissed: null,
   pointers: new Map(),
   pinchStartDist: 0,
   pinchFired: false,
@@ -1350,21 +1301,6 @@ function atlasViewLookingAt(lat, lng, zoom, screenX, screenY) {
   return { lat: ll.lat, lng: ll.lng, zoom };
 }
 
-function atlasEffectiveZoomForTrack(track) {
-  if (!hasGeo(track) || !canvas.width || !canvas.height) return 12.5;
-  const geo = track.geo;
-  const latRad = geo.origin.lat * Math.PI / 180;
-  let z = Math.round(Math.log2(156543.03392 * Math.cos(latRad) / 0.25));
-  z = Math.max(12, Math.min(19, z));
-  const m0 = latLngToWorldPx(geo.origin.lat, geo.origin.lng, z);
-  const ll1 = metersToLatLng(geo, 100, 0);
-  const m1 = latLngToWorldPx(ll1.lat, ll1.lng, z);
-  const mercPerM = Math.hypot(m1.x - m0.x, m1.y - m0.y) / 100;
-  const targetPpm = Math.min(canvas.width, canvas.height) / RACE_VIEW_METERS;
-  const scale = mercPerM > 0 ? targetPpm / mercPerM : 1;
-  return z + Math.log2(Math.max(0.02, scale));
-}
-
 /** Lat/lng the ride camera frames: start position, not the geo origin pin. */
 function atlasRideLookLatLng(track) {
   if (!hasGeo(track)) return null;
@@ -1375,18 +1311,6 @@ function atlasRideLookLatLng(track) {
   return { lat: track.geo.origin.lat, lng: track.geo.origin.lng };
 }
 
-function cameraLookLatLng() {
-  if (hasGeo(currentTrack) && geoCanvasTransform && canvas.width) {
-    const s = followCam.scale || 1;
-    const wx = (canvas.width / 2 - followCam.tx) / s;
-    const wy = (canvas.height / 2 - followCam.ty) / s;
-    const merc = canvasToMercator(wx, wy);
-    return worldPxToLatLng(merc.x, merc.y, geoCanvasTransform.zoom);
-  }
-  if (hasGeo(currentTrack)) return atlasRideLookLatLng(currentTrack);
-  return { lat: ATLAS_WORLD.lat, lng: ATLAS_WORLD.lng };
-}
-
 function atlasZoomProgress(u, fromZoom, toZoom) {
   const goingIn = toZoom > fromZoom + 0.2;
   if (!goingIn) return atlasEaseInOut(u);
@@ -1395,7 +1319,10 @@ function atlasZoomProgress(u, fromZoom, toZoom) {
 }
 
 function startAtlasFocusAnim({ lat, lng, fromZoom, toZoom, fromScreen, toScreen, onDone }) {
+  atlas.spin = null;
   atlas.anim = {
+    fromLat: atlas.view.lat,
+    fromLng: atlas.view.lng,
     lat,
     lng,
     fromZoom,
@@ -1407,19 +1334,6 @@ function startAtlasFocusAnim({ lat, lng, fromZoom, toZoom, fromScreen, toScreen,
     onDone: onDone || null
   };
   prefetchAtlasStops(lat, lng, fromZoom, toZoom);
-}
-
-function cameraLatLngZoom() {
-  if (hasGeo(currentTrack) && geoCanvasTransform) {
-    const look = cameraLookLatLng();
-    const scale = (geoCanvasTransform.scale || 1) * (followCam.scale || 1);
-    return {
-      lat: look.lat,
-      lng: look.lng,
-      zoom: geoCanvasTransform.zoom + Math.log2(Math.max(0.02, scale))
-    };
-  }
-  return { ...ATLAS_WORLD };
 }
 
 function listedTrackPresets() {
@@ -1488,9 +1402,15 @@ function atlasLatLngToScreen(lat, lng, view) {
 
 function pinOpacity(pin, index, now) {
   const t = (now - atlas.openedAt) / 1000;
-  const start = ATLAS_TRANSITION_MS / 1000 * 0.72 + index * 0.08;
+  const start = atlas.globe === false
+    ? ATLAS_TRANSITION_MS / 1000 * 0.72 + index * 0.08
+    : index * 0.04;
   let a = Math.max(0, Math.min(1, (t - start) / 0.55));
-  if (atlas.anim && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
+  // A flight into a course hides the dots. Fitting a cluster keeps them.
+  const fl = atlas.anim?.flight;
+  if (fl) {
+    if (fl.dir === 'down') a *= 1 - Math.min(1, (now - fl.t0) / fl.dur / fl.uPan);
+  } else if (atlas.anim?.onDone && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
     const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
     a *= 1 - atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   }
@@ -1498,6 +1418,10 @@ function pinOpacity(pin, index, now) {
 }
 
 function activateAtlasPin(pin) {
+  if (pin?.places) {
+    activateCluster(pin);
+    return;
+  }
   if (!pin?.presets?.length) return;
   if (atlas.selectedKey === pin.key) {
     diveToPreset(pin.presets[0]);
@@ -1509,8 +1433,23 @@ function activateAtlasPin(pin) {
 function hitAtlasPin(sx, sy) {
   let best = null;
   let bestD = atlas.usedTouch ? ATLAS_HIT_R_TOUCH : ATLAS_HIT_R;
+  const now = performance.now();
+  if (atlas.globe !== false) {
+    const clusters = atlas.clusters?.length ? atlas.clusters : atlasMarkerClusters();
+    clusters.forEach((cluster, i) => {
+      if (pinOpacity({ key: clusterKey(cluster) }, i, now) < 0.4) return;
+      const p = projectLatLng(cluster.lat, cluster.lng, atlas.view, canvas.width, canvas.height);
+      if (!p.front) return;
+      const d = Math.hypot(p.x - sx, p.y - sy);
+      if (d < bestD) {
+        best = cluster;
+        bestD = d;
+      }
+    });
+    return best;
+  }
   atlas.pins.forEach((pin, i) => {
-    if (pinOpacity(pin, i, performance.now()) < 0.4) return;
+    if (pinOpacity(pin, i, now) < 0.4) return;
     const p = atlasLatLngToScreen(pin.lat, pin.lng, atlas.view);
     const d = Math.hypot(p.x - sx, p.y - sy);
     if (d < bestD) {
@@ -1522,12 +1461,13 @@ function hitAtlasPin(sx, sy) {
 }
 
 function atlasPinsInteractive() {
+  if (atlas.anim?.flight) return false;
   if (atlas.anim && atlas.anim.toZoom < atlas.anim.fromZoom - 0.2) return false;
   return atlas.pins.some((pin, i) => pinOpacity(pin, i, performance.now()) >= 0.4);
 }
 
 function atlasChromeTarget(el) {
-  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm'));
+  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace'));
 }
 
 function resetAtlasPointers() {
@@ -1546,12 +1486,6 @@ function atlasPointerCenterAndDist() {
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2
   };
-}
-
-function atlasPinchZoomToCurrent() {
-  if (!atlas.open || atlas.concealing) return;
-  if (atlas.anim && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) return;
-  closeAtlas();
 }
 
 function contactsAreViewPinch(points) {
@@ -1573,17 +1507,20 @@ function handleAtlasPinch() {
   if (!contactsAreViewPinch(pts)) return;
   const cd = atlasPointerCenterAndDist();
   if (cd.dist < 8) return;
-  if (atlas.pinchStartDist < 8) {
+  if (!(atlas.pinchStartDist > 8) || atlas.pinchZoom0 == null) {
     atlas.pinchStartDist = cd.dist;
+    atlas.pinchZoom0 = atlas.view.zoom;
     return;
   }
-  if (atlas.pinchFired) return;
-  const ratio = cd.dist / atlas.pinchStartDist;
-  // Same as race: spread (pinch out) zooms in — here, back to the pulsating current course.
-  if (ratio > 1.18) {
-    atlas.pinchFired = true;
-    atlasPinchZoomToCurrent();
-  }
+  // Spread (pinch out) zooms in, a pinch zooms out, toward the fingers.
+  atlas.anim = null;
+  atlas.spin = null;
+  const rect = canvas.getBoundingClientRect();
+  const sx = (cd.x - rect.left) * (canvas.width / Math.max(1, rect.width));
+  const sy = (cd.y - rect.top) * (canvas.height / Math.max(1, rect.height));
+  const zoom = clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist));
+  const base = atlas.pinchView || atlas.view;
+  atlas.view = zoomAbout(base, sx, sy, zoom, canvas.width, canvas.height);
 }
 
 function closeAtlasCards() {
@@ -1631,7 +1568,7 @@ function refreshAtlasChrome() {
   } else if (atlas.selectedKey) {
     const pin = pins.find(p => p.key === atlas.selectedKey);
     if (pin) showAtlasCountry(pin);
-    else closeAtlasCards();
+    else if (!String(atlas.selectedKey).includes('|')) closeAtlasCards();
   }
 }
 
@@ -1650,6 +1587,7 @@ function rideOverlayEase(t) {
 
 function startRideReveal() {
   rideConcealDone = null;
+  rideIntroRiderOn = false;
   rideOverlay = 1;
   rideOverlayFrom = 1;
   rideOverlayTo = 1;
@@ -1725,6 +1663,8 @@ function stepRideOverlay(now) {
 
 function stepRideIntro(now) {
   if (!rideIntroActive) return;
+  // The course fades in once the camera has landed, not on the way down.
+  if (camFlight) return;
   if (rideIntroPending) {
     rideIntroPending = false;
     rideIntroT0 = now;
@@ -1759,7 +1699,7 @@ function getRideIntro(now) {
       turnFade: () => 0,
       turns: [],
       markers: 0,
-      rider: 0,
+      rider: rideIntroRiderOn ? 1 : 0,
       lineProg: 0,
       line: null,
       hud: 0
@@ -1775,7 +1715,7 @@ function getRideIntro(now) {
     : 0;
   const markersStart = turns.length ? lastTurnStart + RIDE_REVEAL_MS : turnStart;
   const markers = introFadeAt(age, markersStart);
-  const rider = markers;
+  const rider = rideIntroRiderOn ? 1 : markers;
   const hud = markers;
   const line = introFocusRacingLine();
   const lineStart = markersStart + RIDE_REVEAL_MS;
@@ -1811,6 +1751,7 @@ function setAtlasOpen(on) {
   atlasEls.empty.classList.remove('open');
   atlasEls.layoutsBtn.classList.remove('show');
   atlasEls.confirm.classList.remove('open');
+  hideAtlasRace();
   startRideReveal();
   if (rideSimPaused && !lapActive) resumeRideSim({ music: false });
 }
@@ -1849,64 +1790,314 @@ function keepRacingFromAtlasConfirm() {
   resumeRideSim({ music: true });
 }
 
-function beginAtlasWorldFlight() {
-  refreshAtlasChrome();
-  const from = atlas.pendingFrom || cameraLatLngZoom();
-  atlas.pendingFrom = null;
-  const center = atlasScreenCenter();
-  atlas.view = { ...from };
-  atlas.openedAt = performance.now();
-  startAtlasFocusAnim({
-    lat: from.lat,
-    lng: from.lng,
-    fromZoom: from.zoom,
-    toZoom: ATLAS_WORLD.zoom,
-    fromScreen: center,
-    toScreen: center
+// --- One camera from orbit to chase ---
+//
+// The globe and the ride share one number: ground metres per screen pixel at
+// the middle of the screen. A flight eases its logarithm from start to end on
+// one curve. Above the seam the globe draws it; below the seam the ride
+// camera does. At the seam the ride camera looks straight down at a view
+// SEAM_VIEW_M across, where the earth is flat to well under a metre, so the
+// two renderers draw the same picture and the hand-over is not a cut.
+// Below the seam the ride camera tips forward and turns to the board's
+// heading as it comes down, and ends exactly on the chase pose.
+const SEAM_VIEW_M = 5000;
+const SHORE_FADE_FROM_M = 1200;
+const SHORE_FADE_TO_M = 3000;
+const FLIGHT_MS_PER_E = 600;
+const FLIGHT_MIN_MS = 2600;
+const FLIGHT_MAX_MS = 8000;
+const EARTH_CIRCUMFERENCE_M = 40075016.686;
+// The globe asks whether to race the nearest course once its view is this
+// many metres from the middle to the nearest edge.
+const ATLAS_RACE_RADIUS_M = 5000;
+
+function globeMpp(view) {
+  return Math.cos(view.lat * Math.PI / 180) * EARTH_CIRCUMFERENCE_M / (256 * 2 ** view.zoom);
+}
+
+function globeZoomForMpp(lat, mpp) {
+  const c = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+  return Math.log2(c * EARTH_CIRCUMFERENCE_M / (256 * Math.max(1e-6, mpp)));
+}
+
+function seamMpp() {
+  return SEAM_VIEW_M / Math.max(1, Math.min(canvas.width, canvas.height));
+}
+
+function smoothUnit(t) {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * (3 - 2 * u);
+}
+
+function newFlight(m0, m1, extra) {
+  const lnM0 = Math.log(m0);
+  const lnM1 = Math.log(m1);
+  const dur = Math.max(FLIGHT_MIN_MS, Math.min(FLIGHT_MAX_MS, Math.abs(lnM1 - lnM0) * FLIGHT_MS_PER_E));
+  return { lnM0, lnM1, t0: performance.now(), dur, ...extra };
+}
+
+// Sine in-out: moves visibly from the first frames after a click or T, and
+// still starts and stops without a jerk. A cubic sat still for a second.
+function flightEase(u) {
+  return (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, u)))) / 2;
+}
+
+function flightAt(fl, now) {
+  const u = Math.max(0, Math.min(1, (now - fl.t0) / fl.dur));
+  const e = flightEase(u);
+  return { u, m: Math.exp(fl.lnM0 + (fl.lnM1 - fl.lnM0) * e) };
+}
+
+/** Time (0..1) at which the flight reaches ln(metres per pixel) `lnM`. */
+function flightUAt(fl, lnM) {
+  const span = fl.lnM1 - fl.lnM0;
+  if (Math.abs(span) < 1e-6) return 0;
+  const target = Math.max(0, Math.min(1, (lnM - fl.lnM0) / span));
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (flightEase(mid) < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Ask for every globe tile `view` draws, ahead of the map they are for. */
+function requestGlobeTiles(view) {
+  for (const t of tilesForView(view, canvas.width, canvas.height)) {
+    requestGeoTile(t.z, t.x, t.y, t.z <= 2 ? -3 : -2);
+  }
+}
+
+/**
+ * The globe can take over from the ride once the whole-earth layer and most
+ * of the sharp tiles for this view are in. Until then it would draw a dark
+ * screen, so the ride keeps the picture a little longer.
+ */
+function globeTilesReady(view) {
+  let shell = true;
+  let sharp = 0;
+  let sharpOk = 0;
+  for (const t of tilesForView(view, canvas.width, canvas.height)) {
+    const ok = geoTileCache.get(geoTileKey(t.z, t.x, t.y))?.status === 'ok';
+    if (t.z <= 2) shell = shell && ok;
+    else {
+      sharp++;
+      if (ok) sharpOk++;
+    }
+  }
+  return shell && (sharp === 0 || sharpOk >= sharp * 0.6);
+}
+
+function riderLatLng() {
+  if (!hasGeo(currentTrack) || !geoCanvasTransform) return null;
+  const m = pixelToTrackMeters(pos.x, pos.y);
+  return metersToLatLng(currentTrack.geo, m.x, m.y);
+}
+
+/** Where a flight down ends: the chase pose, as metres per screen pixel. */
+function chaseEndMpp(select) {
+  const f = focalLength(canvas.height || 1);
+  if (!select) {
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    return currentChasePose().distance / (f * ppm);
+  }
+  // A new course starts at rest with the board on the water.
+  return chaseFraming(0, 1, chaseSettings, 0).distance / f;
+}
+
+/** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
+function startDive({ key, look, select }) {
+  resetAtlasPointers();
+  closeAtlasCards();
+  hideAtlasRace();
+  const seam = seamMpp();
+  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select), {
+    dir: 'down',
+    key,
+    select,
+    look,
+    fromLat: atlas.view.lat,
+    fromLng: atlas.view.lng,
+    lnSeam: Math.log(seam)
   });
+  // The pan is done well before the seam, so the course is centred while
+  // the zoom is still far out and the last part is straight down.
+  fl.uPan = fl.lnM0 > fl.lnSeam + 0.2
+    ? Math.max(0.15, flightUAt(fl, fl.lnM0 - 0.7 * (fl.lnM0 - fl.lnSeam)))
+    : 0.25;
+  atlas.spin = null;
+  atlas.anim = {
+    flight: fl,
+    t0: fl.t0,
+    dur: fl.dur,
+    fromZoom: atlas.view.zoom,
+    toZoom: globeZoomForMpp(look.lat, seam),
+    onDone: null
+  };
+  prefetchAtlasStops(look.lat, look.lng, atlas.view.zoom, atlas.anim.toZoom);
+}
+
+/** Globe part of a flight. Hands over to the ride camera at the seam. */
+function stepAtlasFlight(now) {
+  const fl = atlas.anim.flight;
+  const { u, m } = flightAt(fl, now);
+  if (fl.dir === 'up') {
+    atlas.view = { lat: fl.look.lat, lng: fl.look.lng, zoom: globeZoomForMpp(fl.look.lat, m) };
+    if (u >= 1) atlas.anim = null;
+    return;
+  }
+  const P = atlasEaseInOut(Math.min(1, u / fl.uPan));
+  const lat = fl.fromLat + (fl.look.lat - fl.fromLat) * P;
+  const lng = lerpLng(fl.fromLng, fl.look.lng, P);
+  atlas.view = { lat, lng, zoom: globeZoomForMpp(lat, m) };
+  if (P >= 1 && (Math.log(m) <= fl.lnSeam || u >= 1)) landFlight(fl, m);
+}
+
+function landFlight(fl, m) {
+  if (fl.select) selectTrack(fl.key);
+  zoomStopIndex = 0;
+  camFlight = {
+    ...fl,
+    lnSeam: Math.log(m),
+    look0: { x: pos.x, y: pos.y }
+  };
+  setAtlasOpen(false);
+  rideIntroRiderOn = true;
+  stepRideFlight();
+}
+
+/** Leave the ride for the globe: rise from wherever the camera is. */
+function startLift() {
+  const look = riderLatLng();
+  if (!look) return false;
+  const h = canvas.height || 1;
+  const f = focalLength(h);
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const cam = viewCamera();
+  const seam = seamMpp();
+  const world = globeMpp({ lat: look.lat, zoom: farthestZoom(look.lat, h) });
+  camFlight = newFlight(cam.D / (f * ppm), world, {
+    dir: 'up',
+    lnSeam: Math.log(seam),
+    p0: { lx: cam.lx, ly: cam.ly, pitch: viewPitch, bearing: viewBearing }
+  });
+  // The course and the HUD fade as the camera rises.
+  startRideConceal();
+  const seamZoom = globeZoomForMpp(look.lat, seam);
+  camFlight.seamView = { lat: look.lat, lng: look.lng, zoom: seamZoom };
+  requestGlobeTiles(camFlight.seamView);
+  prefetchAtlasStops(look.lat, look.lng, seamZoom, farthestZoom(look.lat, h));
+  return true;
+}
+
+function liftToGlobe(m) {
+  const fl = camFlight;
+  camFlight = null;
+  const look = riderLatLng() || { lat: ATLAS_WORLD.lat, lng: ATLAS_WORLD.lng };
+  refreshAtlasChrome();
+  atlas.view = { lat: look.lat, lng: look.lng, zoom: globeZoomForMpp(look.lat, m) };
+  atlas.openedAt = performance.now();
+  atlas.spin = null;
+  atlas.anim = {
+    flight: { ...fl, look },
+    t0: fl.t0,
+    dur: fl.dur,
+    fromZoom: atlas.view.zoom,
+    toZoom: farthestZoom(look.lat, canvas.height || 1),
+    onDone: null
+  };
   setAtlasOpen(true);
 }
 
-function launchAtlasFlight() {
-  mapDepart = false;
-  const from = cameraLatLngZoom();
-  atlas.pendingFrom = from;
-  prefetchAtlasStops(from.lat, from.lng, from.zoom, ATLAS_WORLD.zoom);
-  beginAtlasWorldFlight();
+/** Ride part of a flight. Called in place of the follow camera. */
+function stepRideFlight() {
+  const fl = camFlight;
+  const w = canvas.width;
+  const h = canvas.height;
+  if (!fl || !w || !h) return;
+  const { u, m } = flightAt(fl, performance.now());
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const f = focalLength(h);
+  let D = m * f * ppm;
+  let pitch;
+  let bearing;
+  let lx;
+  let ly;
+  let pRef;
+  let done = false;
+  if (fl.dir === 'down') {
+    const span = fl.lnSeam - fl.lnM1;
+    const v = span > 0.05 ? Math.max(0, Math.min(1, (fl.lnSeam - Math.log(m)) / span)) : u;
+    // 0 straight down at the seam, 1 on the chase pose.
+    const k = smoothUnit((v - 0.1) / 0.9);
+    const pose = currentChasePose();
+    // Land on the live pose even if it moved since the flight was planned.
+    D *= Math.pow(pose.distance / (Math.exp(fl.lnM1) * f * ppm), k);
+    pitch = pose.pitch * k;
+    const landHd = heading + chaseOrbit();
+    bearing = FLAT_BEARING + angleDelta(FLAT_BEARING, landHd) * k;
+    const ahead = Math.max(0, D * Math.sin(pitch) - pose.behindM * ppm);
+    const mid = boardMiddle(pos.x, pos.y, heading);
+    const cx = mid.x + Math.cos(landHd) * ahead;
+    const cy = mid.y + Math.sin(landHd) * ahead;
+    lx = fl.look0.x + (cx - fl.look0.x) * k;
+    ly = fl.look0.y + (cy - fl.look0.y) * k;
+    pRef = pose.pitch;
+    done = u >= 1;
+  } else {
+    const span = fl.lnSeam - fl.lnM0;
+    const v = span > 0.05 ? Math.max(0, Math.min(1, (Math.log(m) - fl.lnM0) / span)) : Math.min(1, u * 4);
+    // 0 on the starting pose, 1 straight down over the board at the seam.
+    const k = smoothUnit(v / 0.85);
+    pitch = fl.p0.pitch * (1 - k);
+    bearing = fl.p0.bearing + angleDelta(fl.p0.bearing, FLAT_BEARING) * k;
+    lx = fl.p0.lx + (pos.x - fl.p0.lx) * k;
+    ly = fl.p0.ly + (pos.y - fl.p0.ly) * k;
+    pRef = fl.p0.pitch;
+    // Past the seam the ride keeps drawing (straight down, still rising)
+    // until the globe has its tiles, for up to four times the seam height.
+    const ready = globeTilesReady(fl.seamView) || Math.log(m) >= fl.lnSeam + Math.log(4);
+    if (k >= 1 && ((Math.log(m) >= fl.lnSeam - 0.02 && ready) || u >= 1)) {
+      pitch = 0;
+      bearing = FLAT_BEARING;
+      done = true;
+    }
+  }
+  // Flat views draw at scale f / D; the chase view at 1. Move between them
+  // with the tilt, so markers keep their size through the change.
+  const sExp = pRef > 1e-3 ? Math.max(0, Math.min(1, 1 - pitch / pRef)) : 1;
+  const s = Math.pow(Math.min(1, f / D), sExp);
+  followCam.scale = s;
+  followCam.tx = w / 2 - lx * s;
+  followCam.ty = h / 2 - ly * s;
+  viewPitch = pitch;
+  viewDistance = D;
+  viewBearing = bearing;
+  resetHeadTilt();
+  if (!done) return;
+  if (fl.dir === 'down') {
+    camFlight = null;
+  } else {
+    liftToGlobe(m);
+  }
 }
 
 function openAtlas({ immediate } = {}) {
-  if (atlas.open || atlas.concealing || mapDepart) return;
+  if (atlas.open || atlas.concealing || camFlight) return;
   hideAtlasConfirm();
-  if (immediate) {
-    refreshAtlasChrome();
-    atlas.view = { ...ATLAS_WORLD };
-    atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
-    rideOverlay = 0;
-    rideOverlayFrom = 0;
-    rideOverlayTo = 0;
-    rideOverlayT0 = 0;
-    rideConcealDone = null;
-    setRideHudOpacity(0);
-    setAtlasOpen(true);
-    return;
-  }
-  // Stay on the ride picture. A pitched chase view eases up to the same
-  // top-down frame, then the atlas zooms out from that exact lat/lng/zoom.
-  // Fading the ground out first was a cut, worst from the chase camera.
-  if (cameraIsFlat()) {
-    launchAtlasFlight();
-    return;
-  }
-  mapDepart = true;
-  const from = cameraLatLngZoom();
-  prefetchAtlasStops(from.lat, from.lng, from.zoom, ATLAS_WORLD.zoom);
-}
-
-function stepMapDepart() {
-  if (!mapDepart || atlas.open) return;
-  if (!cameraIsFlat()) return;
-  launchAtlasFlight();
+  if (!immediate && startLift()) return;
+  refreshAtlasChrome();
+  atlas.view = { ...ATLAS_WORLD };
+  atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
+  rideOverlay = 0;
+  rideOverlayFrom = 0;
+  rideOverlayTo = 0;
+  rideOverlayT0 = 0;
+  rideConcealDone = null;
+  setRideHudOpacity(0);
+  setAtlasOpen(true);
 }
 
 function closeAtlas() {
@@ -1914,25 +2105,17 @@ function closeAtlas() {
   hideAtlasConfirm();
   closeAtlasCards();
   resetAtlasPointers();
-  const to = cameraLatLngZoom();
-  if (!hasGeo(currentTrack)) {
+  hideAtlasRace();
+  const look = riderLatLng();
+  if (!look) {
     setAtlasOpen(false);
     return;
   }
-  const pin = atlasLatLngToScreen(to.lat, to.lng, atlas.view);
-  startAtlasFocusAnim({
-    lat: to.lat,
-    lng: to.lng,
-    fromZoom: atlas.view.zoom,
-    toZoom: to.zoom,
-    fromScreen: pin,
-    toScreen: atlasScreenCenter(),
-    onDone: () => setAtlasOpen(false)
-  });
+  startDive({ key: currentTrackKey, look, select: false });
 }
 
 function requestAtlas() {
-  if (atlas.concealing || mapDepart) return;
+  if (atlas.concealing || camFlight) return;
   if (atlas.open) {
     closeAtlas();
     return;
@@ -1957,29 +2140,93 @@ function diveToPreset(preset) {
     setAtlasOpen(false);
     return;
   }
-  const fromScreen = atlasLatLngToScreen(look.lat, look.lng, atlas.view);
-  startAtlasFocusAnim({
-    lat: look.lat,
-    lng: look.lng,
-    fromZoom: atlas.view.zoom,
-    toZoom: atlasEffectiveZoomForTrack(track),
-    fromScreen,
-    toScreen: atlasScreenCenter(),
-    onDone: () => {
-      selectTrack(key);
-      setAtlasOpen(false);
+  startDive({ key, look, select: true });
+}
+
+// --- "Race this course?" once the globe is close to one ---
+function nearestAtlasPreset(view, withinM) {
+  let best = null;
+  let bestD = withinM;
+  for (const place of atlasPlaces()) {
+    const d = haversineMeters(place, view);
+    if (d < bestD) {
+      bestD = d;
+      best = place.preset;
     }
-  });
+  }
+  return best;
+}
+
+function showAtlasRace(preset) {
+  const el = atlasEls.race;
+  if (!el) return;
+  if (atlas.raceOffer?.id !== preset.id) {
+    const text = document.getElementById('atlasRaceText');
+    if (text) text.textContent = `Race ${preset.name || 'this course'}?`;
+  }
+  atlas.raceOffer = preset;
+  el.classList.add('open');
+}
+
+function hideAtlasRace() {
+  atlas.raceOffer = null;
+  atlasEls.race?.classList.remove('open');
+}
+
+function updateAtlasRaceOffer() {
+  if (!atlasEls.race) return;
+  const radius = Math.min(canvas.width, canvas.height) * globeMpp(atlas.view) / 2;
+  // Zooming back out clears a "not now", so coming in again asks again.
+  if (radius > ATLAS_RACE_RADIUS_M * 2) atlas.raceDismissed = null;
+  const busy = atlas.anim || atlas.selectedKey || atlasEls.layouts.classList.contains('open');
+  if (busy || radius > ATLAS_RACE_RADIUS_M * (atlas.raceOffer ? 1.2 : 1)) {
+    if (atlas.raceOffer) hideAtlasRace();
+    return;
+  }
+  const preset = nearestAtlasPreset(atlas.view, radius * 1.5);
+  if (!preset || preset.id === atlas.raceDismissed) {
+    if (atlas.raceOffer) hideAtlasRace();
+    return;
+  }
+  if (atlas.raceOffer?.id !== preset.id) showAtlasRace(preset);
+}
+
+function stepAtlasSpin(now) {
+  if (!atlas.spin || atlas.anim || atlas.globe === false) return;
+  const prev = atlas.spin.t || now;
+  atlas.spin.t = now;
+  const dt = Math.min(0.05, Math.max(0, (now - prev) / 1000));
+  if (!(dt > 0)) return;
+  const step = coastView(atlas.view, atlas.spin, dt, canvas.height);
+  atlas.view = step.view;
+  atlas.spin.vx = step.vel.vx;
+  atlas.spin.vy = step.vel.vy;
+  if (Math.hypot(atlas.spin.vx, atlas.spin.vy) < 12) atlas.spin = null;
 }
 
 function stepAtlas(now) {
-  if (!atlas.anim) return;
+  if (!atlas.anim) {
+    stepAtlasSpin(now);
+    return;
+  }
+  if (atlas.anim.flight) {
+    stepAtlasFlight(now);
+    return;
+  }
   const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
   const e = atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
   const zoom = atlasLogLerp(atlas.anim.fromZoom, atlas.anim.toZoom, e);
-  const sx = atlas.anim.fromScreen.x + (atlas.anim.toScreen.x - atlas.anim.fromScreen.x) * e;
-  const sy = atlas.anim.fromScreen.y + (atlas.anim.toScreen.y - atlas.anim.fromScreen.y) * e;
-  atlas.view = atlasViewLookingAt(atlas.anim.lat, atlas.anim.lng, zoom, sx, sy);
+  if (Number.isFinite(atlas.anim.fromLat)) {
+    atlas.view = {
+      lat: atlas.anim.fromLat + (atlas.anim.lat - atlas.anim.fromLat) * e,
+      lng: lerpLng(atlas.anim.fromLng, atlas.anim.lng, e),
+      zoom
+    };
+  } else {
+    const sx = atlas.anim.fromScreen.x + (atlas.anim.toScreen.x - atlas.anim.fromScreen.x) * e;
+    const sy = atlas.anim.fromScreen.y + (atlas.anim.toScreen.y - atlas.anim.fromScreen.y) * e;
+    atlas.view = atlasViewLookingAt(atlas.anim.lat, atlas.anim.lng, zoom, sx, sy);
+  }
   if (u >= 1) {
     const done = atlas.anim.onDone;
     atlas.anim = null;
@@ -2118,38 +2365,156 @@ function drawWorldTiles(lat, lng, zoom) {
   updateGeoAttribution(drawn);
 }
 
+const ATLAS_CLUSTER_PX = 44;
+const ATLAS_SAME_SPOT_M = 150;
+
+function atlasPlaces() {
+  const out = [];
+  for (const preset of listedTrackPresets()) {
+    const ll = presetGeoLatLng(preset);
+    if (!ll) continue;
+    out.push({ lat: ll.lat, lng: ll.lng, preset });
+  }
+  return out;
+}
+
+function clusterKey(cluster) {
+  return cluster.places.map(p => p.preset.id).join('|');
+}
+
+function atlasMarkerClusters() {
+  return clusterPlaces(
+    atlasPlaces(),
+    (lat, lng) => projectLatLng(lat, lng, atlas.view, canvas.width, canvas.height),
+    ATLAS_CLUSTER_PX,
+    ATLAS_SAME_SPOT_M
+  );
+}
+
+function showClusterList(cluster) {
+  const presets = cluster.places.map(p => p.preset);
+  atlas.selectedKey = clusterKey(cluster);
+  atlasEls.layouts.classList.remove('open');
+  renderAtlasTrackList(atlasEls.card, `${presets.length} tracks`, '', presets);
+}
+
+function activateCluster(cluster) {
+  if (!cluster?.places?.length) return;
+  if (cluster.places.length === 1) {
+    diveToPreset(cluster.places[0].preset);
+    return;
+  }
+  const zoom = fitClusterZoom(cluster.places, canvas.width, canvas.height);
+  const span = placeSpanM(cluster.places);
+  if (span < ATLAS_SAME_SPOT_M || zoom < atlas.view.zoom + 0.35) {
+    showClusterList(cluster);
+    return;
+  }
+  closeAtlasCards();
+  const center = atlasScreenCenter();
+  startAtlasFocusAnim({
+    lat: cluster.lat,
+    lng: cluster.lng,
+    fromZoom: atlas.view.zoom,
+    toZoom: zoom,
+    fromScreen: center,
+    toScreen: center
+  });
+}
+
+function drawAtlasMarker(x, y, r, count) {
+  ctx.beginPath();
+  ctx.arc(x, y, r + 6, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 213, 74, 0.22)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffd54a';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+  ctx.stroke();
+  if (count > 1) {
+    ctx.fillStyle = '#1a1404';
+    ctx.font = `700 ${Math.max(10, r)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(count), x, y + 0.5);
+  }
+}
+
 function drawAtlas() {
   const v = atlas.view;
   ctx.fillStyle = '#0c1a22';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  drawWorldTiles(v.lat, v.lng, v.zoom);
-  ctx.fillStyle = 'rgba(6,14,20,0.32)';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const drew = renderGlobe(ctx, v, (z, x, y) => {
+    requestGeoTile(z, x, y, z <= 2 ? -2 : -1);
+    const e = geoTileCache.get(geoTileKey(z, x, y));
+    return e?.status === 'ok' ? e.img : null;
+  });
+  atlas.globe = drew;
+  // Below the farthest zoom the camera does not move. Keep the resting view
+  // at that floor (the world view is set lower), so the first wheel or
+  // pinch moves the earth instead of climbing out of a dead range.
+  if (drew && !atlas.anim) {
+    const floor = clampViewZoom(atlas.view.zoom, atlas.view.lat, canvas.height);
+    if (floor !== atlas.view.zoom) atlas.view = { ...atlas.view, zoom: floor };
+  }
+  if (!drew) {
+    drawWorldTiles(v.lat, v.lng, v.zoom);
+    ctx.fillStyle = 'rgba(6,14,20,0.32)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  } else {
+    // The ride lays a dark wash over its water. Bring the same wash in as
+    // the globe comes down, so the hand-over at the seam is not a step in
+    // brightness.
+    const wash = 0.32 * smoothUnit(Math.log(16 * seamMpp() / globeMpp(v)) / Math.log(16));
+    if (wash > 0.001) {
+      ctx.fillStyle = `rgba(6,14,20,${wash})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    updateGeoAttribution(true);
+    const keep = new Set(
+      tilesForView(v, canvas.width, canvas.height).map(t => geoTileKey(t.z, t.x, t.y))
+    );
+    pruneGeoTileCache(keep);
+  }
 
   const now = performance.now();
+  const currentId = currentTrackKey.startsWith('saved_') ? currentTrackKey.slice('saved_'.length) : null;
+  if (drew) {
+    updateAtlasRaceOffer();
+    atlas.clusters = atlasMarkerClusters();
+    atlas.clusters.forEach((cluster, i) => {
+      const screen = projectLatLng(cluster.lat, cluster.lng, v, canvas.width, canvas.height);
+      if (!screen.front) return;
+      const key = clusterKey(cluster);
+      const a = pinOpacity({ key }, i, now);
+      if (a <= 0) return;
+      const selected = atlas.selectedKey === key || atlas.hoverKey === key;
+      const here = cluster.places.some(p => p.preset.id === currentId);
+      const pulse = here ? 1 + 0.18 * Math.sin(now / 280) : 1;
+      const count = cluster.places.length;
+      const r = ATLAS_DOT_R * pulse * (selected ? 1.15 : 1) * (count > 9 ? 1.45 : count > 1 ? 1.2 : 1);
+      ctx.save();
+      ctx.globalAlpha = a;
+      drawAtlasMarker(screen.x, screen.y, r, count);
+      ctx.restore();
+    });
+    return;
+  }
+
   const currentKey = currentAtlasCountryKey();
   atlas.pins.forEach((pin, i) => {
     const a = pinOpacity(pin, i, now);
     if (a <= 0) return;
     const p = atlasLatLngToScreen(pin.lat, pin.lng, v);
     const selected = atlas.selectedKey === pin.key || atlas.hoverKey === pin.key;
-    const pulse = pin.key === currentKey
-      ? 1 + 0.18 * Math.sin(now / 280)
-      : 1;
+    const pulse = pin.key === currentKey ? 1 + 0.18 * Math.sin(now / 280) : 1;
     const r = ATLAS_DOT_R * pulse * (selected ? 1.15 : 1);
     ctx.save();
     ctx.globalAlpha = a;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 213, 74, 0.22)';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-    ctx.fillStyle = '#ffd54a';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
-    ctx.stroke();
+    drawAtlasMarker(p.x, p.y, r, pin.presets.length);
     ctx.restore();
   });
 }
@@ -2166,15 +2531,16 @@ function onAtlasMove(e) {
   if (!atlas.open || atlas.usedTouch) return;
   const { x, y } = atlasPointerPos(e);
   const pin = hitAtlasPin(x, y);
-  atlas.hoverKey = pin ? pin.key : null;
+  atlas.hoverKey = pin ? (pin.places ? clusterKey(pin) : pin.key) : null;
   const pointer = pin ? 'pointer' : '';
   canvas.style.cursor = pointer;
   if (atlasEls.hud) atlasEls.hud.style.cursor = pointer;
-  if (pin && atlas.selectedKey !== pin.key) showAtlasCountry(pin);
 }
 
 function onAtlasClick(e) {
   if (!atlas.open) return;
+  // A flight in or out is already going somewhere. A click is not a new choice.
+  if (atlas.anim?.flight) return;
   if (atlasEls.confirm.classList.contains('open')) return;
   if (performance.now() < (atlas.ignoreClickUntil || 0)) return;
   const { x, y } = atlasPointerPos(e);
@@ -2208,12 +2574,27 @@ function onAtlasPointerDown(e) {
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
+    atlas.spin = null;
     const cd = atlasPointerCenterAndDist();
     atlas.pinchStartDist = cd.dist;
+    atlas.pinchZoom0 = atlas.view.zoom;
+    atlas.pinchView = { ...atlas.view };
     atlas.pinchFired = false;
     return;
   }
   atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  atlas.dragLast = { x: e.clientX, y: e.clientY };
+  atlas.dragTrail = [atlasBitmapPoint(e.clientX, e.clientY)];
+  atlas.spin = null;
+}
+
+function atlasBitmapPoint(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    t: performance.now(),
+    x: (clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
+    y: (clientY - rect.top) * (canvas.height / Math.max(1, rect.height))
+  };
 }
 
 function onAtlasPointerMove(e) {
@@ -2230,7 +2611,26 @@ function onAtlasPointerMove(e) {
   }
   if (atlas.tap && atlas.tap.id === e.pointerId) {
     const d = Math.hypot(e.clientX - atlas.tap.x, e.clientY - atlas.tap.y);
-    if (d > 16) atlas.tap.moved = true;
+    if (d > 8) {
+      atlas.tap.moved = true;
+      // The click that follows a drag must not pick a marker or leave the globe.
+      atlas.ignoreClickUntil = performance.now() + 700;
+    }
+    if (atlas.tap.moved && atlas.globe !== false) {
+      const rect = canvas.getBoundingClientRect();
+      const prev = atlas.dragLast || { x: e.clientX, y: e.clientY };
+      const dx = (e.clientX - prev.x) * (canvas.width / Math.max(1, rect.width));
+      const dy = (e.clientY - prev.y) * (canvas.height / Math.max(1, rect.height));
+      atlas.dragLast = { x: e.clientX, y: e.clientY };
+      if (dx || dy) {
+        atlas.anim = null;
+        atlas.spin = null;
+        atlas.view = dragView(atlas.view, dx, dy, canvas.height);
+        atlas.dragTrail.push(atlasBitmapPoint(e.clientX, e.clientY));
+        const cutoff = performance.now() - 140;
+        atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
+      }
+    }
   } else if (e.pointerType !== 'touch') {
     onAtlasMove(e);
   }
@@ -2243,7 +2643,14 @@ function onAtlasPointerUp(e) {
   atlas.pointers.delete(e.pointerId);
   if (atlas.pointers.size < 2) {
     atlas.pinchStartDist = 0;
+    atlas.pinchZoom0 = null;
+    atlas.pinchView = null;
     atlas.pinchFired = false;
+  }
+  if (!atlas.pointers.size) atlas.dragLast = null;
+  if (tap && tap.moved && atlas.globe !== false) {
+    const flung = throwVelocity(atlas.dragTrail);
+    if (flung) atlas.spin = { ...flung, t: performance.now() };
   }
   if (wasTap) {
     const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
@@ -2253,6 +2660,8 @@ function onAtlasPointerUp(e) {
       onAtlasClick({ clientX: tap.x, clientY: tap.y });
       atlas.ignoreClickUntil = performance.now() + 600;
     }
+  } else if (tap && tap.moved) {
+    atlas.ignoreClickUntil = performance.now() + 700;
   }
   if (tap && tap.id === e.pointerId) atlas.tap = null;
 }
@@ -2438,6 +2847,15 @@ document.getElementById('atlasConfirmYes')?.addEventListener('click', () => {
   openAtlas();
 });
 document.getElementById('atlasConfirmNo')?.addEventListener('click', keepRacingFromAtlasConfirm);
+bindChromeTap(document.getElementById('atlasRaceYes'), () => {
+  const preset = atlas.raceOffer;
+  hideAtlasRace();
+  if (preset) diveToPreset(preset);
+});
+bindChromeTap(document.getElementById('atlasRaceNo'), () => {
+  atlas.raceDismissed = atlas.raceOffer?.id || null;
+  hideAtlasRace();
+});
 
 if (atlasEls.hud) {
   const opts = { passive: false };
@@ -2456,6 +2874,30 @@ if (atlasEls.hud) {
 }
 canvas.addEventListener('mousemove', onAtlasMove);
 canvas.addEventListener('click', onAtlasClick);
+canvas.addEventListener('wheel', (e) => {
+  if (!atlas.open || atlas.concealing || atlas.globe === false) return;
+  if (atlasChromeTarget(e.target)) return;
+  e.preventDefault();
+  // A trackpad keeps sending wheel events for a moment after the fingers
+  // lift. Those must not cancel a flight the click just started; a wheel
+  // after that is the rider taking over.
+  if (atlas.anim && performance.now() - atlas.anim.t0 < ATLAS_WHEEL_GRACE_MS) return;
+  atlas.anim = null;
+  atlas.spin = null;
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16;
+  else if (e.deltaMode === 2) dy *= canvas.height;
+  dy = Math.max(-140, Math.min(140, dy));
+  const { x, y } = atlasPointerPos(e);
+  // A trackpad pinch is a ctrl-wheel: pinch in (positive) zooms out, pinch
+  // out zooms in. A plain wheel goes the way Google Earth does: a two-finger
+  // swipe up on a Mac trackpad (positive deltaY with natural scrolling) or
+  // a mouse wheel rolled toward you zooms out, the other way zooms in.
+  const zoom = e.ctrlKey
+    ? atlas.view.zoom - dy * 0.008
+    : atlas.view.zoom - dy * 0.0024;
+  atlas.view = zoomAbout(atlas.view, x, y, zoom, canvas.width, canvas.height);
+}, { passive: false });
 
 function trackHasRacingLines(track) {
   return (track?.racingLines || []).some(l => l.visible !== false && l.points?.length >= 2);
@@ -2858,8 +3300,9 @@ function swingThroughFlat(dt) {
   return dt - need;
 }
 
-// DualShock and other standard gamepads. Either stick's sideways axis sets
-// the lean, and either trigger is the throttle, so the pad works in either hand.
+// DualShock and other standard gamepads. The left stick's sideways axis
+// sets the lean and its click is the rail turn. Either trigger is the
+// throttle. The right stick is the camera (stepPadCamera).
 const PAD_STICK_DEAD = 0.15;
 const PAD_TRIGGER_DEAD = 0.04;
 
@@ -2877,32 +3320,37 @@ function padTrigger(button) {
   return Math.min(1, (raw - PAD_TRIGGER_DEAD) / (1 - PAD_TRIGGER_DEAD));
 }
 
+function padButtonDown(button) {
+  return !!(button && (button.pressed || button.value > 0.5));
+}
+
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   let steer = 0;
   let steerOn = false;
   let throttle = 0;
+  let rail = false;
   let connected = false;
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
     connected = true;
-    for (const raw of [pad.axes[0], pad.axes[2]]) {
-      const x = padStick(raw);
-      if (Math.abs(x) > Math.abs(steer)) {
-        steer = x;
-        steerOn = true;
-      }
+    const x = padStick(pad.axes[0]);
+    if (Math.abs(x) > Math.abs(steer)) {
+      steer = x;
+      steerOn = true;
     }
     throttle = Math.max(throttle, padTrigger(pad.buttons[6]), padTrigger(pad.buttons[7]));
+    // The click under the left stick, same as Shift.
+    rail = rail || padButtonDown(pad.buttons[10]);
   }
-  return { steer, steerOn, throttle, connected };
+  return { steer, steerOn, throttle, rail, connected };
 }
 
 let padThrottle = 0;
 
 // Face buttons and the d-pad, on the standard layout. DualShock names:
 // Cross is the bottom button, Circle the right, Square the left, Triangle the top.
-const padDown = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, up: false, down: false, left: false, right: false };
+const padDown = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
 let padNudgeAt = 0;
 
 function pollPadButtons(dt) {
@@ -2911,7 +3359,7 @@ function pollPadButtons(dt) {
     padNudgeAt = 0;
     return;
   }
-  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, up: false, down: false, left: false, right: false };
+  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -2925,6 +3373,7 @@ function pollPadButtons(dt) {
     now.triangle = now.triangle || on(3);
     now.l1 = now.l1 || on(4);
     now.r1 = now.r1 || on(5);
+    now.r3 = now.r3 || on(11);
     now.up = now.up || on(12);
     now.down = now.down || on(13);
     now.left = now.left || on(14);
@@ -2933,6 +3382,7 @@ function pollPadButtons(dt) {
   const rose = (name) => now[name] && !padDown[name];
   const pro = document.body.classList.contains('pro-open');
   if (rose('triangle')) cycleZoomStop(1);
+  if (rose('r3')) resetPadChase();
   if (rose('square') && !pro) setProRackOpen(true);
   if (pro && !proReverting) {
     if (rose('up')) cycleProSlider(-1);
@@ -2962,6 +3412,117 @@ function pollPadButtons(dt) {
   for (const key of Object.keys(padDown)) padDown[key] = now[key];
 }
 
+// The right stick flies the chase camera. Sideways orbits it round the
+// board. Pushing up lowers it and pulling down raises it, the way a
+// third-person game tips the view. R1 and L1, held, glide it in and out
+// (in the customizer they switch boards instead). In race zoom and the
+// overviews L1 and R1 zoom the view the same smooth way. Every move eases
+// in and out over PAD_EASE_S, so a run filmed off the screen is smooth.
+// Once moved, chase stays where the pad left it at any speed. A click on
+// the right stick puts it back to PAD_CHASE_DEFAULT. Until the pad moves
+// the camera, chase keeps the speed blend in chaseSettings (V Camera).
+const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
+const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
+const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
+const PAD_ZOOM_RATE = 0.9;     // e-folds of distance per second, R1 or L1 held
+const PAD_EASE_S = 0.25;
+const PAD_BOARD_BELOW_DEG = 4;
+const PAD_CHASE_NEAR_M = 1.5;
+const PAD_CHASE_FAR_M = 250;
+const PAD_VIEW_ZOOM_MAX = 6;
+let padChase = null;           // { behindM, heightM, orbit }
+const padCamVel = { orbit: 0, climb: 0, zoom: 0 };
+// Race zoom and the overviews: how far L1 and R1 have zoomed from the stop.
+let padViewZoom = 1;
+
+function resetPadChase() {
+  padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  padCamVel.orbit = 0;
+  padCamVel.climb = 0;
+  padCamVel.zoom = 0;
+  if (zoomStopIndex !== 0) {
+    zoomStopIndex = 0;
+    padViewZoom = 1;
+    zoomHintUntil = performance.now() + 1800;
+    prefetchGeoTiles();
+  }
+}
+
+/** Radians the chase camera sits round from straight behind the board. */
+function chaseOrbit() {
+  return padChase ? padChase.orbit : 0;
+}
+
+// The pose the speed blend has right now, so the pad takes over without a jump.
+function padChaseFromBlend() {
+  const kmh = speed * speedConversion;
+  const t = chaseSpeedBlend(kmh, chaseSettings);
+  const mix = (a, b) => a + (b - a) * t;
+  return {
+    behindM: mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM),
+    heightM: mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM),
+    orbit: 0
+  };
+}
+
+function stepPadCamera(dt) {
+  if (!(dt > 0)) return;
+  const idle = atlas.open || camFlight || document.body.classList.contains('pro-open');
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  if (!idle) {
+    const list = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of list) {
+      if (!pad || !pad.connected) continue;
+      const px = padStick(pad.axes[2]);
+      const py = padStick(pad.axes[3]);
+      if (Math.abs(px) > Math.abs(x)) x = px;
+      if (Math.abs(py) > Math.abs(y)) y = py;
+      z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[4]) ? 1 : 0) - (padButtonDown(pad.buttons[5]) ? 1 : 0)));
+    }
+  }
+  // Pushing right swings the view right. Pushing up (negative y) lowers
+  // the camera. R1 pulls in, L1 out.
+  const a = 1 - Math.exp(-dt / PAD_EASE_S);
+  padCamVel.orbit += (x * PAD_ORBIT_RATE - padCamVel.orbit) * a;
+  padCamVel.climb += (y * PAD_CLIMB_RATE - padCamVel.climb) * a;
+  padCamVel.zoom += (z * PAD_ZOOM_RATE - padCamVel.zoom) * a;
+  for (const key of ['orbit', 'climb', 'zoom']) {
+    if (Math.abs(padCamVel[key]) < 1e-4) padCamVel[key] = 0;
+  }
+  if (!padCamVel.orbit && !padCamVel.climb && !padCamVel.zoom) return;
+  if (!isChaseZoom()) {
+    padViewZoom = Math.max(1 / PAD_VIEW_ZOOM_MAX, Math.min(PAD_VIEW_ZOOM_MAX, padViewZoom * Math.exp(-padCamVel.zoom * dt)));
+    return;
+  }
+  if (!padChase) padChase = padChaseFromBlend();
+  padChase.orbit = angleDelta(0, padChase.orbit + padCamVel.orbit * dt);
+  const [hLo, hHi] = CHASE_LIMITS.heightM;
+  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(padCamVel.climb * dt)));
+  // A glide keeps the angle down to the board and changes the distance.
+  const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
+  const want = Math.max(PAD_CHASE_NEAR_M, Math.min(PAD_CHASE_FAR_M, d * Math.exp(padCamVel.zoom * dt)));
+  padChase.behindM *= want / d;
+  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * want / d));
+}
+
+// The pad pose as chase settings: the same pose at every speed. The look
+// tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
+// at any height.
+function padChaseSettings() {
+  const { behindM, heightM } = padChase;
+  const toBoard = Math.atan2(heightM, Math.max(0.1, behindM)) * 180 / Math.PI;
+  const [lo, hi] = CHASE_LIMITS.lookDownDeg;
+  const look = Math.max(lo, Math.min(hi, toBoard - PAD_BOARD_BELOW_DEG));
+  return {
+    ...chaseSettings,
+    slowHeightM: heightM, fastHeightM: heightM,
+    slowBehindM: behindM, fastBehindM: behindM,
+    slowLookDownDeg: look, fastLookDownDeg: look
+  };
+}
+
 // Move the lean toward `target` degrees. Pushing further uses the rider's
 // lean rate; easing off decays toward the target the way a released key does.
 function approachBank(dt, target) {
@@ -2982,33 +3543,74 @@ function approachBank(dt, target) {
   if (Math.abs(bankAngleDeg) < 0.05 && Math.abs(capped) < 0.05) bankAngleDeg = 0;
 }
 
-function updateBankAngle(dt, stick) {
+// What the rider is asking the lean to do. The last bit of stick travel
+// counts as the gate, so a pad that never quite reports 1 still reaches
+// 55° and can take the rail. Anywhere short of that is a smaller lean.
+// The arrow keys are a full lean.
+function leanCommand(stick) {
   if (typeof stick === 'number') {
-    approachBank(dt, stick * BANK_ANGLE_MAX);
-    return;
+    const mag = Math.abs(stick);
+    if (mag < 0.04) return { sign: 0, full: false, deflection: 0 };
+    const sign = Math.sign(stick);
+    const full = mag >= 0.96;
+    return { sign, full, deflection: full ? sign : stick };
   }
-  let targetSign = 0;
-  if (keys['ArrowLeft'])  targetSign = -1;
-  if (keys['ArrowRight']) targetSign =  1;
-  
-  if (targetSign !== 0) {
-    if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== targetSign) {
-      dt = swingThroughFlat(dt);
-      if (dt <= 0) return;
-    }
-    let currentMag = Math.abs(bankAngleDeg);
-    let rate = (currentMag < 30) ? activeRider.lean0 : activeRider.lean30;
-    currentMag += rate * dt;
-    if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
-    bankAngleDeg = targetSign * currentMag;
-  } else {
+  let sign = 0;
+  if (keys['ArrowLeft']) sign = -1;
+  if (keys['ArrowRight']) sign = 1;
+  return { sign, full: sign !== 0, deflection: null };
+}
+
+function updateBankAngle(dt, stick, railDown) {
+  const cmd = leanCommand(stick);
+  const button = !!railDown && !document.body.classList.contains('pro-open');
+
+  if (!cmd.sign) {
+    // Letting the lean fall through upright keeps a held press as the
+    // commitment for the next turn, even if it went down on the old side.
+    noteRailSideChange(railState);
     if (Math.abs(bankAngleDeg) < 0.5) {
       bankAngleDeg = 0;
     } else {
       unleanToward(dt, 0);
       if (Math.abs(bankAngleDeg) < 0.05) bankAngleDeg = 0;
     }
+    return;
   }
+
+  if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== cmd.sign) {
+    // A press before the board crosses 0° is already the next rail turn.
+    noteRailSideChange(railState);
+    dt = swingThroughFlat(dt);
+    if (dt <= 0) return;
+  }
+
+  const duration = Number(activeRider.stats.railSec);
+  const owned = stepRailTurn(railState, dt, {
+    button,
+    full: cmd.full,
+    bankMag: Math.abs(bankAngleDeg),
+    duration: Number.isFinite(duration) ? duration : 1.5
+  });
+  if (owned != null) {
+    bankAngleDeg = cmd.sign * owned;
+    return;
+  }
+
+  if (cmd.deflection != null) {
+    approachBank(dt, cmd.deflection * BANK_ANGLE_MAX);
+    return;
+  }
+
+  let currentMag = Math.abs(bankAngleDeg);
+  if (currentMag > BANK_ANGLE_MAX) {
+    unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
+    return;
+  }
+  const rate = currentMag < 30 ? activeRider.lean0 : activeRider.lean30;
+  currentMag += rate * dt;
+  if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
+  bankAngleDeg = cmd.sign * currentMag;
 }
 
 // --- Turn Radius Interpolation ---
@@ -3089,20 +3691,34 @@ let rideOdoLast = null;
 // Spray from a wing tip breaking the surface: { x, y, atM, run }, where atM
 // is the odometer when it was laid and run groups one breach.
 const TIP_WAKE_FADE_M = 25;
+// Flying, the mast's line is this many screen pixels. The tip and the rail
+// are thicknesses of that line.
+const MAST_WAKE_PX = 2;
 let tipWake = [];
 let tipWakeRun = 0;
 let tipWakeOn = false;
+let railWake = [];
+let railWakeRun = 0;
+let railWakeOn = false;
 // The displacement wake off the water: { x, y, h, atM, t, v, power }, one
 // sample per stretch ridden, with the heading and speed it was laid at.
 const HULL_WAKE_FADE_M = 20;
+// The rail's crests use the same fade, held four times as long.
+const RAIL_RIPPLE_FADE_M = HULL_WAKE_FADE_M * 4;
 const HULL_WAKE_STEP_M = 0.35;
 let hullWake = [];
+// The same crests, laid where the low rail meets the water: { x, y, h, atM, t, v, power, side }.
+let railRipple = [];
 function clearTipWake() {
   tipWake = [];
   tipWakeOn = false;
+  railWake = [];
+  railWakeOn = false;
   hullWake = [];
+  railRipple = [];
   rideOdoLast = null;
   clearSpray();
+  clearGhostSpray();
 }
 let showIdealLine = false;
 let idealLineData = null;
@@ -3134,11 +3750,24 @@ let ghostWakeTrail = new Array();
 let ghostTipWake = [];
 let ghostTipRun = 0;
 let ghostTipOn = false;
+let ghostRailWake = [];
+let ghostRailRun = 0;
+let ghostRailOn = false;
+// Distance the ghost has travelled, so its tip and rail lines fade by
+// distance like the rider's instead of waiting for new line to push them out.
+let ghostOdoM = 0;
+let ghostOdoLast = null;
 function clearGhostTrails() {
   ghostWakeTrail.length = 0;
   ghostTipWake.length = 0;
   ghostTipRun = 0;
   ghostTipOn = false;
+  ghostRailWake.length = 0;
+  ghostRailRun = 0;
+  ghostRailOn = false;
+  ghostOdoM = 0;
+  ghostOdoLast = null;
+  clearGhostSpray();
 }
 let ghostDeltaSearchIdx = 0;
 let ghostDeltaGhost = null;
@@ -3263,9 +3892,9 @@ function overviewMeters() {
 function followTargetScale() {
   const meters = overviewMeters();
   const ppm = pixelsPerMeter();
-  if (!meters || !ppm || !canvas.width || !canvas.height) return 1;
+  if (!meters || !ppm || !canvas.width || !canvas.height) return padViewZoom;
   const view = Math.min(canvas.width, canvas.height);
-  return Math.max(0.02, view / (meters * ppm));
+  return Math.max(0.02, view / (meters * ppm) * padViewZoom);
 }
 
 function zoomStopTitle(index) {
@@ -3302,6 +3931,8 @@ function setChaseSettings(next) {
     merged.slowKmh = Math.max(CHASE_LIMITS.kmh[0], merged.fastKmh - 1);
   }
   chaseSettings = clampChaseSettings(merged);
+  // Editing the camera panel hands chase back to those settings.
+  padChase = null;
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
 }
 
@@ -3312,8 +3943,8 @@ function currentChasePose() {
   return chaseFraming(
     kmh,
     pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
-    chaseSettings,
-    liftM * CRAFT_DRAW_SCALE
+    padChase ? padChaseSettings() : chaseSettings,
+    liftM
   );
 }
 
@@ -3360,9 +3991,10 @@ function resetHeadTilt() {
   headTilt.vel = 0;
 }
 
-function stepHeadTilt(dt, closest, leanDeg = bankAngleDeg) {
+// `share` is 1 chasing from straight behind and 0 with no tilt at all.
+function stepHeadTilt(dt, share, leanDeg = bankAngleDeg) {
   if (!(dt > 0)) return;
-  const target = closest ? leanDeg * HEAD_TILT_SHARE : 0;
+  const target = leanDeg * HEAD_TILT_SHARE * Math.max(0, Number(share) || 0);
   const w = 2 / HEAD_TILT_LAG_S;
   // Exact step of x'' = w²(target - x) - 2w x', stable for any dt.
   const e = Math.exp(-w * dt);
@@ -3399,6 +4031,10 @@ function updateFollowCamera(dt) {
   const w = canvas.width;
   const h = canvas.height;
   if (!w || !h) return;
+  if (camFlight) {
+    stepRideFlight();
+    return;
+  }
 
   const targetScale = followTargetScale();
   const scaleA = 1 - Math.exp(-dt / CAM_SCALE_TAU);
@@ -3422,21 +4058,23 @@ function updateFollowCamera(dt) {
   let ty;
   let tau = isOverviewZoom() ? OVERVIEW_CENTER_TAU : FOLLOW_TAU;
   const pose = currentChasePose();
-  const lifting = mapDepart;
-  const chasing = isChaseZoom() && !lifting;
-  const pitchTau = lifting ? 0.34 : PITCH_TAU;
-  const pitchA = 1 - Math.exp(-dt / pitchTau);
+  const chasing = isChaseZoom();
+  const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
   const flatD = focalLength(h) / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
   if (!(viewDistance > 1)) viewDistance = targetDist;
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
-  const bearingTau = lifting ? 0.34 : (chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU);
-  viewBearing = easeAngle(viewBearing, chasing ? hd : FLAT_BEARING, dt, bearingTau);
-  stepHeadTilt(dt, chasing && !focus && pose.blend >= 1, replay ? replay.leanDeg : bankAngleDeg);
+  const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
+  const orbitHd = hd + (focus ? 0 : chaseOrbit());
+  viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
+  // The horizon tilts with the lean from behind. Swung round to the side
+  // or the front it fades out, since the lean is no longer across the view.
+  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(chaseOrbit())) : 0;
+  stepHeadTilt(dt, tiltShare, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
-    const dir = focus ? hd : chaseLookDir(pose, hd);
+    const dir = focus ? hd : chaseLookDir(pose, orbitHd);
     // Aim from the eased tilt and distance, not their targets, so the eye
     // stays the chosen distance behind the board while a speed change eases
     // in. Aiming at the target pushed a first-person eye metres ahead of
@@ -3450,7 +4088,11 @@ function updateFollowCamera(dt) {
     const ly = mid.y + Math.sin(dir) * ahead;
     tx = w / 2 - lx * s;
     ty = h / 2 - ly * s;
-    tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose));
+    // The follow lag trails the camera behind the board. Swung round to the
+    // side or the front that trail would slide the board off the screen, so
+    // the camera holds on tighter the further it is from straight behind.
+    const fromBehind = Math.max(0.04, Math.cos(chaseOrbit()));
+    tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose)) * fromBehind;
     if (focus) introCamReturning = true;
   } else if (focus) {
     const look = Math.min(70, 28 / Math.max(0.25, s));
@@ -3524,10 +4166,6 @@ function viewCamera(overrides) {
   });
 }
 
-function cameraIsFlat() {
-  return isFlatView(viewPitch, viewBearing);
-}
-
 /** 1 on a top-down view, 0 once the chase tilt has arrived. */
 function passRingAlpha() {
   const p = Math.abs(viewPitch);
@@ -3539,18 +4177,6 @@ function projectWorld(x, y) {
   return project(viewCamera(), x, y);
 }
 
-function displayHeading(worldHeading, x, y) {
-  if (cameraIsFlat()) return worldHeading;
-  const reach = 12;
-  const p0 = projectWorld(x, y);
-  const p1 = projectWorld(
-    x + Math.cos(worldHeading) * reach,
-    y + Math.sin(worldHeading) * reach
-  );
-  if (!p0 || !p1) return -Math.PI / 2;
-  return Math.atan2(p1.y - p0.y, p1.x - p0.x);
-}
-
 // Close third-person would otherwise blow the flat-view sprites up by the
 // full perspective factor. Cap it so a buoy stays a readable marker while
 // the ground itself still comes up to the camera.
@@ -3560,24 +4186,12 @@ function perspectiveFactor(depth) {
   return Math.min(cam.f / Math.max(depth, 1), CHASE_MARKER_MAX_SCALE);
 }
 
-function withWorldMarker(x, y, fn, scaleMul = 1) {
-  if (!cameraIsFlat()) {
-    const p = projectWorld(x, y);
-    if (!p) return;
-    const m = worldMarkerScale() * perspectiveFactor(p.depth) * scaleMul;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.scale(m, m);
-    fn();
-    ctx.restore();
-    return;
-  }
-  const m = worldMarkerScale();
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(m, m);
-  fn();
-  ctx.restore();
+// World pixels a ground mark needs at (x, y) to be at least `px` on screen.
+// Buoys and arrows are drawn at their real size, and only grow to this
+// floor once the camera is far enough out that they would vanish.
+function groundFloorPx(x, y, px) {
+  const cam = viewCamera();
+  return px * Math.max(1, viewDepth(cam, x, y)) / cam.f;
 }
 
 // A water-level segment cut at the near plane, so a gate or wake that runs
@@ -3600,13 +4214,6 @@ function projectGroundSegment(x1, y1, x2, y2) {
 }
 
 function strokeWorldLine(x1, y1, x2, y2) {
-  if (cameraIsFlat()) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    return;
-  }
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
   const [a, b] = seg;
@@ -3621,23 +4228,25 @@ function strokeWorldLine(x1, y1, x2, y2) {
 }
 
 function cycleZoomStop(dir = 1) {
-  if (mapDepart) mapDepart = false;
+  if (camFlight) return;
   if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const step = dir < 0 ? -1 : 1;
   zoomStopIndex = (zoomStopIndex + step + n) % n;
+  padViewZoom = 1;
   zoomHintUntil = performance.now() + 1800;
   prefetchGeoTiles();
 }
 
 /** Discrete zoom for pinch: +1 zooms out (chase→race→1km→5km), -1 zooms in. Clamps at ends (no Z-style wrap). */
 function nudgeZoomStop(dir) {
-  if (mapDepart) mapDepart = false;
+  if (camFlight) return false;
   if (ghostReplay) replayZoomIndex = null;
   const n = ZOOM_STOPS.length;
   const next = zoomStopIndex + (dir < 0 ? -1 : 1);
   if (next < 0 || next >= n) return false;
   zoomStopIndex = next;
+  padViewZoom = 1;
   zoomHintUntil = performance.now() + 1800;
   prefetchGeoTiles();
   return true;
@@ -3851,11 +4460,13 @@ function setGhostReplay(on) {
     }
     ghostReplay = true;
     clearSpray();
+    clearGhostSpray();
     if (!isGhostPreviewPlaying()) setGhostPreviewPlaying(true);
   } else if (ghostReplay) {
     ghostReplay = false;
     ghostReplaySample = null;
     clearSpray();
+    clearGhostSpray();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
     if (!lapActive) setGhostPreviewPlaying(false);
@@ -3982,23 +4593,38 @@ function drawGhostFrame() {
     if (!tracing) return;
     const ghostStance = foilStance(ghostLift, ghostRoll);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    if (ghostOdoLast) ghostOdoM += Math.hypot(ghostX - ghostOdoLast.x, ghostY - ghostOdoLast.y) / ppm;
+    ghostOdoLast = { x: ghostX, y: ghostY };
     ghostWakeTrail.push(ghostCut);
     if (ghostStance.tipBreachM > 0) {
       if (!ghostTipOn) ghostTipRun++;
       ghostTipOn = true;
       const tip = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.tipSideM);
-      ghostTipWake.push({ x: tip.x, y: tip.y, run: ghostTipRun });
+      ghostTipWake.push({
+        x: tip.x, y: tip.y, run: ghostTipRun, atM: ghostOdoM,
+        px: MAST_WAKE_PX * tipWakeScale(Math.abs(world.leanDeg))
+      });
     } else {
       ghostTipOn = false;
+    }
+    if (world.liftM >= BOARD_LIFT_M * 0.98 && railSprayGain(Math.abs(world.leanDeg)) > 0) {
+      if (!ghostRailOn) ghostRailRun++;
+      ghostRailOn = true;
+      const rail = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.railSideM, ghostStance.railAheadM);
+      ghostRailWake.push({
+        x: rail.x, y: rail.y, run: ghostRailRun, atM: ghostOdoM,
+        px: MAST_WAKE_PX * RAIL_WAKE_SCALE
+      });
+    } else {
+      ghostRailOn = false;
     }
     const targetWakeLength = 200;
     while (ghostWakeTrail.length > 1 && totalTrailDistance(ghostWakeTrail) > targetWakeLength) {
         ghostWakeTrail.shift();
     }
-    const tipLen = TIP_WAKE_FADE_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
-    while (ghostTipWake.length > 1 && totalTrailDistance(ghostTipWake) > tipLen) {
-        ghostTipWake.shift();
-    }
+    while (ghostTipWake.length && ghostOdoM - ghostTipWake[0].atM > TIP_WAKE_FADE_M) ghostTipWake.shift();
+    while (ghostRailWake.length && ghostOdoM - ghostRailWake[0].atM > TIP_WAKE_FADE_M) ghostRailWake.shift();
 }
 
 // Screen pose of one ghost frame. Replay's camera and the drawn board share it.
@@ -4035,7 +4661,9 @@ function ghostFrameWorld(frame) {
 // Separate function to draw the ghost racer at a given position.
 // Replay uses the solid board. A chase ghost stays the hollow one.
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0) {
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, ghostReplay);
+  // Replay is the solid lap, so its spray stays the rider's white sheet.
+  // A pink ghost throws the same sheet in its own tint.
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true);
 }
 
 function ghostNameText(ghost) {
@@ -4047,12 +4675,8 @@ function ghostNameText(ghost) {
 }
 
 function ghostScreenPoint(worldX, worldY) {
-  if (typeof cameraIsFlat === 'function' && !cameraIsFlat()) {
-    const p = projectWorld(worldX, worldY);
-    return p ? { x: p.x, y: p.y } : null;
-  }
-  const s = followCam.scale || 1;
-  return { x: worldX * s + followCam.tx, y: worldY * s + followCam.ty };
+  const p = projectWorld(worldX, worldY);
+  return p ? { x: p.x, y: p.y } : null;
 }
 
 function drawOutlinedReadout(x, y, text, align, color) {
@@ -4092,12 +4716,8 @@ function screenBeside(deck, side, minPx) {
 // side of the board, on one horizontal line.
 function drawReplayReadout(world) {
   if (!ghostReplay || !world) return;
-  const blend = boardViewBlend();
-  const stance = foilStance(world.liftM * blend.chase, world.roll * blend.chase);
-  const deck = offsetRight(
-    world.x, world.y, world.heading,
-    stance.deckSideM, boardAheadOfMastM() * blend.chase
-  );
+  const stance = foilStance(world.liftM, world.roll);
+  const deck = offsetRight(world.x, world.y, world.heading, stance.deckSideM, boardAheadOfMastM());
   const deckS = ghostScreenPoint(deck.x, deck.y);
   if (!deckS) return;
   const portW = offsetRight(deck.x, deck.y, world.heading, -1.8);
@@ -4377,7 +4997,9 @@ const keys = {};
 document.addEventListener('keydown', function(e) {
   // Don't process keyboard shortcuts if game is paused or if typing in an input
   const tag = e.target && e.target.tagName;
-  if (gamePaused || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  if (e.key === 'Shift' && !typing) keys.Shift = true;
+  if (gamePaused || typing) {
     return;
   }
   if (handleProKey(e)) return;
@@ -4484,6 +5106,7 @@ document.addEventListener('keydown', function(e) {
 });
 
 document.addEventListener('keyup', function(e) {
+  if (e.key === 'Shift') keys.Shift = false;
   switch(e.key) {
     case 'ArrowUp':
     case 'i':
@@ -4511,6 +5134,8 @@ document.addEventListener('keyup', function(e) {
   // Keep your other existing key handlers
   // ...
 });
+
+window.addEventListener('blur', () => { keys.Shift = false; });
 
 // --- Intersection & Timing Line Crossing ---
 function orientation(p, q, r){
@@ -4789,12 +5414,18 @@ function update(dt){
   speed = Math.max(0, Math.min(activeRider.maxSpeed, speed));
   stepBoardLift(dt);
 
-  updateBankAngle(dt, pad.steerOn ? pad.steer : null);
-  
+  updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
+  speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+
   const speedKmh = speed * speedConversion;
-  const radius   = getTurnRadius(speedKmh, Math.abs(bankAngleDeg));
-  const angleRad = (bankAngleDeg * Math.PI) / 180;
-  const turnFactor = Math.sign(bankAngleDeg) * (Math.abs(angleRad) * turnGain) * ((1 / radius) + lowFactor);
+  // The turn table already saturates at 50°. Extra lean past 55° scales the
+  // whole yaw, so a full rail is a 20% tighter path and still follows speed.
+  const absBank = Math.abs(bankAngleDeg);
+  const steerDeg = Math.min(absBank, BANK_ANGLE_MAX);
+  const radius = getTurnRadius(speedKmh, steerDeg);
+  const steerRad = steerDeg * Math.PI / 180;
+  const railScale = railRadiusScale(absBank);
+  const turnFactor = Math.sign(bankAngleDeg) * (steerRad * turnGain) * ((1 / radius) + lowFactor) / railScale;
   heading += turnFactor * dt;
 
   advancePositionBySpeed(speedKmh, dt);
@@ -4867,19 +5498,11 @@ function totalTrailDistance(trail){
 }
 
 function strokeSlimWake(x1, y1, x2, y2, px = 2) {
-  // Screen pixels. The pitched view used to thicken this with the same
-  // factor as the board, which turned the wake into a ribbon up close.
-  const width = px * (cameraIsFlat() ? worldMarkerScale() : 1);
-  ctx.lineWidth = width;
+  // Screen pixels. Thickening this with distance, like the board, turned
+  // the wake into a ribbon up close.
+  ctx.lineWidth = px;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (cameraIsFlat()) {
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    return;
-  }
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
   ctx.beginPath();
@@ -4891,26 +5514,30 @@ function strokeSlimWake(x1, y1, x2, y2, px = 2) {
 function drawWake(){
   // Draw player wake
   drawHullWake();
-  if (wakeTrail.length < 2) return;
+  drawRailRipple();
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
-  const wash = (p, alpha) => {
-    const water = 1 - (p.foil ?? 1);
-    ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
-    return 2 + water * 5;
-  };
-  for (let i = 1; i < wakeTrail.length; i++){
-    const t = i / wakeTrail.length;
-    const width = wash(wakeTrail[i], t);
-    strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
+  if (wakeTrail.length >= 2) {
+    const wash = (p, alpha) => {
+      const water = 1 - (p.foil ?? 1);
+      ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
+      return MAST_WAKE_PX + water * 5;
+    };
+    for (let i = 1; i < wakeTrail.length; i++){
+      const t = i / wakeTrail.length;
+      const width = wash(wakeTrail[i], t);
+      strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
+    }
+    // The trail is sampled before the move, so join it to where the mast
+    // meets the water now.
+    const last = wakeTrail[wakeTrail.length - 1];
+    const origin = wakeOrigin();
+    const width = wash(last, 1);
+    strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   }
-  // The trail is sampled before the move, so join it to where the mast
-  // meets the water now.
-  const last = wakeTrail[wakeTrail.length - 1];
-  const origin = wakeOrigin();
-  const width = wash(last, 1);
-  strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   drawTipWake();
+  drawRailWake();
+  drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
   if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
@@ -4928,11 +5555,46 @@ function drawWake(){
       const a = ghostTipWake[i - 1];
       const b = ghostTipWake[i];
       if (a.run !== b.run) continue;
-      const fade = i / ghostTipWake.length;
+      const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
+      if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
-      strokeSlimWake(a.x, a.y, b.x, b.y);
+      strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
     }
+    for (let i = 1; i < ghostRailWake.length; i++) {
+      const a = ghostRailWake[i - 1];
+      const b = ghostRailWake[i];
+      if (a.run !== b.run) continue;
+      const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
+      if (fade <= 0) continue;
+      const wash = ghostReplay ? '255,255,255' : '255,136,255';
+      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
+    }
+  }
+  const wash = ghostReplay ? '255,255,255' : '255,136,255';
+  drawSprayMarks(ghostSpray, wash);
+}
+
+// A mast droplet lands as a small ring on the water. It fades out over a second.
+function drawSprayMarks(cloud, rgb) {
+  const marks = cloud?.marks;
+  if (!marks || !marks.length) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  ctx.lineWidth = 1;
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i];
+    const fade = 1 - m.age;
+    if (fade <= 0) continue;
+    const p = projectWorld(m.x, m.y);
+    if (!p) continue;
+    const metres = 0.07 + 0.2 * m.age;
+    const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
+    if (rad < 0.7) continue;
+    ctx.strokeStyle = `rgba(${rgb},${(0.5 * fade).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+    ctx.stroke();
   }
 }
 
@@ -4982,49 +5644,21 @@ function fillGroundDisc(cx, cy, radius, color) {
   ctx.fill();
 }
 
+// Smallest on-screen radius of a buoy disc, once the camera is far out.
+const BUOY_FLOOR_PX = 3;
+
 function drawBuoyDot(x, y, isTurn, passSide) {
   const paint = isTurn
     ? turnBuoyPaint(currentTrack.buoyColorScheme, passSide)
     : { fill: MARKER_BUOY_FILL, stroke: '#fff' };
   const r = isTurn ? 8 : 4;
   const ring = isTurn ? 2 : 1.5;
-  // On the tilted water the buoy is a disc in the ground plane, so it
-  // grows and flattens with the same perspective as the surface. The
-  // number above it stays a screen marker.
-  if (!cameraIsFlat()) {
-    fillGroundDisc(x, y, r + ring / 2, paint.stroke);
-    fillGroundDisc(x, y, Math.max(0.6, r - ring / 2), paint.fill);
-    return;
-  }
-  // 1 km and 5 km: draw the real disc so it shrinks into a dot. The
-  // usual marker scale would hold it at race size after the zoom settles.
-  // The white ring is the same one the tilted disc uses, so the mark does
-  // not change on the frame the camera finishes flattening.
-  if (isOverviewZoom()) {
-    const s = Math.max(followCam.scale || 1, 0.02);
-    const grow = Math.max(1, (0.9 / s) / r);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.beginPath();
-    ctx.arc(0, 0, (r + ring / 2) * grow, 0, Math.PI * 2);
-    ctx.fillStyle = paint.stroke;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(0, 0, Math.max(0.4, (r - ring / 2) * grow), 0, Math.PI * 2);
-    ctx.fillStyle = paint.fill;
-    ctx.fill();
-    ctx.restore();
-    return;
-  }
-  withWorldMarker(x, y, () => {
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, 2 * Math.PI);
-    ctx.fillStyle = paint.fill;
-    ctx.fill();
-    ctx.lineWidth = ring;
-    ctx.strokeStyle = paint.stroke;
-    ctx.stroke();
-  });
+  // The buoy is a disc in the ground plane, so it grows and flattens with
+  // the same perspective as the surface. Far out it holds a few pixels so
+  // the course stays readable. The number above it stays a screen marker.
+  const grow = Math.max(1, groundFloorPx(x, y, BUOY_FLOOR_PX) / r);
+  fillGroundDisc(x, y, (r + ring / 2) * grow, paint.stroke);
+  fillGroundDisc(x, y, Math.max(0.6, r - ring / 2) * grow, paint.fill);
 }
 
 function buoyLabel(b) {
@@ -5048,7 +5682,7 @@ function courseFacing(x, y) {
 function drawBuoyMark(x, y, isTurn, passSide) {
   // The 3D hull itself is drawn for every turn buoy at once by
   // drawChaseBuoyLayer, before this.
-  if (!cameraIsFlat() && isTurn && chaseBuoysAvailable()) {
+  if (isTurn && chaseBuoysAvailable()) {
     const ringA = passRingAlpha();
     if (ringA > 0.02) {
       ctx.save();
@@ -5063,27 +5697,19 @@ function drawBuoyMark(x, y, isTurn, passSide) {
 
 function drawBuoyNumber(b) {
   const label = buoyLabel(b);
-  if (!cameraIsFlat()) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-    const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
-    if (!p) return;
-    ctx.save();
-    ctx.font = '600 14px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-    ctx.strokeText(label, p.x, p.y);
-    ctx.fillStyle = 'rgba(255,255,255,0.95)';
-    ctx.fillText(label, p.x, p.y);
-    ctx.restore();
-    return;
-  }
-  withWorldMarker(b.x, b.y, () => {
-    ctx.font = '12px sans-serif';
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillText(label, 11, -8);
-  });
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
+  if (!p) return;
+  ctx.save();
+  ctx.font = '600 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
+  ctx.strokeText(label, p.x, p.y);
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  ctx.fillText(label, p.x, p.y);
+  ctx.restore();
 }
 
 function buoyMarkSpots(b) {
@@ -5095,9 +5721,8 @@ function buoyMarkSpots(b) {
   return spots;
 }
 
-/** `items` are `{ b, alpha }` turn buoys. Chase view only. */
+/** `items` are `{ b, alpha }` turn buoys. */
 function drawChaseBuoyLayer(items) {
-  if (cameraIsFlat()) return;
   const list = [];
   for (const { b, alpha } of items) {
     if (b.turnIndex == null) continue;
@@ -5122,7 +5747,6 @@ function drawOneBuoy(b) {
 }
 
 function orderedBuoys(list) {
-  if (cameraIsFlat()) return list;
   const cam = viewCamera();
   return [...list].sort((a, b) => depthAt(cam, b.x, b.y, 0) - depthAt(cam, a.x, a.y, 0));
 }
@@ -5160,7 +5784,6 @@ function drawTrack(intro) {
     withDrawAlpha(intro.gates, drawTimingLines);
     drawChaseBuoyLayer((intro.turns || []).map((b, i) => ({ b, alpha: intro.turnFade(i) })));
     (intro.turns || []).map((b, i) => ({ b, i })).sort((a, c) => {
-      if (cameraIsFlat()) return a.i - c.i;
       const cam = viewCamera();
       return depthAt(cam, c.b.x, c.b.y, 0) - depthAt(cam, a.b.x, a.b.y, 0);
     }).forEach(({ b, i }) => {
@@ -5222,29 +5845,12 @@ function drawTelemetry() {
   ctx.restore();
 }
 
-// Local +Y is the nose (it maps onto the heading). The rails curve all the
-// way aft; only the last edge of the tail is flat.
-function traceBoard() {
-  ctx.beginPath();
-  ctx.moveTo(0, 13);
-  ctx.bezierCurveTo(2.2, 11.4, 3.6, 7.4, 4.15, 3.4);
-  ctx.bezierCurveTo(4.55, -0.4, 4.15, -5.4, 3.15, -9);
-  ctx.quadraticCurveTo(2.55, -11.5, 1.9, -12.35);
-  ctx.lineTo(-1.9, -12.35);
-  ctx.quadraticCurveTo(-2.55, -11.5, -3.15, -9);
-  ctx.bezierCurveTo(-4.15, -5.4, -4.55, -0.4, -4.15, 3.4);
-  ctx.bezierCurveTo(-3.6, 7.4, -2.2, 11.4, 0, 13);
-  ctx.closePath();
-}
-
-// The foil in real metres. Chase draws the whole craft at CRAFT_DRAW_SCALE,
-// so every stance length below comes out at that scale.
-const CRAFT_DRAW_SCALE = 2;
+// The foil in real metres. Every view draws the craft at real size.
 const MAST_REAL_M = 0.85;               // deck underside to the wing
 const WING_HALF_SPAN_REAL_M = 0.225;
 const BOARD_HALF_BEAM_REAL_M = 0.30;
 const RAIL_CLEARANCE_REAL_M = 0.07;
-const MAST_M = MAST_REAL_M * CRAFT_DRAW_SCALE;
+const MAST_M = MAST_REAL_M;
 
 function smoothMin(a, b, k) {
   const h = Math.max(k - Math.abs(a - b), 0) / k;
@@ -5256,9 +5862,14 @@ function smoothMin(a, b, k) {
 // water, so past about 43° the rider brings the board higher on the mast,
 // keeping the rail RAIL_CLEARANCE_REAL_M clear. The wing and the motor pod,
 // 10 cm above it, stay under; only at the full 55° does the high wing tip
-// just break the surface.
+// just break the surface. A rail turn past that eases the clearance to
+// nothing at 60°. From there the rail is the pivot and the wing rises.
 function wingDepthRealM(rollRad) {
   const a = Math.abs(rollRad);
+  const deg = a * 180 / Math.PI;
+  if (deg > BANK_ANGLE_MAX) {
+    return railWingDepthM(deg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
+  }
   const level = MAST_REAL_M - BOARD_LIFT_M;
   const rail = MAST_REAL_M * Math.cos(a) - BOARD_HALF_BEAM_REAL_M * Math.sin(a) - RAIL_CLEARANCE_REAL_M;
   return smoothMin(level, rail, 0.04);
@@ -5266,34 +5877,37 @@ function wingDepthRealM(rollRad) {
 
 // The wing is the pivot and `pos` is where it runs. A lean swings the deck to
 // the inside of the turn, and the mast crosses the water between the wing and
-// the deck. Off the foil the board rolls flat on the water. Lengths are at
-// the draw scale; sideways offsets are along the board's right, from the wing.
+// the deck. Off the foil the board rolls flat on the water. Lengths are in
+// metres; sideways offsets are along the board's right, from the wing.
 function foilStance(liftM, rollRad) {
   const rise = Math.min(1, Math.max(0, liftM) / BOARD_LIFT_M);
-  const k = CRAFT_DRAW_SCALE;
   const c = Math.cos(rollRad);
   const s = Math.sin(rollRad);
   const deckReal = rise * Math.max(0, MAST_REAL_M * c - wingDepthRealM(rollRad));
-  const wingZ = (deckReal - MAST_REAL_M * c) * k;
+  const wingZ = deckReal - MAST_REAL_M * c;
   // The high tip is on the outside of the turn.
-  const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s) * k;
+  const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s);
+  const absDeg = Math.abs(rollRad) * 180 / Math.PI;
+  // The low rail, out past the mast, from the wing.
+  const railSideM = (rollRad < 0 ? -1 : 1) * railLateralM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M);
   return {
-    deckM: deckReal * k,
-    deckSideM: rise * MAST_REAL_M * s * k,
+    deckM: deckReal,
+    deckSideM: rise * MAST_REAL_M * s,
     waterSideM: -wingZ * s / Math.max(0.2, c),
-    tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c * k,
+    tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c,
     tipBreachM: rise > 0.98 ? Math.max(0, tipZ) : 0,
+    railSideM,
+    railAheadM: DECK_AHEAD_OF_MAST_M,
     rollRad
   };
 }
 
-// Fallback mast, used until the scanned model is ready and while the camera
-// is still tilting. Chord and thickness are the 2× sizes.
-const MAST_CHORD_M = 0.24;
-const MAST_THICK_M = 0.04;
+// Fallback mast, used until the scanned model is ready.
+const MAST_CHORD_M = 0.12;
+const MAST_THICK_M = 0.02;
 // `pos` is the wing, so the board turns about it. The deck's middle sits
-// this far ahead of that pivot at the draw scale.
-const DECK_AHEAD_OF_MAST_M = 0.888;
+// this far ahead of that pivot.
+const DECK_AHEAD_OF_MAST_M = 0.444;
 function boardAheadOfMastM() {
   return DECK_AHEAD_OF_MAST_M;
 }
@@ -5309,9 +5923,35 @@ function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
   return { x: x + (fx * aheadM - fy * meters) * ppm, y: y + (fy * aheadM + fx * meters) * ppm };
 }
 
+// The sheet the low rail throws once it is on the water. The mast's own
+// spray is left alone. Span is the visual mid-rail, so it sits on the
+// board rather than on the mast.
+const RAIL_SPRAY_SPAN_M = 1.6 * 0.75;
+// The mast sheet climbs the trailing edge toward the board. `sideM`/`upM`
+// are the waterline-to-deck span, so a climb of 0.5 stops
+// halfway and leaves the upper mast clear.
+function mastSheet(stance) {
+  return {
+    sideM: stance.deckSideM - stance.waterSideM,
+    upM: Math.max(0, stance.deckM),
+    aftM: MAST_CHORD_M * 0.5
+  };
+}
+
+function railSpraySource(stance, leanDeg, liftM, x, y, worldHeading) {
+  const gain = railSprayGain(Math.abs(leanDeg));
+  if (gain <= 0 || liftM < BOARD_LIFT_M * 0.98) return null;
+  const at = offsetRight(x, y, worldHeading, stance.railSideM, stance.railAheadM);
+  return {
+    x: at.x, y: at.y,
+    side: Math.sign(stance.railSideM) || 1,
+    gain,
+    spanM: RAIL_SPRAY_SPAN_M
+  };
+}
+
 function wakeOrigin() {
-  const chase = boardViewBlend().chase;
-  const stance = foilStance(shownBoardLiftM * chase, bankAngleDeg * Math.PI / 180 * chase);
+  const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180);
   return offsetRight(pos.x, pos.y, heading, stance.waterSideM);
 }
 
@@ -5327,23 +5967,26 @@ function stepWakes(dt) {
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   const speedMs = speed * speedConversion / 3.6;
   stepTipWake(stance, ppm);
+  stepRailWake(stance, ppm);
+  stepRailRipple(stance, speedMs);
   stepHullWake(foil, speedMs, ppm);
   const cut = offsetRight(pos.x, pos.y, heading, stance.waterSideM);
-  // The tip is only about 2.5 cm out (at the draw scale) at 55°, so spray
-  // starts at a third and is full from 2 cm out.
+  // The tip is only about 1.2 cm out at 55°, so spray starts at a third
+  // and is full from 1 cm out.
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM),
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
   stepSpray(dt, {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
-    scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
+    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading),
     tip
   });
 }
@@ -5363,7 +6006,7 @@ function stepReplaySpray(dt) {
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM) || 1,
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.02)
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
   stepSpray(dt, {
@@ -5373,8 +6016,49 @@ function stepReplaySpray(dt) {
     foil: Math.min(1, replay.liftM / BOARD_LIFT_M),
     rollRad: replay.roll,
     ppm,
-    scale: CRAFT_DRAW_SCALE,
     chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
+    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading),
+    tip
+  });
+}
+
+// The pink ghost throws the rider's sheet, mast, tip, and rail, in its own
+// cloud so the two do not share droplets. Replay keeps the white sheet.
+function stepGhostSpray(dt) {
+  const showing = showGhost && currentGhost?.frames?.length && !ghostReplay
+    && (lapActive || ghostPreviewStart || ghostUserSeeked);
+  if (!showing) {
+    if (ghostSpray.count) clearGhostSpray();
+    return;
+  }
+  const frame = getGhostPosition(ghostPlaybackTimeSec(), currentGhost);
+  const world = ghostFrameWorld(frame);
+  if (!world) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const stance = foilStance(world.liftM, world.roll);
+  const speedMs = (world.speedKmh || 0) / 3.6;
+  const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
+  let tip = null;
+  if (stance.tipBreachM > 0) {
+    const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
+    tip = {
+      x: at.x, y: at.y,
+      side: Math.sign(stance.tipSideM) || 1,
+      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
+    };
+  }
+  const tracing = lapActive || isGhostPreviewPlaying();
+  stepGhostSprayCloud(tracing ? dt : 0, {
+    x: cut.x, y: cut.y,
+    heading: world.heading,
+    speedMs,
+    foil: Math.min(1, world.liftM / BOARD_LIFT_M),
+    rollRad: world.roll,
+    ppm,
+    chordM: MAST_CHORD_M / 2,
+    mast: mastSheet(stance),
+    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading),
     tip
   });
 }
@@ -5388,7 +6072,10 @@ function stepTipWake(stance, ppm) {
     const tip = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
     const prev = tipWake[tipWake.length - 1];
     if (!prev || prev.run !== tipWakeRun || Math.hypot(tip.x - prev.x, tip.y - prev.y) / ppm > 0.25) {
-      tipWake.push({ x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun });
+      tipWake.push({
+        x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun,
+        px: MAST_WAKE_PX * tipWakeScale(Math.abs(bankAngleDeg))
+      });
     }
   } else {
     tipWakeOn = false;
@@ -5396,10 +6083,56 @@ function stepTipWake(stance, ppm) {
   while (tipWake.length && rideOdoM - tipWake[0].atM > TIP_WAKE_FADE_M) tipWake.shift();
 }
 
+// The low rail, while it is on the water, leaves a line twice the mast's.
+function stepRailWake(stance, ppm) {
+  const foiling = shownBoardLiftM >= BOARD_LIFT_M * 0.98;
+  if (foiling && railSprayGain(Math.abs(bankAngleDeg)) > 0) {
+    if (!railWakeOn) railWakeRun++;
+    railWakeOn = true;
+    const at = offsetRight(pos.x, pos.y, heading, stance.railSideM, stance.railAheadM);
+    const prev = railWake[railWake.length - 1];
+    if (!prev || prev.run !== railWakeRun || Math.hypot(at.x - prev.x, at.y - prev.y) / ppm > 0.25) {
+      railWake.push({
+        x: at.x, y: at.y, atM: rideOdoM, run: railWakeRun,
+        px: MAST_WAKE_PX * RAIL_WAKE_SCALE
+      });
+    }
+  } else {
+    railWakeOn = false;
+  }
+  while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
+}
+
+// Little crests from the rail's contact, on the low side only. They fade the
+// same way as the slow hull wake, and last four times as long.
+function stepRailRipple(stance, speedMs) {
+  const foiling = shownBoardLiftM >= BOARD_LIFT_M * 0.98;
+  const gain = railSprayGain(Math.abs(bankAngleDeg));
+  const prev = railRipple[railRipple.length - 1];
+  if (foiling && gain > 0 && speedMs > 0.4 && (!prev || rideOdoM - prev.atM >= HULL_WAKE_STEP_M)) {
+    const at = offsetRight(pos.x, pos.y, heading, stance.railSideM, stance.railAheadM);
+    const depth = Math.max(0, Math.min(1, (gain - 1) / 0.75));
+    railRipple.push({
+      x: at.x, y: at.y, h: heading, atM: rideOdoM, t: rideClockS, v: speedMs,
+      power: 0.55 + depth * 0.3,
+      side: Math.sign(stance.railSideM) || 1
+    });
+  }
+  while (railRipple.length && railRippleFade(railRipple[0]) <= 0) railRipple.shift();
+}
+
 // Off the foil the board is a hull pushing water aside. Its wake is
 // strongest near hull speed and gone once the board is flying.
+function wakeFade(s, budgetM) {
+  return 1 - (rideOdoM - s.atM + (rideClockS - s.t) * 0.8) / budgetM;
+}
+
 function hullWakeFade(s) {
-  return 1 - (rideOdoM - s.atM + (rideClockS - s.t) * 0.8) / HULL_WAKE_FADE_M;
+  return wakeFade(s, HULL_WAKE_FADE_M);
+}
+
+function railRippleFade(s) {
+  return wakeFade(s, RAIL_RIPPLE_FADE_M);
 }
 
 function stepHullWake(foil, speedMs, ppm) {
@@ -5420,7 +6153,19 @@ function drawTipWake() {
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
     ctx.strokeStyle = `rgba(255,255,255,${(0.9 * fade).toFixed(2)})`;
-    strokeSlimWake(a.x, a.y, b.x, b.y);
+    strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
+  }
+}
+
+function drawRailWake() {
+  for (let i = 1; i < railWake.length; i++) {
+    const a = railWake[i - 1];
+    const b = railWake[i];
+    if (a.run !== b.run) continue;
+    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    if (fade <= 0) continue;
+    ctx.strokeStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(2)})`;
+    strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
 
@@ -5429,21 +6174,20 @@ function drawTipWake() {
 // transverse crests arc across between the arms one wavelength apart.
 const KELVIN_TAN = Math.tan(19.47 * Math.PI / 180);
 const CREST_TURN = 55 * Math.PI / 180;
-function drawHullWake() {
-  if (!hullWake.length) return;
+function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hullWakeFade) {
+  if (!samples.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  const halfBeam = BOARD_BEAM_M / 2;
   let lastCrossing = null;
-  for (const s of hullWake) {
-    const fade = hullWakeFade(s);
+  for (const s of samples) {
+    const fade = fadeOf(s);
     if (fade <= 0) continue;
     const age = rideClockS - s.t;
-    const spread = halfBeam + KELVIN_TAN * Math.max(s.v, 0.6) * age;
+    const spread = originM + KELVIN_TAN * Math.max(s.v, 0.6) * age;
     const fx = Math.cos(s.h);
     const fy = Math.sin(s.h);
     const strength = Math.pow(fade, 1.4) * s.power;
     const len = Math.min(1.8, 0.35 + 0.07 * (rideOdoM - s.atM)) * ppm;
-    for (const side of [-1, 1]) {
+    for (const side of sidesOf(s)) {
       // Crests turn back and outward from the arm.
       const cx = -fx * Math.cos(CREST_TURN) - fy * side * Math.sin(CREST_TURN);
       const cy = -fy * Math.cos(CREST_TURN) + fx * side * Math.sin(CREST_TURN);
@@ -5457,6 +6201,7 @@ function drawHullWake() {
         strokeSlimWake(p.x - cx * l * 0.5, p.y - cy * l * 0.5, p.x + cx * l * 0.5, p.y + cy * l * 0.5, 1.6);
       }
     }
+    if (!transverse) continue;
     const wavelength = Math.max(1.2, 2 * Math.PI * s.v * s.v / 9.81);
     const crossing = Math.floor(s.atM / wavelength);
     if (lastCrossing !== null && crossing !== lastCrossing) {
@@ -5471,6 +6216,15 @@ function drawHullWake() {
     }
     lastCrossing = crossing;
   }
+}
+
+function drawHullWake() {
+  drawDisplacementWake(hullWake, BOARD_BEAM_M / 2, () => [-1, 1], true);
+}
+
+function drawRailRipple() {
+  // An edge, not a hull: the fan starts at the contact and only on the low side.
+  drawDisplacementWake(railRipple, 0.05, (s) => [s.side || 1], false, railRippleFade);
 }
 
 // The part of the mast above the water, from the waterline up to the deck.
@@ -5509,32 +6263,13 @@ function drawMast(x, y, worldHeading, stance, color) {
   ctx.restore();
 }
 
-// Chase draws the board at its 2× size on the mast; top-down views draw a
-// marker that keeps a readable size on screen. While the camera tilts
-// between them the size, lift, lean and mast offset ease across with it, so
-// the board grows or shrinks instead of snapping when the view turns flat.
-// `chase` is 1 once the tilt is most of the way to the chase pose.
-function boardViewBlend() {
-  const ref = Math.max(0.05, Math.abs(currentChasePose().pitch));
-  const raw = Math.min(1, Math.abs(viewPitch) / (ref * 0.6));
-  const chase = raw * raw * (3 - 2 * raw);
-  const markerPerM = worldMarkerScale() / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
-  const mix = (markerM, trueM) => (markerM + (trueM - markerM) * chase) / trueM;
-  return {
-    chase,
-    lengthMul: mix((BOARD_NOSE - BOARD_TAIL) * markerPerM, BOARD_LENGTH_M),
-    beamMul: mix(BOARD_HALF_BEAM * 2 * markerPerM, BOARD_BEAM_M)
-  };
-}
-
+// The fallback board, drawn until the scanned model is ready.
 function drawBoardOnWater(x, y, worldHeading, paint, liftM, rollRad, mastColor) {
-  const blend = boardViewBlend();
-  const stance = foilStance(liftM * blend.chase, rollRad * blend.chase);
-  const deck = offsetRight(x, y, worldHeading, stance.deckSideM, boardAheadOfMastM() * blend.chase);
-  drawBoardShadow(deck.x, deck.y, worldHeading, stance.deckM, blend.lengthMul, blend.beamMul);
+  const stance = foilStance(liftM, rollRad);
+  const deck = offsetRight(x, y, worldHeading, stance.deckSideM, boardAheadOfMastM());
+  drawBoardShadow(deck.x, deck.y, worldHeading, stance.deckM);
   drawMast(x, y, worldHeading, stance, mastColor);
-  const painter = screen => paint({ ...screen, chase: blend.chase });
-  drawBoardOnGround(deck.x, deck.y, worldHeading, painter, stance.deckM, stance.rollRad, blend.lengthMul, blend.beamMul);
+  drawBoardOnGround(deck.x, deck.y, worldHeading, paint, stance.deckM, stance.rollRad);
 }
 
 function paintGhostBoard() {
@@ -5543,53 +6278,65 @@ function paintGhostBoard() {
   ctx.fill();
 }
 
-// Chase view draws the scanned efoil. The flat marker, and a fading copy of
-// it while the camera is still tilting, stay so the rider does not pop.
-function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray) {
-  if (cameraIsFlat()) {
-    withWorldMarker(x, y, () => {
-      ctx.rotate(displayHeading(heading, x, y) - Math.PI / 2);
-      traceBoard();
-      if (ghost) paintGhostBoard();
-      else fillRiderBoard();
-    });
-    return;
-  }
-  const blend = boardViewBlend();
-  const stance = foilStance(liftM * blend.chase, rollRad * blend.chase);
+// Once the real-size board is only a few pixels long, a small ring fades in
+// around it so the rider can still be found from 1 km or 5 km up. It is
+// a locator, not a second board: the mesh is still drawn under it.
+const LOCATOR_FROM_PX = 14;
+const LOCATOR_FULL_PX = 6;
+function drawBoardLocator(x, y, ghost) {
+  const cam = viewCamera();
+  const p = project(cam, x, y);
+  if (!p) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  let mesh = false;
-  if (blend.chase > 0.04) {
-    const cos = Math.cos(stance.rollRad);
-    const sin = Math.sin(stance.rollRad);
-    mesh = drawChaseBoards(ctx, viewCamera(), [{
-      x,
-      y,
-      heading,
-      roll: stance.rollRad,
-      wingSideM: stance.deckSideM - MAST_M * sin,
-      wingZM: stance.deckM - MAST_M * cos,
-      alpha: (ghost ? 0.72 : 1) * blend.chase,
-      ghost: !!ghost,
-      spray: showSpray == null ? !ghost : !!showSpray
-    }], ppm);
-  }
-  if (mesh && blend.chase > 0.97) {
+  const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, p.depth);
+  const a = smoothUnit((LOCATOR_FROM_PX - lengthPx) / (LOCATOR_FROM_PX - LOCATOR_FULL_PX));
+  if (a <= 0.01) return;
+  ctx.save();
+  ctx.globalAlpha *= a * (ghost ? 0.7 : 1);
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+  ctx.fillStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.fill();
+  ctx.restore();
+}
+
+// The scanned efoil, at real size, in every view. The flat outline is only
+// the stand-in while the model loads.
+function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray) {
+  const stance = foilStance(liftM, rollRad);
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const cos = Math.cos(stance.rollRad);
+  const sin = Math.sin(stance.rollRad);
+  const mesh = drawChaseBoards(ctx, viewCamera(), [{
+    x,
+    y,
+    heading,
+    roll: stance.rollRad,
+    wingSideM: stance.deckSideM - MAST_M * sin,
+    wingZM: stance.deckM - MAST_M * cos,
+    alpha: ghost ? 0.72 : 1,
+    ghost: !!ghost,
+    spray: showSpray == null ? !ghost : !!showSpray
+  }], ppm);
+  if (mesh) {
     if (!ghost) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      drawBoardShadow(deck.x, deck.y, heading, stance.deckM, blend.lengthMul, blend.beamMul);
+      drawBoardShadow(deck.x, deck.y, heading, stance.deckM);
     }
-    return;
+  } else {
+    drawBoardOnWater(
+      x, y, heading,
+      ghost ? paintGhostBoard : fillRiderBoard,
+      liftM, rollRad,
+      ghost ? 'rgba(255,136,255,0.25)' : '#1a1d22'
+    );
   }
-  ctx.save();
-  if (mesh) ctx.globalAlpha *= 1 - blend.chase;
-  drawBoardOnWater(
-    x, y, heading,
-    ghost ? paintGhostBoard : fillRiderBoard,
-    liftM, rollRad,
-    ghost ? 'rgba(255,136,255,0.25)' : '#1a1d22'
-  );
-  ctx.restore();
+  drawBoardLocator(x, y, ghost);
 }
 
 function drawRacer() {
@@ -5642,23 +6389,21 @@ const BOARD_OUTLINE = (() => {
 const BOARD_NOSE = 13;
 const BOARD_TAIL = -12.35;
 const BOARD_HALF_BEAM = 4.55;
-// The deck is 1.60 m × 0.60 m. Chase draws it at twice that, 3.20 m × 1.20 m,
-// so the shape stays true and the board is readable.
-const BOARD_LENGTH_M = 1.6 * CRAFT_DRAW_SCALE;
-const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2 * CRAFT_DRAW_SCALE;
+// The deck is 1.60 m × 0.60 m, drawn at that size in every view.
+const BOARD_LENGTH_M = 1.6;
+const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2;
 
-// Lay the outline on the water. Flat views keep the big marker so the rider
-// stays easy to find. `liftM` is height above the water, `rollRad` leans the
+// Lay the outline on the water. `liftM` is height above the water, `rollRad` leans the
 // right rail down when positive (same sign as the rider's bank angle).
 // Every outline point is projected and the outline is cut at the near plane,
 // so the board stays right with the camera on top of it. `paint` fills or
 // strokes the current path in screen space and gets the projected nose,
 // tail and beam.
-function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0, lengthMul = 1, beamMul = lengthMul) {
+function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const len = BOARD_NOSE - BOARD_TAIL;
-  const along = (BOARD_LENGTH_M / len) * ppm * lengthMul;
-  const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm * beamMul;
+  const along = (BOARD_LENGTH_M / len) * ppm;
+  const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm;
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -5691,15 +6436,15 @@ function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0, le
   ctx.restore();
 }
 
-function drawBoardShadow(x, y, worldHeading, liftM, lengthMul = 1, beamMul = lengthMul) {
+function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!(liftM > 0.04)) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
   const ry = fx;
-  const halfL = BOARD_LENGTH_M * 0.62 * ppm * lengthMul;
-  const halfB = BOARD_BEAM_M * 0.85 * ppm * beamMul;
+  const halfL = BOARD_LENGTH_M * 0.62 * ppm;
+  const halfB = BOARD_BEAM_M * 0.85 * ppm;
   const o = projectWorld(x, y);
   const n = projectWorld(x + fx * halfL, y + fy * halfL);
   const s = projectWorld(x + rx * halfB, y + ry * halfB);
@@ -5720,12 +6465,12 @@ function drawBoardShadow(x, y, worldHeading, liftM, lengthMul = 1, beamMul = len
   ctx.restore();
 }
 
-// Flat views paint in the outline's local units. On the water `screen` has
-// the projected nose, tail and beam, and the path is already in pixels.
+// `screen` has the projected nose, tail and beam, and the path is already
+// in pixels.
 function fillRiderBoard(screen) {
   const meta = activeRider.meta;
   const stops = shineStops(BOARD_SHINE[meta.gloss]);
-  const ends = screen ? (screen.nose && screen.tail ? screen : null) : { nose: { x: 0, y: 13 }, tail: { x: 0, y: -12.35 } };
+  const ends = screen.nose && screen.tail ? screen : null;
   if (stops.length && ends) {
     const g = ctx.createLinearGradient(ends.nose.x, ends.nose.y, ends.tail.x, ends.tail.y);
     stops.forEach(stop => g.addColorStop(stop.at, stop.color));
@@ -5736,18 +6481,9 @@ function fillRiderBoard(screen) {
   ctx.fill();
   const lightEdge = meta.id === 'antti' || meta.gloss === 'silver' || meta.gloss === 'red';
   ctx.strokeStyle = lightEdge ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.4)';
-  // On the water the outline stays a hairline, and never eats a board that
-  // is only a few pixels wide. Flat markers keep the old local width, and a
-  // tilting camera eases between the two.
-  const markerWidth = meta.id === 'antti' ? 1.25 : (lightEdge ? 0.7 : 0.6);
-  if (screen) {
-    const s = followCam.scale || 1;
-    const flatPx = markerWidth * (s >= 0.995 ? s : 1);
-    const chase = screen.chase ?? 1;
-    ctx.lineWidth = flatPx + (Math.min(1.5, screen.beamPx * 0.16) - flatPx) * chase;
-  } else {
-    ctx.lineWidth = markerWidth;
-  }
+  // The outline stays a hairline, and never eats a board that is only a few
+  // pixels wide.
+  ctx.lineWidth = Math.min(1.5, screen.beamPx * 0.16);
   ctx.stroke();
 }
 
@@ -5837,16 +6573,16 @@ function polylinePointAt(pts, dist) {
   };
 }
 
+// Whether the whole line is on screen in the camera as it is now, tilted
+// or not, with a margin round the edge.
 function racingLineFitsView(pts) {
   if (!pts || pts.length < 2 || !canvas.width || !canvas.height) return true;
-  const s = followCam.scale || 1;
-  const tx = followCam.tx;
-  const ty = followCam.ty;
+  const cam = viewCamera();
   const pad = Math.max(56, Math.min(canvas.width, canvas.height) * 0.14);
-  for (const p of pts) {
-    const sx = p.x * s + tx;
-    const sy = p.y * s + ty;
-    if (sx < pad || sy < pad || sx > canvas.width - pad || sy > canvas.height - pad) {
+  const step = Math.max(1, Math.floor(pts.length / 400));
+  for (let i = 0; i < pts.length; i += step) {
+    const p = project(cam, pts[i].x, pts[i].y);
+    if (!p || p.x < pad || p.y < pad || p.x > canvas.width - pad || p.y > canvas.height - pad) {
       return false;
     }
   }
@@ -5854,96 +6590,92 @@ function racingLineFitsView(pts) {
 }
 
 // The stored line is a thinned path. Draw and follow a curve through it
-// so a buoy lap stays round without saving extra points.
+// so a buoy lap stays round without saving extra points. The curve is kept
+// until the points or the track's scale change.
+const racingLinePathCache = new WeakMap();
 function racingLinePixelPath(points) {
   if (!points || points.length < 2) return [];
-  return sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
+  const key = `${currentTrackKey}|${pixelsPerMeter()}`;
+  const hit = racingLinePathCache.get(points);
+  if (hit && hit.key === key) return hit.pts;
+  const pts = sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
+  racingLinePathCache.set(points, { key, pts });
+  return pts;
 }
+
+// The course intro traces the racing line, and the camera follows the
+// tracing when the line does not fit on screen. That is decided once, as
+// the tracing starts: asking every frame flipped the answer as the camera
+// moved, and on a course close to fitting (the Tuorinniemi speed track)
+// the camera jerked between the line and the board.
+let introLineTour = null;   // { t0, line, follow }
+// The camera aims along the line this far either side of the tracing
+// point, so a hairpin turns it smoothly instead of segment by segment.
+const INTRO_LINE_AIM_M = 12;
 
 function introLineCameraFocus(intro) {
   if (!intro?.line || intro.lineProg <= 0) return null;
   const pts = racingLinePixelPath(intro.line.points);
-  if (pts.length < 2 || racingLineFitsView(pts)) return null;
+  if (pts.length < 2) return null;
+  if (!introLineTour || introLineTour.t0 !== rideIntroT0 || introLineTour.line !== intro.line) {
+    introLineTour = { t0: rideIntroT0, line: intro.line, follow: !racingLineFitsView(pts) };
+  }
+  if (!introLineTour.follow) return null;
   const total = polylineLength(pts);
   if (!(total > 1)) return null;
-  return polylinePointAt(pts, total * intro.lineProg);
+  const at = total * intro.lineProg;
+  const p = polylinePointAt(pts, at);
+  const reach = INTRO_LINE_AIM_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  const back = polylinePointAt(pts, Math.max(0, at - reach));
+  const ahead = polylinePointAt(pts, Math.min(total, at + reach));
+  if (Math.hypot(ahead.x - back.x, ahead.y - back.y) > 1) {
+    p.heading = Math.atan2(ahead.y - back.y, ahead.x - back.x);
+  }
+  return p;
 }
 
 function strokePolylineUntil(pts, untilLen) {
   if (pts.length < 2 || untilLen <= 0) return 0;
-  if (!cameraIsFlat()) {
-    let acc = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-      let x2 = pts[i].x;
-      let y2 = pts[i].y;
-      let drawLen = len;
-      if (acc + len > untilLen) {
-        const t = (untilLen - acc) / (len || 1);
-        x2 = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
-        y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
-        drawLen = untilLen - acc;
-      }
-      strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
-      acc += drawLen;
-      if (acc >= untilLen - 1e-6) break;
-    }
-    return acc;
-  }
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
   let acc = 0;
   for (let i = 1; i < pts.length; i++) {
     const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (acc + len <= untilLen) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-      acc += len;
-      continue;
+    let x2 = pts[i].x;
+    let y2 = pts[i].y;
+    let drawLen = len;
+    if (acc + len > untilLen) {
+      const t = (untilLen - acc) / (len || 1);
+      x2 = pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t;
+      y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
+      drawLen = untilLen - acc;
     }
-    const t = (untilLen - acc) / (len || 1);
-    ctx.lineTo(
-      pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t,
-      pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t
-    );
-    acc = untilLen;
-    break;
+    strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
+    acc += drawLen;
+    if (acc >= untilLen - 1e-6) break;
   }
-  ctx.stroke();
   return acc;
 }
 
 function drawRacingLineArrowhead(x, y, angle, size) {
-  // Chase view: a triangle on the water, so perspective lays it flat and
-  // the tip follows the line. Top-down keeps a screen marker.
-  if (!cameraIsFlat()) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-    const tip = 2.4 * ppm;
-    const back = 1.3 * ppm;
-    const half = 1.05 * ppm;
-    const c = Math.cos(angle);
-    const s = Math.sin(angle);
-    const poly = projectClipped(viewCamera(), [
-      { x: x + c * tip, y: y + s * tip },
-      { x: x - c * back - s * half, y: y - s * back + c * half },
-      { x: x - c * back + s * half, y: y - s * back - c * half }
-    ]);
-    if (!poly) return;
-    ctx.beginPath();
-    ctx.moveTo(poly[0].x, poly[0].y);
-    for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
-    ctx.closePath();
-    ctx.fill();
-    return;
-  }
-  withWorldMarker(x, y, () => {
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(size, 0);
-    ctx.lineTo(-size * 0.6, size * 0.55);
-    ctx.lineTo(-size * 0.6, -size * 0.55);
-    ctx.closePath();
-    ctx.fill();
-  });
+  // A triangle on the water, so perspective lays it flat and the tip
+  // follows the line. Far out it holds `size` pixels from tip to tail.
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const g = Math.max(1, groundFloorPx(x, y, size * 1.6) / (3.7 * ppm));
+  const tip = 2.4 * ppm * g;
+  const back = 1.3 * ppm * g;
+  const half = 1.05 * ppm * g;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  const poly = projectClipped(viewCamera(), [
+    { x: x + c * tip, y: y + s * tip },
+    { x: x - c * back - s * half, y: y - s * back + c * half },
+    { x: x - c * back + s * half, y: y - s * back - c * half }
+  ]);
+  if (!poly) return;
+  ctx.beginPath();
+  ctx.moveTo(poly[0].x, poly[0].y);
+  for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function drawOneRacingLine(line, color, progress) {
@@ -6038,6 +6770,7 @@ function gameLoop(timestamp) {
   lastTimestamp = timestamp;
   if (dt > 0.1) dt = 0.1;
   pollPadButtons(dt);
+  stepPadCamera(dt);
 
   const settleReveal = (rideOverlayPending && rideOverlayTo > rideOverlayFrom) || rideIntroPending;
   stepRideOverlay(timestamp);
@@ -6064,9 +6797,11 @@ function gameLoop(timestamp) {
   if (!settleReveal && !rideSimPaused) {
     if (ghostReplay && !lapActive) {
       stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+      stepGhostSpray(dt);
     } else {
       wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
       stepWakes(dt);
+      stepGhostSpray(dt);
       const targetWakeLength = (speed / activeRider.maxSpeed) * 200;
       while (wakeTrail.length > 1 && totalTrailDistance(wakeTrail) > targetWakeLength) {
         wakeTrail.shift();
@@ -6076,7 +6811,6 @@ function gameLoop(timestamp) {
   } else if (rideIntroFrame) {
     updateFollowCamera(dt);
   }
-  stepMapDepart();
   syncCameraPanel();
   if (atlas.open) {
     setGroundVisible(false);
@@ -6087,8 +6821,6 @@ function gameLoop(timestamp) {
     return;
   }
 
-  const flat = cameraIsFlat();
-  const camS = followCam.scale || 1;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const intro = rideIntroFrame;
@@ -6096,34 +6828,18 @@ function gameLoop(timestamp) {
   const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
   // On a real-world track the tilted view gets a sky, and the ground
   // shader lays the wash itself, under the haze.
-  let air = null;
-  if (flat) {
-    setGroundVisible(false);
-    ctx.fillStyle = geoCanvasTransform ? '#0c1a22' : '#222';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
-    drawGeoTiles();
-  } else {
-    setGroundVisible(true);
-    air = drawChaseGround(geoCanvasTransform ? overlay : null);
-  }
+  // One camera for every view: chase, race zoom and the overviews are only
+  // different poses of it, so the ground is always the same renderer.
+  setGroundVisible(true);
+  const air = drawChaseGround(geoCanvasTransform ? overlay : null);
   if (geoCanvasTransform) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
-  } else if (!flat) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  } else {
     drawChaseHorizonFade();
   }
-
-  // The shore blit fills the screen, so it is drawn with no camera
-  // transform. The flat overview then has to put that transform back:
-  // the board and the buoys are in world pixels, and without it they
-  // sit in the corner and grow as the zoom goes out.
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
 
   if (hasGeo(currentTrack) && geoCanvasTransform) {
     const camNow = viewCamera();
@@ -6138,11 +6854,20 @@ function gameLoop(timestamp) {
     shoreFrame.air = air ? { dim: air.dim, thin: air.thin } : { dim: 0.32, thin: 0 };
     // Chase, race zoom, and the overhead views. The mesh has to be in the
     // wide camera too, or the city looks like it stops at the beach.
-    drawChaseShore(ctx, camNow, shoreFrame);
-    if (!flat && !air) drawChaseHorizonFade();
+    // Above a couple of km it is only coarse tiles that cut the water badly,
+    // and the globe the camera climbs into has no mesh at all, so it fades
+    // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
+    const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+    const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
+    if (shoreA > 0.01) {
+      ctx.save();
+      ctx.globalAlpha *= shoreA;
+      drawChaseShore(ctx, camNow, shoreFrame);
+      ctx.restore();
+    }
+    if (!air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
-  if (flat) ctx.setTransform(camS, 0, 0, camS, followCam.tx, followCam.ty);
 
   if (intro) {
     ctx.save();
@@ -6461,6 +7186,7 @@ async function importSessionTrackText(text, fileName, kind) {
   placePlayerAtStart();
   speed = 0;
   bankAngleDeg = 0;
+  clearRailMotion();
   shownBoardLiftM = 0;
   boardLiftT = 0;
   wakeTrail = [];
@@ -6895,7 +7621,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #ghostCustomize')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize')) return;
     e.preventDefault();
 }, { passive: false });
 
@@ -7084,6 +7810,7 @@ function crossedGateInCorrectDirection(oldPos, newPos, gate) {
 function resetTrack() {
     speed = 0;
     bankAngleDeg = 0;
+    clearRailMotion();
     shownBoardLiftM = 0;
     boardLiftT = 0;
     wakeTrail = [];
@@ -7187,7 +7914,8 @@ const PRO_SLIDERS = [
   { id: 'riderAccel', key: 'accelKmhS', label: 'Acceleration', unit: 'km/h/s', digits: 1 },
   { id: 'riderLean0', key: 'lean0', label: 'Lean to 30°', unit: '°/s', digits: 0 },
   { id: 'riderLean30', key: 'lean30', label: 'Lean past 30°', unit: '°/s', digits: 0 },
-  { id: 'riderArc', key: 'arc60', label: 'Arc at 60 km/h', unit: 'm', digits: 0 }
+  { id: 'riderArc', key: 'arc60', label: 'Arc at 60 km/h', unit: 'm', digits: 0 },
+  { id: 'riderRail', key: 'railSec', label: 'Rail turn duration', unit: 's', digits: 1 }
 ];
 
 let savedTunes = JSON.parse(JSON.stringify(riderState.tunes));
