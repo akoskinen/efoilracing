@@ -451,6 +451,9 @@ function requestGeoTile(z, x, y, priority) {
   return e;
 }
 
+// ?decode=0 skips the decode-before-use, to compare on a device (see ?perf).
+const DECODE_TILES = new URLSearchParams(location.search).get('decode') !== '0';
+
 function pumpGeoTileQueue() {
   let inflight = 0;
   for (const e of geoTileCache.values()) {
@@ -480,7 +483,7 @@ function pumpGeoTileQueue() {
       // Decode off the main thread before anyone draws it. Safari otherwise
       // decodes on first use, in the frame, and a burst of new tiles stalls
       // a pinch on the globe or a pan in the ride.
-      if (typeof img.decode === 'function') img.decode().then(ready, ready);
+      if (DECODE_TILES && typeof img.decode === 'function') img.decode().then(ready, ready);
       else ready();
     };
     img.onerror = () => {
@@ -5555,6 +5558,8 @@ function totalTrailDistance(trail){
 // Inside one stroke the round ends of touching segments no longer stack
 // into brighter beads either.
 const WAKE_INK_STEPS = 40;
+// ?batch=0 draws one stroke per mark, as before, to compare on a device.
+const WAKE_BATCHING = new URLSearchParams(location.search).get('batch') !== '0';
 const wakeInk = { rgb: '255,255,255', a: 1 };
 const wakeBatch = new Map();
 let wakeBatching = false;
@@ -5590,6 +5595,7 @@ function beginWakeBatch() {
 
 function flushWakeBatch() {
   wakeBatching = false;
+  if (!WAKE_BATCHING) return;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (const b of wakeBatch.values()) {
@@ -5605,11 +5611,25 @@ function strokeSlimWake(x1, y1, x2, y2, px = 2) {
   // the wake into a ribbon up close.
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
+  if (!WAKE_BATCHING) {
+    if (!(wakeInk.a > 0.004)) return;
+    ctx.strokeStyle = `rgba(${wakeInk.rgb},${wakeInk.a.toFixed(3)})`;
+    ctx.lineWidth = px;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(seg[0].x, seg[0].y);
+    ctx.lineTo(seg[1].x, seg[1].y);
+    ctx.stroke();
+    return;
+  }
   const own = !wakeBatching;
   if (own) beginWakeBatch();
   const b = wakeBucket(px);
   if (b) {
-    if (Math.abs(b.lx - seg[0].x) > 0.01 || Math.abs(b.ly - seg[0].y) > 0.01) b.path.moveTo(seg[0].x, seg[0].y);
+    // Always an explicit moveTo to start a run. Chrome treats a lineTo on an
+    // empty path as a moveTo; Safari drops it, which cut gaps into the wake.
+    if (!(Math.abs(b.lx - seg[0].x) <= 0.01 && Math.abs(b.ly - seg[0].y) <= 0.01)) b.path.moveTo(seg[0].x, seg[0].y);
     b.path.lineTo(seg[1].x, seg[1].y);
     b.lx = seg[1].x;
     b.ly = seg[1].y;
@@ -5618,6 +5638,15 @@ function strokeSlimWake(x1, y1, x2, y2, px = 2) {
 }
 
 function strokeWakeRing(x, y, r) {
+  if (!WAKE_BATCHING) {
+    if (!(wakeInk.a > 0.004)) return;
+    ctx.strokeStyle = `rgba(${wakeInk.rgb},${wakeInk.a.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    return;
+  }
   const b = wakeBucket(1);
   if (!b) return;
   b.path.moveTo(x + r, y);
@@ -5627,6 +5656,7 @@ function strokeWakeRing(x, y, r) {
 }
 
 function drawWake(){
+  if (SKIP_WAKE) return;
   beginWakeBatch();
   // Draw player wake
   drawHullWake();
@@ -6781,6 +6811,10 @@ function strokePolylineUntil(pts, untilLen) {
 // it there. Stroking them one by one was hundreds of strokes a frame on the
 // iPhone. Segments within 8% of the same width share one path instead.
 function addWorldLineSegment(buckets, base, x1, y1, x2, y2) {
+  if (!WAKE_BATCHING) {
+    strokeWorldLine(x1, y1, x2, y2);
+    return;
+  }
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
   const [a, b] = seg;
@@ -6792,7 +6826,7 @@ function addWorldLineSegment(buckets, base, x1, y1, x2, y2) {
     bucket = { w: 1.08 ** q, path: new Path2D(), lx: NaN, ly: NaN };
     buckets.set(q, bucket);
   }
-  if (Math.abs(bucket.lx - a.x) > 0.01 || Math.abs(bucket.ly - a.y) > 0.01) bucket.path.moveTo(a.x, a.y);
+  if (!(Math.abs(bucket.lx - a.x) <= 0.01 && Math.abs(bucket.ly - a.y) <= 0.01)) bucket.path.moveTo(a.x, a.y);
   bucket.path.lineTo(b.x, b.y);
   bucket.lx = b.x;
   bucket.ly = b.y;
@@ -6910,7 +6944,57 @@ function drawIdealLine() {
 let lastTimestamp = 0;
 let gamePaused = false;
 
+// Frame meter for finding slow frames on a phone: add ?perf to the address.
+// It shows frames per second, the worst frame, and the main-thread time of
+// each part of the frame. Switches that leave one suspect out, for A/B on
+// the device itself: batch=0 (one stroke per wake segment, as before the
+// batching), wake=0 (no wake), shore=0 (no city mesh), decode=0 (tiles
+// drawn without decoding them first).
+const PERF_ARGS = new URLSearchParams(location.search);
+const PERF_ON = PERF_ARGS.has('perf');
+const SKIP_WAKE = PERF_ARGS.get('wake') === '0';
+const SKIP_SHORE = PERF_ARGS.get('shore') === '0';
+const perf = PERF_ON ? { sec: {}, frames: 0, worst: 0, last: 0, mark: 0, since: performance.now(), el: null } : null;
+
+function perfFrameStart() {
+  if (!perf) return;
+  const t = performance.now();
+  if (perf.last) perf.worst = Math.max(perf.worst, t - perf.last);
+  perf.last = t;
+  perf.mark = t;
+  perf.frames++;
+}
+
+function perfMark(name) {
+  if (!perf) return;
+  const t = performance.now();
+  perf.sec[name] = (perf.sec[name] || 0) + t - perf.mark;
+  perf.mark = t;
+}
+
+function perfShow() {
+  if (!perf) return;
+  const now = performance.now();
+  const span = now - perf.since;
+  if (span < 1000) return;
+  if (!perf.el) {
+    perf.el = document.createElement('div');
+    perf.el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99999;pointer-events:none;' +
+      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre';
+    document.body.appendChild(perf.el);
+  }
+  const n = Math.max(1, perf.frames);
+  const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
+  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
+  perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}\nms/frame: ${parts}`;
+  perf.sec = {};
+  perf.frames = 0;
+  perf.worst = 0;
+  perf.since = now;
+}
+
 function gameLoop(timestamp) {
+  perfFrameStart();
   if (gamePaused) {
     requestAnimationFrame(gameLoop);
     return;
@@ -6963,6 +7047,7 @@ function gameLoop(timestamp) {
     updateFollowCamera(dt);
   }
   syncCameraPanel();
+  perfMark('sim');
   if (atlas.open) {
     setGroundVisible(false);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -6983,6 +7068,7 @@ function gameLoop(timestamp) {
   // different poses of it, so the ground is always the same renderer.
   setGroundVisible(true);
   const air = drawChaseGround(geoCanvasTransform ? overlay : null);
+  perfMark('ground');
   if (geoCanvasTransform) {
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
@@ -7010,7 +7096,7 @@ function gameLoop(timestamp) {
     // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
     const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
     const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
-    if (shoreA > 0.01) {
+    if (shoreA > 0.01 && !SKIP_SHORE) {
       ctx.save();
       ctx.globalAlpha *= shoreA;
       drawChaseShore(ctx, camNow, shoreFrame);
@@ -7019,6 +7105,7 @@ function gameLoop(timestamp) {
     if (!air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
+  perfMark('city');
 
   if (intro) {
     ctx.save();
@@ -7042,8 +7129,11 @@ function gameLoop(timestamp) {
     drawIdealLine();
     drawTrackRacingLines();
     drawTrack();
+    perfMark('lines');
     drawWake();
+    perfMark('wake');
     drawBoards();
+    perfMark('boards');
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -7054,6 +7144,8 @@ function gameLoop(timestamp) {
     drawZoomHint();
     ctx.restore();
   }
+  perfMark('hud');
+  perfShow();
 
   requestAnimationFrame(gameLoop);
 }
