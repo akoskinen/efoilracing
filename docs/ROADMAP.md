@@ -80,8 +80,17 @@ The ride part is the follow camera driven along a path. Since the milestone belo
 ### Other globe limits worth knowing
 
 - The globe camera now comes down to about 13 m (`NEAREST` in `globe.js`), not 1.02 earth radii (127 km). Every tile sits on the unit sphere and is drawn coarse to fine with no depth test (`renderOrder` is the zoom) and back faces culled, so a finer tile always covers the coarser one and the far side never paints over. Each tile's vertices are stored relative to its own centre to keep float precision at a few km. The ocean sphere at radius 0.94 is drawn first. `unprojectLatLng` uses the stable near root and `projectLatLng` only rejects points behind the eye; both used to give up below a few km.
-- Mercator imagery stops near ±85°. Each polar tile adds a flat fan to the pole using one rim texel, so the Arctic and Antarctic are a solid colour wedge, not a photo. That is acceptable until the camera is actually over the pole.
-- Drag follows the pointer, and a flick keeps the earth turning (`throwVelocity` / `coastView` in `globe.js`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
+- Mercator imagery stops near ±85°. Each polar tile closes the pole with streaks of its own edge colour, and one cap per pole (`polarCap`) fades in over them from 85.05° to 86.6° in the average colour of the z=2 tiles' edge row. The pole is one even surface, not a photo, and no longer a pinwheel of wedges. The view itself stops at ±85° latitude.
+- The view's `zoom` is a Web Mercator zoom, which means a lower camera at higher latitudes. Anything that moves the view's latitude keeps the camera's height instead (`zoomAtLat`), and the zoom floor is the farthest camera height (`farthestZoom`), not `GLOBE_ZOOM_MIN`. Before this, turning the earth toward a pole zoomed in.
+
+### Globe gestures (12 December 2026, waiting for Antti's check on iPad and iPhone)
+
+- Pointer events alone drive the globe. On iPad and iPhone the touch-event handler (`touchControls.handleAtlasTouch`) also ran and rewrote `atlas.pointers` with touch ids, so panning and pinching stalled whenever it won the race. It now only runs in a browser without pointer events.
+- Gestures hold the ground, like Google Earth. One finger keeps the earth point it went down on under it (`placeAt` in `globe.js`). Two fingers keep the point between them under their midpoint while the spread sets the zoom, so a pinch pans and zooms at once. A finger landing or lifting restarts the gesture from where things are (`atlasGrabStart`), so lifting one finger of a pinch keeps panning. When the point cannot follow (off the earth, or round the limb), the earth turns by the finger's movement and picks up a new anchor.
+- The racing-thumb check (`contactsAreViewPinch`, both fingers in the middle half of the screen) no longer applies to the globe. It still separates a pinch from two thumbs in the ride.
+- A finger whose lift was never seen is dropped when the next gesture's first finger lands (`isPrimary`), and a lift is always forgotten even with the globe closed.
+- A flick keeps the earth turning (`throwVelocity` / `coastView`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
+- At most 4 new tile textures go to the GPU per frame (`UPLOADS_PER_FRAME` in `globe.js`), coarse first, and tile images are decoded (`img.decode()`) before they count as loaded. A pinch across a zoom level used to receive dozens of tiles in one frame and Safari decoded and uploaded them all at once, which froze the gesture.
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
 
 ## Milestone: one camera, board at real size

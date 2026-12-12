@@ -62,6 +62,16 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
 - R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
 
+## Just landed: globe gestures (waiting for Antti's check on iPad and iPhone)
+
+Details are in the roadmap under "Globe gestures".
+
+- Turning the earth toward a pole no longer zooms in. The camera keeps its height (`zoomAtLat`), and the zoom floor is the farthest camera height.
+- Panning and pinching stalled on touch because a second, touch-event handler rewrote the same finger list. Pointer events alone drive the globe now.
+- One finger holds the ground under it, two fingers hold the point between them and zoom, and lifting one finger of a pinch keeps panning.
+- New tiles reach the GPU four per frame and are decoded first, so a pinch across a zoom level does not freeze.
+- The pole is one soft cap in the imagery's edge colour instead of a pinwheel.
+
 ## How to work
 
 - One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.

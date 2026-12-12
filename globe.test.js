@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cameraDistance, clusterPlaces, coastView, dragView, fitClusterZoom, placeSpanM,
-  projectLatLng, throwVelocity, tilesForView, unprojectLatLng, zoomAbout
+  clampViewZoom, farthestZoom, placeAt, projectLatLng, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
 } from './globe.js';
 
 function nearly(actual, expected, digits = 2) {
@@ -127,4 +127,49 @@ test('fitting a spread-out group zooms in until they sit inside the view', () =>
     assert.equal(s.front, true);
     assert.ok(Math.hypot(s.x - 500, s.y - 400) < 360, Math.hypot(s.x - 500, s.y - 400));
   }
+});
+
+test('turning the earth toward a pole keeps the camera at the same height', () => {
+  const H = 900;
+  for (const zoom of [3.2, 5, 9]) {
+    let view = { lat: 10, lng: 20, zoom };
+    const start = cameraDistance(view.zoom, view.lat, H);
+    for (let i = 0; i < 20000 && view.lat < 70; i++) view = dragView(view, 0, 60, H);
+    assert.ok(view.lat >= 70, `reached ${view.lat}`);
+    const end = cameraDistance(view.zoom, view.lat, H);
+    assert.ok(Math.abs(end - start) / (start - 1) < 1e-6, `height ${start} -> ${end} at zoom ${zoom}`);
+  }
+});
+
+test('the farthest view is as far out over a pole as over the equator', () => {
+  const H = 900;
+  const eq = cameraDistance(clampViewZoom(0, 0, H), 0, H);
+  const north = cameraDistance(clampViewZoom(0, 80, H), 80, H);
+  assert.ok(Math.abs(eq - north) < 1e-6, `${eq} vs ${north}`);
+  assert.ok(Math.abs(zoomAtLat(5, 0, 60) - (5 - 1)) < 1e-9);
+});
+
+test('a finger keeps the ground it went down on under it, far out and close in', () => {
+  const W = 1180, H = 820;
+  for (const zoom of [farthestZoom(30, H) + 0.2, 6, 14]) {
+    const view = { lat: 30, lng: 10, zoom };
+    const anchor = unprojectLatLng(560, 380, view, W, H);
+    assert.ok(anchor);
+    const r = placeAt(view, anchor, 640, 300, view.zoom, W, H);
+    assert.ok(r.err < 1, `misses by ${r.err} at zoom ${zoom}`);
+    const p = projectLatLng(anchor.lat, anchor.lng, r.view, W, H);
+    assert.ok(Math.hypot(p.x - 640, p.y - 300) < 1);
+    const before = cameraDistance(view.zoom, view.lat, H);
+    const after = cameraDistance(r.view.zoom, r.view.lat, H);
+    assert.ok(Math.abs(after - before) / (before - 1) < 1e-6, 'same height');
+  }
+});
+
+test('two fingers zoom and pan about the point between them', () => {
+  const W = 1180, H = 820;
+  const view = { lat: 61, lng: 24, zoom: 7 };
+  const anchor = unprojectLatLng(500, 420, view, W, H);
+  const r = placeAt(view, anchor, 620, 360, 8.5, W, H);
+  assert.ok(r.err < 1, `misses by ${r.err}`);
+  assert.ok(Math.abs(r.view.zoom - zoomAtLat(8.5, view.lat, r.view.lat)) < 1e-9);
 });

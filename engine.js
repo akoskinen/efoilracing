@@ -24,8 +24,8 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import {
-  clampViewZoom, clampZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
-  projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
+  clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
@@ -472,9 +472,16 @@ function pumpGeoTileQueue() {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      best.img = img;
-      best.status = 'ok';
-      pumpGeoTileQueue();
+      const ready = () => {
+        best.img = img;
+        best.status = 'ok';
+        pumpGeoTileQueue();
+      };
+      // Decode off the main thread before anyone draws it. Safari otherwise
+      // decodes on first use, in the frame, and a burst of new tiles stalls
+      // a pinch on the globe or a pan in the ride.
+      if (typeof img.decode === 'function') img.decode().then(ready, ready);
+      else ready();
     };
     img.onerror = () => {
       best.status = 'error';
@@ -1263,8 +1270,8 @@ const atlas = {
   raceOffer: null,
   raceDismissed: null,
   pointers: new Map(),
-  pinchStartDist: 0,
-  pinchFired: false,
+  grab: null,
+  multiTouch: false,
   tap: null
 };
 
@@ -1472,8 +1479,8 @@ function atlasChromeTarget(el) {
 
 function resetAtlasPointers() {
   atlas.pointers.clear();
-  atlas.pinchStartDist = 0;
-  atlas.pinchFired = false;
+  atlas.grab = null;
+  atlas.multiTouch = false;
   atlas.tap = null;
 }
 
@@ -1502,25 +1509,85 @@ function contactsAreViewPinch(points) {
   return true;
 }
 
-function handleAtlasPinch() {
-  const pts = [...atlas.pointers.values()];
-  if (!contactsAreViewPinch(pts)) return;
-  const cd = atlasPointerCenterAndDist();
-  if (cd.dist < 8) return;
-  if (!(atlas.pinchStartDist > 8) || atlas.pinchZoom0 == null) {
-    atlas.pinchStartDist = cd.dist;
-    atlas.pinchZoom0 = atlas.view.zoom;
+// Globe gestures work like Google Earth. One finger holds the ground point
+// it went down on under it. Two fingers hold the point between them, so they
+// pan and zoom at once. Whenever a finger lands or lifts, the gesture starts
+// again from where things are, so going from two fingers to one keeps
+// panning instead of stopping.
+function atlasContactsBitmap() {
+  return [...atlas.pointers.values()].slice(0, 2).map(p => atlasBitmapPoint(p.x, p.y));
+}
+
+function atlasGrabStart() {
+  atlas.grab = null;
+  if (atlas.globe === false) return;
+  const pts = atlasContactsBitmap();
+  if (!pts.length) return;
+  const w = canvas.width, h = canvas.height;
+  if (pts.length === 1) {
+    const p = pts[0];
+    atlas.grab = { n: 1, anchor: unprojectLatLng(p.x, p.y, atlas.view, w, h), last: p };
+    atlas.dragTrail = [p];
     return;
   }
-  // Spread (pinch out) zooms in, a pinch zooms out, toward the fingers.
+  const [a, b] = pts;
+  const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  atlas.grab = {
+    n: 2,
+    anchor: unprojectLatLng(c.x, c.y, atlas.view, w, h),
+    last: c,
+    dist0: Math.max(8, Math.hypot(a.x - b.x, a.y - b.y)),
+    zoom0: atlas.view.zoom,
+    lat0: atlas.view.lat
+  };
+  atlas.dragTrail = [];
+}
+
+// Hold `anchor` under screen point p at this zoom. Off the earth, or when the
+// point cannot follow (it would have to come round from behind), turn the
+// earth by the finger's movement instead and pick up a new anchor.
+function atlasHoldGround(g, p, zoom) {
+  const w = canvas.width, h = canvas.height;
+  if (g.anchor) {
+    const r = placeAt(atlas.view, g.anchor, p.x, p.y, zoom, w, h);
+    if (r.err < 3) {
+      atlas.view = r.view;
+      return;
+    }
+  }
+  let v = zoom === atlas.view.zoom ? atlas.view : zoomAbout(atlas.view, p.x, p.y, zoom, w, h);
+  v = dragView(v, p.x - g.last.x, p.y - g.last.y, h);
+  atlas.view = v;
+  g.anchor = unprojectLatLng(p.x, p.y, v, w, h);
+}
+
+function atlasGrabMove() {
+  const g = atlas.grab;
+  if (!g) return;
+  const pts = atlasContactsBitmap();
+  if (pts.length !== g.n) {
+    atlasGrabStart();
+    return;
+  }
   atlas.anim = null;
   atlas.spin = null;
-  const rect = canvas.getBoundingClientRect();
-  const sx = (cd.x - rect.left) * (canvas.width / Math.max(1, rect.width));
-  const sy = (cd.y - rect.top) * (canvas.height / Math.max(1, rect.height));
-  const zoom = clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist));
-  const base = atlas.pinchView || atlas.view;
-  atlas.view = zoomAbout(base, sx, sy, zoom, canvas.width, canvas.height);
+  if (g.n === 1) {
+    const p = pts[0];
+    atlasHoldGround(g, p, atlas.view.zoom);
+    g.last = p;
+    atlas.dragTrail.push(p);
+    const cutoff = performance.now() - 140;
+    atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
+    return;
+  }
+  const [a, b] = pts;
+  const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, t: performance.now() };
+  const dist = Math.max(8, Math.hypot(a.x - b.x, a.y - b.y));
+  // Spread (pinch out) zooms in, a pinch zooms out. The zoom is a height,
+  // fixed when the fingers landed, so panning north mid-pinch does not drift.
+  const zoom = zoomAtLat(g.zoom0 + Math.log2(dist / g.dist0), g.lat0, atlas.view.lat);
+  atlasHoldGround(g, c, zoom);
+  g.last = c;
 }
 
 function closeAtlasCards() {
@@ -2569,23 +2636,21 @@ function onAtlasPointerDown(e) {
   if (atlasEls.confirm.classList.contains('open')) return;
   if (atlasChromeTarget(e.target)) return;
   e.preventDefault();
+  // The first finger of a new gesture. Anything still listed is a finger
+  // whose lift was never seen (it lifted on a card, or while a flight ran),
+  // and it would turn this drag into a pinch with a ghost.
+  if (e.isPrimary) resetAtlasPointers();
   atlas.usedTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
   atlas.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  atlas.spin = null;
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
-    atlas.spin = null;
-    const cd = atlasPointerCenterAndDist();
-    atlas.pinchStartDist = cd.dist;
-    atlas.pinchZoom0 = atlas.view.zoom;
-    atlas.pinchView = { ...atlas.view };
-    atlas.pinchFired = false;
-    return;
+    atlas.multiTouch = true;
+  } else {
+    atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
   }
-  atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
-  atlas.dragLast = { x: e.clientX, y: e.clientY };
-  atlas.dragTrail = [atlasBitmapPoint(e.clientX, e.clientY)];
-  atlas.spin = null;
+  atlasGrabStart();
 }
 
 function atlasBitmapPoint(clientX, clientY) {
@@ -2606,49 +2671,35 @@ function onAtlasPointerMove(e) {
   atlas.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
-    handleAtlasPinch();
+    atlasGrabMove();
     return;
   }
-  if (atlas.tap && atlas.tap.id === e.pointerId) {
-    const d = Math.hypot(e.clientX - atlas.tap.x, e.clientY - atlas.tap.y);
-    if (d > 8) {
-      atlas.tap.moved = true;
-      // The click that follows a drag must not pick a marker or leave the globe.
-      atlas.ignoreClickUntil = performance.now() + 700;
-    }
-    if (atlas.tap.moved && atlas.globe !== false) {
-      const rect = canvas.getBoundingClientRect();
-      const prev = atlas.dragLast || { x: e.clientX, y: e.clientY };
-      const dx = (e.clientX - prev.x) * (canvas.width / Math.max(1, rect.width));
-      const dy = (e.clientY - prev.y) * (canvas.height / Math.max(1, rect.height));
-      atlas.dragLast = { x: e.clientX, y: e.clientY };
-      if (dx || dy) {
-        atlas.anim = null;
-        atlas.spin = null;
-        atlas.view = dragView(atlas.view, dx, dy, canvas.height);
-        atlas.dragTrail.push(atlasBitmapPoint(e.clientX, e.clientY));
-        const cutoff = performance.now() - 140;
-        atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
-      }
-    }
-  } else if (e.pointerType !== 'touch') {
-    onAtlasMove(e);
+  const tap = atlas.tap;
+  if (tap && !tap.moved) {
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) return;
+    tap.moved = true;
+    // The click that follows a drag must not pick a marker or leave the globe.
+    atlas.ignoreClickUntil = performance.now() + 700;
   }
+  atlasGrabMove();
 }
 
 function onAtlasPointerUp(e) {
-  if (!atlas.open) return;
+  // Always forget the finger, even with the globe closed, or it haunts the
+  // next gesture as a second contact.
+  const known = atlas.pointers.delete(e.pointerId);
+  if (!atlas.open || !known) return;
   const tap = atlas.tap;
-  const wasTap = tap && tap.id === e.pointerId && !tap.moved && atlas.pointers.size <= 1 && !atlas.pinchFired;
-  atlas.pointers.delete(e.pointerId);
-  if (atlas.pointers.size < 2) {
-    atlas.pinchStartDist = 0;
-    atlas.pinchZoom0 = null;
-    atlas.pinchView = null;
-    atlas.pinchFired = false;
+  const wasTap = tap && tap.id === e.pointerId && !tap.moved && !atlas.multiTouch;
+  const g = atlas.grab;
+  if (atlas.pointers.size) {
+    // A finger lifted from a pinch: the other one carries on panning.
+    atlasGrabStart();
+    return;
   }
-  if (!atlas.pointers.size) atlas.dragLast = null;
-  if (tap && tap.moved && atlas.globe !== false) {
+  atlas.grab = null;
+  atlas.multiTouch = false;
+  if (g && g.n === 1 && !wasTap && atlas.globe !== false) {
     const flung = throwVelocity(atlas.dragTrail);
     if (flung) atlas.spin = { ...flung, t: performance.now() };
   }
@@ -2663,7 +2714,7 @@ function onAtlasPointerUp(e) {
   } else if (tap && tap.moved) {
     atlas.ignoreClickUntil = performance.now() + 700;
   }
-  if (tap && tap.id === e.pointerId) atlas.tap = null;
+  atlas.tap = null;
 }
 
 function bindChromeTap(el, fn) {
@@ -7511,9 +7562,15 @@ const touchControls = {
         }
     },
 
+    // Touch events drive the globe only in a browser without pointer
+    // events. Where both exist (every iPad and iPhone), the pointer handlers
+    // own the globe: this path used to rewrite the same finger list with
+    // touch ids, and panning and pinching stalled whenever it won the race.
     handleAtlasTouch(e) {
+        if (typeof PointerEvent !== 'undefined') return;
         if (atlasEls.confirm.classList.contains('open')) return;
         atlas.usedTouch = true;
+        const before = atlas.pointers.size;
         atlas.pointers.clear();
         for (let i = 0; i < e.touches.length; i++) {
             const t = e.touches[i];
@@ -7521,36 +7578,33 @@ const touchControls = {
         }
         if (e.touches.length >= 2) {
             atlas.tap = null;
-            handleAtlasPinch();
-            return;
-        }
-        if (e.type === 'touchstart' && e.touches.length === 1) {
+            atlas.multiTouch = true;
+        } else if (e.type === 'touchstart' && e.touches.length === 1) {
             const t = e.touches[0];
             atlas.tap = { id: t.identifier, x: t.clientX, y: t.clientY, moved: false };
-            atlas.pinchStartDist = 0;
-            atlas.pinchFired = false;
-            return;
-        }
-        if (atlas.tap && e.touches.length === 1) {
+        } else if (atlas.tap && e.touches.length === 1) {
             const t = e.touches[0];
-            if (Math.hypot(t.clientX - atlas.tap.x, t.clientY - atlas.tap.y) > 16) {
-                atlas.tap.moved = true;
-            }
+            if (Math.hypot(t.clientX - atlas.tap.x, t.clientY - atlas.tap.y) > 8) atlas.tap.moved = true;
         }
+        if (e.type === 'touchstart' || atlas.pointers.size !== before) atlasGrabStart();
+        else if (!atlas.tap || atlas.tap.moved) atlasGrabMove();
     },
 
     handleAtlasTouchEnd(e) {
+        if (typeof PointerEvent !== 'undefined') return;
         const tap = atlas.tap;
         for (let i = 0; i < e.changedTouches.length; i++) {
             atlas.pointers.delete(e.changedTouches[i].identifier);
         }
-        if (e.touches.length < 2) {
-            atlas.pinchStartDist = 0;
-            atlas.pinchFired = false;
+        const endedTap = tap && e.touches.length === 0 && !tap.moved && !atlas.multiTouch;
+        if (e.touches.length) {
+            atlasGrabStart();
+            return;
         }
-        const endedTap = tap && e.touches.length === 0 && !tap.moved && !atlas.pinchFired;
+        atlas.grab = null;
+        atlas.multiTouch = false;
         if (endedTap) onAtlasTap(tap.x, tap.y);
-        if (e.touches.length === 0) atlas.tap = null;
+        atlas.tap = null;
     },
 
     getZone(x, y) {
