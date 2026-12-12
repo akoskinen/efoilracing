@@ -3,7 +3,7 @@
 // Positions are camera-relative so city-scale mercator pixels stay precise.
 ////////////////////////////////////////////////////////////
 
-import { depthAt, viewDepth } from './chaseCam.js';
+import { viewDepth } from './chaseCam.js';
 import { AIR_GLSL } from './chaseAir.js';
 
 const VERT = `
@@ -27,11 +27,16 @@ void main() {
   float vx = dot(d, u_r3);
   float vu = dot(d, u_u3);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
-  float sx = u_view.x * 0.5 + u_focal * vx / vd;
-  float sy = u_view.y * 0.5 - u_focal * vu / vd;
-  float clipX = (sx / u_view.x) * 2.0 - 1.0;
-  float clipY = 1.0 - (sy / u_view.y) * 2.0;
-  gl_Position = vec4(clipX * vd, clipY * vd, 0.0, vd);
+  // Same projection as before, written without dividing by the depth, so
+  // the GPU clips a tile that reaches behind the eye exactly (z >= -w is
+  // vd >= NEAR). The CPU used to split such tiles up to six levels deep.
+  const float NEAR = 1.0;
+  gl_Position = vec4(
+    2.0 * u_focal * vx / u_view.x,
+    2.0 * u_focal * vu / u_view.y,
+    vd - 2.0 * NEAR,
+    vd
+  );
   v_uv = a_uv;
   v_delta = dl;
 }
@@ -386,77 +391,35 @@ export function createGroundRenderer(canvas) {
   };
 }
 
-/** Split a tile until every corner is in front of the camera. */
+/**
+ * One quad per tile, far to near. Tiles that reach behind the eye are kept
+ * whole: the shader clips them on the GPU. Only tiles entirely behind the
+ * eye are dropped.
+ */
 export function groundQuads(camera, blits) {
   const out = [];
-  const near = 2;
-  function push(img, dest, u0, v0, u1, v1, level, behind) {
+  for (const b of blits) {
+    const d = b.dest;
     const pts = [
-      { x: dest.x, y: dest.y, u: u0, v: v0 },
-      { x: dest.x + dest.w, y: dest.y, u: u1, v: v0 },
-      { x: dest.x + dest.w, y: dest.y + dest.h, u: u1, v: v1 },
-      { x: dest.x, y: dest.y + dest.h, u: u0, v: v1 }
+      { x: d.x, y: d.y, u: b.u0, v: b.v0 },
+      { x: d.x + d.w, y: d.y, u: b.u1, v: b.v0 },
+      { x: d.x + d.w, y: d.y + d.h, u: b.u1, v: b.v1 },
+      { x: d.x, y: d.y + d.h, u: b.u0, v: b.v1 }
     ];
-    const depths = pts.map(p => viewDepth(camera, p.x, p.y));
-    if (depths.every(d => d > near)) {
-      // Backdrop tiles span the sharp view too. Sort them behind so the
-      // higher zoom paints over them and only the empty horizon shows through.
-      out.push({ img, pts, depth: behind ? 1e9 : Math.min(...depths), behind: !!behind });
-      return;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of pts) {
+      const dd = viewDepth(camera, p.x, p.y);
+      if (dd < lo) lo = dd;
+      if (dd > hi) hi = dd;
     }
-    if (depths.every(d => d <= near) || level >= 6) return;
-    const hw = dest.w / 2;
-    const hh = dest.h / 2;
-    const mu = (u0 + u1) / 2;
-    const mv = (v0 + v1) / 2;
-    const mx = dest.x + hw;
-    const my = dest.y + hh;
-    push(img, { x: dest.x, y: dest.y, w: hw, h: hh }, u0, v0, mu, mv, level + 1, behind);
-    push(img, { x: mx, y: dest.y, w: hw, h: hh }, mu, v0, u1, mv, level + 1, behind);
-    push(img, { x: dest.x, y: my, w: hw, h: hh }, u0, mv, mu, v1, level + 1, behind);
-    push(img, { x: mx, y: my, w: hw, h: hh }, mu, mv, u1, v1, level + 1, behind);
+    if (hi <= 0) continue;
+    // Backdrop tiles span the sharp view too. Sort them behind so the
+    // higher zoom paints over them and only the empty horizon shows through.
+    out.push({ img: b.img, pts, depth: b.behind ? 1e9 : lo, behind: !!b.behind });
   }
-  for (const b of blits) push(b.img, b.dest, b.u0, b.v0, b.u1, b.v1, 0, !!b.behind);
-  out.sort((a, b) => b.depth - a.depth);
+  out.sort((a, c) => c.depth - a.depth);
   return out;
-}
-
-function mixFront(a, b, near) {
-  const t = (near - a.d) / ((b.d - a.d) || 1);
-  const p = a.p;
-  const q = b.p;
-  return {
-    x: p.x + (q.x - p.x) * t,
-    y: p.y + (q.y - p.y) * t,
-    z: (p.z || 0) + ((q.z || 0) - (p.z || 0)) * t,
-    u: p.u + (q.u - p.u) * t,
-    v: p.v + (q.v - p.v) * t
-  };
-}
-
-/** Keep the part of a triangle that sits in front of the camera. */
-function emitClipped(camera, soup, a, b, c) {
-  const near = 1.5;
-  const src = [a, b, c].map(p => ({ p, d: depthAt(camera, p.x, p.y, p.z || 0) }));
-  if (src.every(s => s.d <= near)) return;
-  let poly;
-  if (src.every(s => s.d > near)) poly = [a, b, c];
-  else {
-    poly = [];
-    for (let i = 0; i < src.length; i++) {
-      const s = src[i];
-      const t = src[(i + 1) % src.length];
-      const sin = s.d > near;
-      const tin = t.d > near;
-      if (sin && tin) poly.push(t.p);
-      else if (sin && !tin) poly.push(mixFront(s, t, near));
-      else if (!sin && tin) {
-        poly.push(mixFront(s, t, near));
-        poly.push(t.p);
-      }
-    }
-  }
-  for (let i = 1; i < poly.length - 1; i++) soup.push(poly[0], poly[i], poly[i + 1]);
 }
 
 function atSeaLevel(a, b) {
@@ -473,7 +436,7 @@ function atSeaLevel(a, b) {
 }
 
 /** Split a triangle on the waterline so the sea stays a flat plane. */
-function emitBankTri(camera, soup, a, b, c, clip) {
+function emitBankTri(soup, a, b, c) {
   const tri = [a, b, c];
   const land = [];
   const water = [];
@@ -491,10 +454,7 @@ function emitBankTri(camera, soup, a, b, c, clip) {
     }
   }
   const fan = (poly) => {
-    for (let i = 1; i < poly.length - 1; i++) {
-      if (clip) emitClipped(camera, soup, poly[0], poly[i], poly[i + 1]);
-      else soup.push(poly[0], poly[i], poly[i + 1]);
-    }
+    for (let i = 1; i < poly.length - 1; i++) soup.push(poly[0], poly[i], poly[i + 1]);
   };
   fan(water);
   fan(land);
@@ -513,32 +473,36 @@ function corner(p, u, v) {
  * A cache for liftGroundQuads. The land does not move, so a tile's lifted
  * grid is the same every frame: without the cache every land tile looked up
  * hundreds of heights per frame, about 10 ms on a fast Mac and far more on
- * a phone. Make a new one when the land field or the course changes.
+ * a phone. Make a new one when the land field, the course or ppm changes.
  */
 export function createLiftCache() {
   return { frame: 0, map: new Map() };
 }
 
-function liftKey(q, ppm) {
+// New tiles lifted per frame. The rest stay flat a frame or two longer, so a
+// turn into fresh land cannot stall a frame on a slow device.
+const LIFTS_PER_FRAME = 4;
+
+function liftKey(q) {
+  // A tile, or the part of a parent tile standing in for it: the image plus
+  // its two opposite corners and texture window identify it.
   const p = q.pts;
-  let k = `${q.behind ? 1 : 0}|${ppm.toFixed(5)}`;
-  for (let i = 0; i < 4; i++) {
-    k += `|${p[i].x.toFixed(2)},${p[i].y.toFixed(2)},${p[i].u.toFixed(5)},${p[i].v.toFixed(5)}`;
-  }
-  return k;
+  return `${q.behind ? 1 : 0}|${Math.round(p[0].x * 64)}|${Math.round(p[0].y * 64)}|${Math.round(p[2].x * 64)}|${Math.round(p[2].y * 64)}|${Math.round(p[0].u * 4096)}|${Math.round(p[0].v * 4096)}|${Math.round(p[2].u * 4096)}|${Math.round(p[2].v * 4096)}`;
 }
 
 /**
- * Break in-front tiles into a few-metre grid and lift the land side.
+ * Break tiles into a few-metre grid and lift the land side.
  * `heightAt(x, y)` is metres above the water at a world pixel.
  * Water samples stay at 0, so the sea in the photo stays flat.
- * With `cache` (createLiftCache) each tile is lifted once; tiles that need
- * no clipping come back with `still: true` and the same `pts` array every
- * frame, which the ground renderer keeps on the GPU.
+ * The triangles do not depend on the camera (the GPU clips at the eye).
+ * With `cache` (createLiftCache) each tile is lifted once and comes back with
+ * `still: true` and the same `pts` array every frame, which the ground
+ * renderer keeps on the GPU.
  */
 export function liftGroundQuads(camera, quads, ppm, heightAt, cache) {
   if (!camera || !heightAt || !(ppm > 0)) return quads;
   const out = [];
+  let budget = cache ? LIFTS_PER_FRAME : Infinity;
   if (cache) cache.frame++;
   for (const q of quads) {
     const p = q.pts;
@@ -546,7 +510,6 @@ export function liftGroundQuads(camera, quads, ppm, heightAt, cache) {
       out.push(q);
       continue;
     }
-    const clip = !q.behind && q.depth < 500;
     let byImg = null;
     let key = null;
     if (cache) {
@@ -555,89 +518,81 @@ export function liftGroundQuads(camera, quads, ppm, heightAt, cache) {
         byImg = new Map();
         cache.map.set(q.img, byImg);
       }
-      key = liftKey(q, ppm);
-      const hit = byImg.get(key);
-      if (hit) {
-        hit.used = cache.frame;
-        if (!hit.tris) out.push(q);
-        else if (!clip) out.push({ img: q.img, pts: hit.tris, depth: q.depth, soup: true, behind: q.behind, still: true });
-        else {
-          const soup = [];
-          for (let i = 0; i < hit.tris.length; i += 3) {
-            emitClipped(camera, soup, hit.tris[i], hit.tris[i + 1], hit.tris[i + 2]);
-          }
-          if (soup.length >= 3) out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind });
-        }
+      key = liftKey(q);
+      const known = byImg.get(key);
+      if (known) {
+        known.used = cache.frame;
+        if (!known.tris) out.push(q);
+        else out.push({ img: q.img, pts: known.tris, depth: q.depth, soup: true, behind: q.behind, still: true });
         continue;
       }
-    }
-    const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
-    const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
-    const probeN = 8;
-    let hit = false;
-    let lo = Infinity;
-    let hi = 0;
-    for (let j = 0; j <= probeN; j++) {
-      for (let i = 0; i <= probeN; i++) {
-        const pt = corner(p, i / probeN, j / probeN);
-        const hgt = heightAt(pt.x, pt.y);
-        if (hgt > 0.08) hit = true;
-        if (hgt < lo) lo = hgt;
-        if (hgt > hi) hi = hgt;
+      if (budget <= 0) {
+        out.push(q);
+        continue;
       }
+      budget--;
     }
-    if (!hit) {
-      if (byImg) byImg.set(key, { tris: null, used: cache.frame });
-      out.push(q);
-      continue;
-    }
-    // A cliff needs the fine grid even on a distant tile, or the face
-    // becomes one ramp. Flat land keeps the coarser backdrop.
-    const steep = hi - lo > 18;
-    const stepM = (q.behind && !steep) ? 16 : 4;
-    const capN = q.behind ? (steep ? 20 : 12) : (steep ? 36 : 28);
-    const fine = Math.max(4, stepM * ppm);
-    const nx = Math.min(capN, Math.max(1, Math.ceil(across / fine)));
-    const ny = Math.min(capN, Math.max(1, Math.ceil(down / fine)));
-    const cols = nx + 1;
-    const rows = ny + 1;
-    const grid = new Array(cols * rows);
-    for (let j = 0; j < rows; j++) {
-      const v = ny === 0 ? 0 : j / ny;
-      for (let i = 0; i < cols; i++) {
-        const u = nx === 0 ? 0 : i / nx;
-        const pt = corner(p, u, v);
-        pt.h = heightAt(pt.x, pt.y);
-        if (pt.h < 0.05) pt.h = 0;
-        pt.z = pt.h * ppm;
-        grid[j * cols + i] = pt;
-      }
-    }
-    // Unclipped triangles go in the cache; the clip against the near plane
-    // depends on the camera and runs every frame for the close tiles only.
-    const tris = [];
-    for (let j = 0; j < ny; j++) {
-      for (let i = 0; i < nx; i++) {
-        const a = grid[j * cols + i];
-        const b = grid[j * cols + i + 1];
-        const c = grid[(j + 1) * cols + i + 1];
-        const d = grid[(j + 1) * cols + i];
-        emitBankTri(camera, tris, a, b, c, false);
-        emitBankTri(camera, tris, a, c, d, false);
-      }
-    }
-    if (byImg) byImg.set(key, { tris: tris.length >= 3 ? tris : null, used: cache.frame });
-    let soup = tris;
-    if (clip) {
-      soup = [];
-      for (let i = 0; i < tris.length; i += 3) emitClipped(camera, soup, tris[i], tris[i + 1], tris[i + 2]);
-    }
-    if (soup.length >= 3) {
-      out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind, still: !!byImg && !clip });
-    }
+    const tris = liftTile(p, q.behind, ppm, heightAt);
+    if (byImg) byImg.set(key, { tris, used: cache.frame });
+    if (!tris) out.push(q);
+    else out.push({ img: q.img, pts: tris, depth: q.depth, soup: true, behind: q.behind, still: !!byImg });
   }
   if (cache && cache.frame % 120 === 0) forgetLifted(cache);
   return out;
+}
+
+/** The lifted triangles of one tile, or null when it has no land. */
+function liftTile(p, behind, ppm, heightAt) {
+  const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
+  const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
+  const probeN = 8;
+  let hit = false;
+  let lo = Infinity;
+  let hi = 0;
+  for (let j = 0; j <= probeN; j++) {
+    for (let i = 0; i <= probeN; i++) {
+      const pt = corner(p, i / probeN, j / probeN);
+      const hgt = heightAt(pt.x, pt.y);
+      if (hgt > 0.08) hit = true;
+      if (hgt < lo) lo = hgt;
+      if (hgt > hi) hi = hgt;
+    }
+  }
+  if (!hit) return null;
+  // A cliff needs the fine grid even on a distant tile, or the face
+  // becomes one ramp. Flat land keeps the coarser backdrop.
+  const steep = hi - lo > 18;
+  const stepM = (behind && !steep) ? 16 : 4;
+  const capN = behind ? (steep ? 20 : 12) : (steep ? 36 : 28);
+  const fine = Math.max(4, stepM * ppm);
+  const nx = Math.min(capN, Math.max(1, Math.ceil(across / fine)));
+  const ny = Math.min(capN, Math.max(1, Math.ceil(down / fine)));
+  const cols = nx + 1;
+  const rows = ny + 1;
+  const grid = new Array(cols * rows);
+  for (let j = 0; j < rows; j++) {
+    const v = ny === 0 ? 0 : j / ny;
+    for (let i = 0; i < cols; i++) {
+      const u = nx === 0 ? 0 : i / nx;
+      const pt = corner(p, u, v);
+      pt.h = heightAt(pt.x, pt.y);
+      if (pt.h < 0.05) pt.h = 0;
+      pt.z = pt.h * ppm;
+      grid[j * cols + i] = pt;
+    }
+  }
+  const tris = [];
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = grid[j * cols + i];
+      const b = grid[j * cols + i + 1];
+      const c = grid[(j + 1) * cols + i + 1];
+      const d = grid[(j + 1) * cols + i];
+      emitBankTri(tris, a, b, c);
+      emitBankTri(tris, a, c, d);
+    }
+  }
+  return tris.length >= 3 ? tris : null;
 }
 
 /** Drop lifted tiles that have not been drawn for a few seconds. */

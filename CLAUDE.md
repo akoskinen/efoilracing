@@ -72,6 +72,7 @@ Details are in the roadmap under "Globe gestures".
 - New tiles reach the GPU four per frame and are decoded first, so a pinch across a zoom level does not freeze.
 - The pole is one soft cap in the imagery's edge colour instead of a pinwheel.
 - The ride dropped frames on the iPhone. A frame made about 5,000 to 7,000 canvas `stroke()` calls, one per wake segment, crest and droplet ring, and blurred the board shadow with `ctx.filter`. `drawWake` now batches marks by colour, alpha and width (`setWakeInk`, `flushWakeBatch`), racing lines batch by width (`addWorldLineSegment`), and the shadow has no blur. A frame is now about 65 strokes. Keep new wake or line drawing on these batches: set the colour with `setWakeInk`, never `ctx.strokeStyle`, inside `drawWake`.
+- Courses with land round them (no city mesh) ran at 4 to 8 fps on Apple devices. The ground shader now lets the GPU clip tiles that reach behind the eye, so `groundQuads` draws one quad per tile instead of splitting them on the CPU, and the shore bank (`liftGroundQuads`) lifts each tile once into a cached, static GPU buffer. Do not reintroduce per-frame tile splitting or height lookups. The `?perf` meter shows `tiles` and `lift` for this.
 
 ## How to work
 
