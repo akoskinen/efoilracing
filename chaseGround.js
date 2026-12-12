@@ -182,11 +182,15 @@ export function createGroundRenderer(canvas) {
   const buf = gl.createBuffer();
   const texOf = new Map();
   let scratch = new Float32Array(6 * 5);
+  let frame = 0;
 
   function texture(img) {
-    let tex = texOf.get(img);
-    if (tex) return tex;
-    tex = gl.createTexture();
+    const known = texOf.get(img);
+    if (known) {
+      known.used = frame;
+      return known.tex;
+    }
+    const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     // v = 0 is the top of the image, which is the north edge of the tile.
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
@@ -195,15 +199,29 @@ export function createGroundRenderer(canvas) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-    texOf.set(img, tex);
+    texOf.set(img, { tex, used: frame });
     return tex;
   }
 
+  // Keep textures a while after they leave the view. This used to delete
+  // every texture not drawn this frame once there were 24 spare, so a tile
+  // that slipped off the edge in a turn was uploaded again a moment later.
+  // Now only the least recently drawn go, and only past a roomy spare.
+  const SPARE_TEXTURES = 96;
+  const KEEP_FRAMES = 240;
   function forgetUnused(live) {
-    if (texOf.size <= live.size + 24) return;
-    for (const [img, tex] of texOf) {
-      if (live.has(img)) continue;
-      gl.deleteTexture(tex);
+    if (texOf.size <= live.size + SPARE_TEXTURES) return;
+    // Past a hard cap the recently used ones go too, oldest first, so a long
+    // fast ride cannot pile up textures on a phone.
+    const full = texOf.size > live.size + 3 * SPARE_TEXTURES;
+    const old = [];
+    for (const [img, t] of texOf) {
+      if (!live.has(img) && (full || frame - t.used > KEEP_FRAMES)) old.push([img, t]);
+    }
+    old.sort((a, b) => a[1].used - b[1].used);
+    for (const [img, t] of old) {
+      if (texOf.size <= live.size + SPARE_TEXTURES) break;
+      gl.deleteTexture(t.tex);
       texOf.delete(img);
     }
   }
@@ -217,6 +235,7 @@ export function createGroundRenderer(canvas) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
+      frame++;
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);

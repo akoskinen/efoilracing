@@ -451,6 +451,23 @@ function requestGeoTile(z, x, y, priority) {
   return e;
 }
 
+// Tiles that have loaded but are not on the ground yet. Every new tile is a
+// texture upload in the ground renderer, and a fresh course or a quick turn
+// into new water used to land dozens in one frame: a visible hitch.
+const geoTilesFresh = [];
+const GROUND_TILES_PER_FRAME = 4;
+
+function promoteFreshTiles() {
+  let n = 0;
+  while (geoTilesFresh.length && n < GROUND_TILES_PER_FRAME) {
+    const e = geoTilesFresh.shift();
+    if (e.shown === false) {
+      e.shown = true;
+      n++;
+    }
+  }
+}
+
 // ?decode=0 skips the decode-before-use, to compare on a device (see ?perf).
 const DECODE_TILES = new URLSearchParams(location.search).get('decode') !== '0';
 
@@ -478,6 +495,10 @@ function pumpGeoTileQueue() {
       const ready = () => {
         best.img = img;
         best.status = 'ok';
+        // The ride's ground takes new tiles a few per frame (see
+        // promoteFreshTiles); until then the coarser tile under it shows.
+        best.shown = false;
+        geoTilesFresh.push(best);
         pumpGeoTileQueue();
       };
       // Decode off the main thread before anyone draws it. Safari otherwise
@@ -522,7 +543,7 @@ function tileWorldRect(z, x, y) {
 function cachedBlit(z, x, y, dest, u0, v0, u1, v1) {
   x = wrapTileX(x, z);
   const e = geoTileCache.get(geoTileKey(z, x, y));
-  if (!(e?.status === 'ok' && e.img)) return null;
+  if (!(e?.status === 'ok' && e.img && e.shown !== false)) return null;
   e.lastUsed = performance.now();
   return { img: e.img, dest, u0, v0, u1, v1 };
 }
@@ -6995,6 +7016,7 @@ function perfShow() {
 
 function gameLoop(timestamp) {
   perfFrameStart();
+  promoteFreshTiles();
   if (gamePaused) {
     requestAnimationFrame(gameLoop);
     return;

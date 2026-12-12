@@ -104,6 +104,10 @@ A ride frame is now about 65 strokes, at most about 90 in turns. To measure agai
 
 Safari drops a `lineTo` on an empty `Path2D` (Chrome treats it as a `moveTo`), so the first batch cut gaps into the wake in Safari only. Every run in a batch now starts with an explicit `moveTo`.
 
+The ground (`chaseGround.js`) had the globe's old problem: every tile that arrived went to the GPU in the same frame, and its texture cache deleted every texture not drawn this frame once it had 24 spare, so tiles at the edge of a turn were uploaded again and again. Loaded tiles now reach the ground at most `GROUND_TILES_PER_FRAME` (4) per frame through `promoteFreshTiles` (the coarser tile shows until then), and the cache keeps up to 96 spare textures for about 240 frames, least recently drawn first, with a hard cap at three times that.
+
+On the Mac, Safari runs the ride at 60 fps from `127.0.0.1` and from the LAN address alike (checked by Antti on 12 December 2026). The slow moments were single long frames while tiles arrived and in the heaviest rail-turn spray.
+
 To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, ground, city, lines, wake, boards, hud). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
 
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
