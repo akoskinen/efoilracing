@@ -5548,21 +5548,86 @@ function totalTrailDistance(trail){
   return d;
 }
 
+// Wakes, crests and droplet rings are thousands of short marks a frame.
+// One stroke() each was about 7,000 strokes, which a Mac shrugs off and an
+// iPhone does not. drawWake gathers them instead: marks of the same colour,
+// alpha (in WAKE_INK_STEPS steps) and width share one path and one stroke.
+// Inside one stroke the round ends of touching segments no longer stack
+// into brighter beads either.
+const WAKE_INK_STEPS = 40;
+const wakeInk = { rgb: '255,255,255', a: 1 };
+const wakeBatch = new Map();
+let wakeBatching = false;
+
+function setWakeInk(rgb, alpha) {
+  wakeInk.rgb = rgb;
+  wakeInk.a = alpha;
+}
+
+function wakeBucket(px) {
+  const q = Math.round(Math.max(0, Math.min(1, wakeInk.a)) * WAKE_INK_STEPS);
+  if (q <= 0) return null;
+  const w = Math.round(px * 4) / 4;
+  const key = `${wakeInk.rgb}|${q}|${w}`;
+  let b = wakeBatch.get(key);
+  if (!b) {
+    b = {
+      style: `rgba(${wakeInk.rgb},${(q / WAKE_INK_STEPS).toFixed(3)})`,
+      px: w,
+      path: new Path2D(),
+      lx: NaN,
+      ly: NaN
+    };
+    wakeBatch.set(key, b);
+  }
+  return b;
+}
+
+function beginWakeBatch() {
+  wakeBatch.clear();
+  wakeBatching = true;
+}
+
+function flushWakeBatch() {
+  wakeBatching = false;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const b of wakeBatch.values()) {
+    ctx.strokeStyle = b.style;
+    ctx.lineWidth = b.px;
+    ctx.stroke(b.path);
+  }
+  wakeBatch.clear();
+}
+
 function strokeSlimWake(x1, y1, x2, y2, px = 2) {
   // Screen pixels. Thickening this with distance, like the board, turned
   // the wake into a ribbon up close.
-  ctx.lineWidth = px;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
-  ctx.beginPath();
-  ctx.moveTo(seg[0].x, seg[0].y);
-  ctx.lineTo(seg[1].x, seg[1].y);
-  ctx.stroke();
+  const own = !wakeBatching;
+  if (own) beginWakeBatch();
+  const b = wakeBucket(px);
+  if (b) {
+    if (Math.abs(b.lx - seg[0].x) > 0.01 || Math.abs(b.ly - seg[0].y) > 0.01) b.path.moveTo(seg[0].x, seg[0].y);
+    b.path.lineTo(seg[1].x, seg[1].y);
+    b.lx = seg[1].x;
+    b.ly = seg[1].y;
+  }
+  if (own) flushWakeBatch();
+}
+
+function strokeWakeRing(x, y, r) {
+  const b = wakeBucket(1);
+  if (!b) return;
+  b.path.moveTo(x + r, y);
+  b.path.arc(x, y, r, 0, Math.PI * 2);
+  b.lx = NaN;
+  b.ly = NaN;
 }
 
 function drawWake(){
+  beginWakeBatch();
   // Draw player wake
   drawHullWake();
   drawRailRipple();
@@ -5571,7 +5636,7 @@ function drawWake(){
   if (wakeTrail.length >= 2) {
     const wash = (p, alpha) => {
       const water = 1 - (p.foil ?? 1);
-      ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
+      setWakeInk('255,255,255', alpha * (1 - water * 0.6));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
@@ -5597,7 +5662,7 @@ function drawWake(){
       const alpha = t;
       // Replay is the lap itself, so the trail is the rider's white wash.
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${alpha.toFixed(2)})`;
+      setWakeInk(wash, alpha);
       strokeSlimWake(ghostWakeTrail[i - 1].x, ghostWakeTrail[i - 1].y, ghostWakeTrail[i].x, ghostWakeTrail[i].y);
     }
   }
@@ -5609,7 +5674,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      setWakeInk(wash, 0.9 * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
     }
     for (let i = 1; i < ghostRailWake.length; i++) {
@@ -5619,12 +5684,13 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      setWakeInk(wash, 0.9 * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
   }
   const wash = ghostReplay ? '255,255,255' : '255,136,255';
   drawSprayMarks(ghostSpray, wash);
+  flushWakeBatch();
 }
 
 // A mast droplet lands as a small ring on the water. It fades out over a second.
@@ -5632,7 +5698,8 @@ function drawSprayMarks(cloud, rgb) {
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  ctx.lineWidth = 1;
+  const own = !wakeBatching;
+  if (own) beginWakeBatch();
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
     const fade = 1 - m.age;
@@ -5642,11 +5709,10 @@ function drawSprayMarks(cloud, rgb) {
     const metres = 0.07 + 0.2 * m.age;
     const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
     if (rad < 0.7) continue;
-    ctx.strokeStyle = `rgba(${rgb},${(0.5 * fade).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-    ctx.stroke();
+    setWakeInk(rgb, 0.5 * fade);
+    strokeWakeRing(p.x, p.y, rad);
   }
+  if (own) flushWakeBatch();
 }
 
 // A buoy disc drawn in world pixels on the water plane, clipped at the
@@ -6203,7 +6269,7 @@ function drawTipWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    ctx.strokeStyle = `rgba(255,255,255,${(0.9 * fade).toFixed(2)})`;
+    setWakeInk('255,255,255', 0.9 * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
   }
 }
@@ -6215,7 +6281,7 @@ function drawRailWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    ctx.strokeStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(2)})`;
+    setWakeInk('255,255,255', 0.95 * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
@@ -6247,7 +6313,7 @@ function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hu
         const p = offsetRight(s.x, s.y, s.h, off * side);
         const a = strength * (0.6 - band * 0.17);
         if (a < 0.02) continue;
-        ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+        setWakeInk('255,255,255', a);
         const l = len * (1 - band * 0.25);
         strokeSlimWake(p.x - cx * l * 0.5, p.y - cy * l * 0.5, p.x + cx * l * 0.5, p.y + cy * l * 0.5, 1.6);
       }
@@ -6256,7 +6322,7 @@ function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hu
     const wavelength = Math.max(1.2, 2 * Math.PI * s.v * s.v / 9.81);
     const crossing = Math.floor(s.atM / wavelength);
     if (lastCrossing !== null && crossing !== lastCrossing) {
-      ctx.strokeStyle = `rgba(255,255,255,${(strength * 0.4).toFixed(3)})`;
+      setWakeInk('255,255,255', strength * 0.4);
       let prev = null;
       for (let i = 0; i <= 8; i++) {
         const u = -1 + i / 4;
@@ -6502,7 +6568,9 @@ function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!o || !n || !s) return;
   const rise = Math.min(1, liftM / BOARD_LIFT_M);
   ctx.save();
-  ctx.filter = 'blur(3px)';
+  // No ctx.filter blur: Safari on iOS runs a canvas filter as an extra pass
+  // over the whole canvas, every frame, for every lifted board. The radial
+  // gradient already fades to nothing at the rim.
   ctx.translate(o.x, o.y);
   ctx.transform(s.x - o.x, s.y - o.y, n.x - o.x, n.y - o.y, 0, 0);
   const g = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
@@ -6687,6 +6755,8 @@ function introLineCameraFocus(intro) {
 
 function strokePolylineUntil(pts, untilLen) {
   if (pts.length < 2 || untilLen <= 0) return 0;
+  const base = ctx.lineWidth;
+  const buckets = new Map();
   let acc = 0;
   for (let i = 1; i < pts.length; i++) {
     const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -6699,11 +6769,41 @@ function strokePolylineUntil(pts, untilLen) {
       y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
       drawLen = untilLen - acc;
     }
-    strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
+    addWorldLineSegment(buckets, base, pts[i - 1].x, pts[i - 1].y, x2, y2);
     acc += drawLen;
     if (acc >= untilLen - 1e-6) break;
   }
+  strokeWorldLineBuckets(buckets, base);
   return acc;
+}
+
+// A racing line is hundreds of segments, each as wide as perspective makes
+// it there. Stroking them one by one was hundreds of strokes a frame on the
+// iPhone. Segments within 8% of the same width share one path instead.
+function addWorldLineSegment(buckets, base, x1, y1, x2, y2) {
+  const seg = projectGroundSegment(x1, y1, x2, y2);
+  if (!seg) return;
+  const [a, b] = seg;
+  const depth = Math.max(1, (a.depth + b.depth) * 0.5);
+  const w = Math.max(0.05, base * perspectiveFactor(depth));
+  const q = Math.round(Math.log(w) / Math.log(1.08));
+  let bucket = buckets.get(q);
+  if (!bucket) {
+    bucket = { w: 1.08 ** q, path: new Path2D(), lx: NaN, ly: NaN };
+    buckets.set(q, bucket);
+  }
+  if (Math.abs(bucket.lx - a.x) > 0.01 || Math.abs(bucket.ly - a.y) > 0.01) bucket.path.moveTo(a.x, a.y);
+  bucket.path.lineTo(b.x, b.y);
+  bucket.lx = b.x;
+  bucket.ly = b.y;
+}
+
+function strokeWorldLineBuckets(buckets, base) {
+  for (const bucket of buckets.values()) {
+    ctx.lineWidth = bucket.w;
+    ctx.stroke(bucket.path);
+  }
+  ctx.lineWidth = base;
 }
 
 function drawRacingLineArrowhead(x, y, angle, size) {

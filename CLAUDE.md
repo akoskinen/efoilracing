@@ -71,6 +71,7 @@ Details are in the roadmap under "Globe gestures".
 - One finger holds the ground under it, two fingers hold the point between them and zoom, and lifting one finger of a pinch keeps panning.
 - New tiles reach the GPU four per frame and are decoded first, so a pinch across a zoom level does not freeze.
 - The pole is one soft cap in the imagery's edge colour instead of a pinwheel.
+- The ride dropped frames on the iPhone. A frame made about 5,000 to 7,000 canvas `stroke()` calls, one per wake segment, crest and droplet ring, and blurred the board shadow with `ctx.filter`. `drawWake` now batches marks by colour, alpha and width (`setWakeInk`, `flushWakeBatch`), racing lines batch by width (`addWorldLineSegment`), and the shadow has no blur. A frame is now about 65 strokes. Keep new wake or line drawing on these batches: set the colour with `setWakeInk`, never `ctx.strokeStyle`, inside `drawWake`.
 
 ## How to work
 
