@@ -30,7 +30,7 @@ import {
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { drawChaseShore, elevationActive, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -6984,6 +6984,9 @@ const PERF_ARGS = new URLSearchParams(location.search);
 const PERF_ON = PERF_ARGS.has('perf');
 const SKIP_WAKE = PERF_ARGS.get('wake') === '0';
 const SKIP_SHORE = PERF_ARGS.get('shore') === '0';
+// shore=copy copies the city into the game canvas as before, for A/B.
+const SHORE_COPY = PERF_ARGS.get('shore') === 'copy';
+let shoreLayerShown = false;
 const perf = PERF_ON ? { sec: {}, frames: 0, worst: 0, last: 0, mark: 0, since: performance.now(), el: null } : null;
 
 function perfFrameStart() {
@@ -7015,7 +7018,7 @@ function perfShow() {
   }
   const n = Math.max(1, perf.frames);
   const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
-  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
+  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
   perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}\nms/frame: ${parts}`;
   perf.sec = {};
   perf.frames = 0;
@@ -7044,6 +7047,7 @@ function gameLoop(timestamp) {
 
   if (atlas.open) {
     setGroundVisible(false);
+    hideChaseShoreLayer();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     stepAtlas(timestamp);
@@ -7084,12 +7088,14 @@ function gameLoop(timestamp) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawAtlas();
+    hideChaseShoreLayer();
     requestAnimationFrame(gameLoop);
     return;
   }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  shoreLayerShown = false;
   const intro = rideIntroFrame;
   const reveal = rideOverlay;
   const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
@@ -7130,12 +7136,15 @@ function gameLoop(timestamp) {
     if (shoreA > 0.01 && !SKIP_SHORE) {
       ctx.save();
       ctx.globalAlpha *= shoreA;
-      drawChaseShore(ctx, camNow, shoreFrame);
+      shoreFrame.layer = !SHORE_COPY;
+      shoreFrame.alpha = shoreA;
+      shoreLayerShown = drawChaseShore(ctx, camNow, shoreFrame);
       ctx.restore();
     }
     if (!air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
+  if (!shoreLayerShown) hideChaseShoreLayer();
   perfMark('city');
 
   if (intro) {

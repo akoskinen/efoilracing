@@ -817,12 +817,43 @@ export function requestChaseShore(frame) {
   try { syncModel(frame); } catch (err) { console.warn('Chase shore', err); }
 }
 
-/** Draw the loaded shore into the game canvas. Safe to call every frame. */
+// The city's WebGL canvas can sit on screen as its own layer, between the
+// ground canvas and the game canvas. Copying it into the game canvas made
+// Safari on iPad wait every frame for the GPU to finish the whole city
+// (city 15 ms a frame); the browser composites a layer without waiting.
+let layerEl = null;
+
+function showLayer(el, above, alpha) {
+  if (layerEl !== el) {
+    if (layerEl) layerEl.remove();
+    layerEl = el;
+    el.id = 'shoreCanvas';
+    el.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;';
+  }
+  if (el.nextSibling !== above || el.parentNode !== above.parentNode) {
+    above.parentNode.insertBefore(el, above);
+  }
+  const a = String(Math.max(0, Math.min(1, alpha)));
+  if (el.style.opacity !== a) el.style.opacity = a;
+  if (el.style.display !== 'block') el.style.display = 'block';
+}
+
+/** Hide the city layer for a frame that does not draw it. */
+export function hideChaseShoreLayer() {
+  if (layerEl && layerEl.style.display !== 'none') layerEl.style.display = 'none';
+}
+
+/**
+ * Draw the loaded shore. Safe to call every frame. With `frame.layer` the
+ * city stays in its own canvas, placed just under `ctx.canvas` with opacity
+ * `frame.alpha`; without it, it is copied into `ctx`. Returns true when the
+ * city layer is showing.
+ */
 export function drawChaseShore(ctx, cam, frame) {
   requestChaseShore(frame);
-  if ((!ready && !realityMeshActive()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return;
+  if ((!ready && !realityMeshActive()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return false;
   const gl = setup();
-  if (!gl) return;
+  if (!gl) return false;
   const { renderer, scene, camera } = gl;
   const ppm = frame.ppm;
   // Wash and haze shared with the ground under the city (chaseAir.js).
@@ -844,7 +875,12 @@ export function drawChaseShore(ctx, cam, frame) {
   renderer.setViewport(0, 0, cam.viewW, cam.viewH);
   renderer.setScissorTest(false);
   renderer.render(scene, camera);
+  if (frame.layer) {
+    showLayer(renderer.domElement, ctx.canvas, frame.alpha == null ? 1 : frame.alpha);
+    return true;
+  }
   ctx.drawImage(renderer.domElement, 0, 0, cam.viewW, cam.viewH);
+  return false;
 }
 
 /** For the console: `(await import('./chaseShore.js')).chaseShoreDebug()`. */
