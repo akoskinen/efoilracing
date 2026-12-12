@@ -7,10 +7,10 @@ You are continuing Antti Koskinen's eFoil racing simulator. The previous session
 ```bash
 git checkout main
 git pull
-python3 -m http.server 8081 --bind 127.0.0.1
+python3 serve.py
 ```
 
-Open http://127.0.0.1:8081/. There is no build step. Tests are `node --test *.test.js`.
+Open http://127.0.0.1:8081/. There is no build step. The pages start through `boot.js`, which loads every module as `name.js?v=<ETag>` through an import map, so a browser never mixes cached old modules with new ones after a push to GitHub Pages (Pages lets browsers keep files for ten minutes). A new module must be added to `MODULES` in `boot.js`; `boot.test.js` fails until it is. `serve.py` is `http.server` with caching off: plain `http.server` let Safari, above all on the iPhone, keep running old JavaScript after a pull. For a phone on the same Wi-Fi, Antti runs `python3 serve.py 8081 0.0.0.0` himself. Tests are `node --test *.test.js`.
 
 `main` is the base now. On 10 December 2026 Antti merged the whole stack (rail turn #79, globe #80, mast spray, chase camera, real-size board and gamepad camera #82) into `main` as `194dfe8`. The old `cursor/*-cb0f` branches are history. Do not commit to them.
 
@@ -61,6 +61,20 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
 - Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
 - R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
+
+## Just landed: globe gestures (waiting for Antti's check on iPad and iPhone)
+
+Details are in the roadmap under "Globe gestures".
+
+- Turning the earth toward a pole no longer zooms in. The camera keeps its height (`zoomAtLat`), and the zoom floor is the farthest camera height.
+- Panning and pinching stalled on touch because a second, touch-event handler rewrote the same finger list. Pointer events alone drive the globe now.
+- One finger holds the ground under it, two fingers hold the point between them and zoom, and lifting one finger of a pinch keeps panning.
+- New tiles reach the GPU four per frame and are decoded first, so a pinch across a zoom level does not freeze.
+- The pole is one soft cap in the imagery's edge colour instead of a pinwheel.
+- The ride dropped frames on the iPhone. A frame made about 5,000 to 7,000 canvas `stroke()` calls, one per wake segment, crest and droplet ring, and blurred the board shadow with `ctx.filter`. `drawWake` now batches marks by colour, alpha and width (`setWakeInk`, `flushWakeBatch`), racing lines batch by width (`addWorldLineSegment`), and the shadow has no blur. A frame is now about 65 strokes. Keep new wake or line drawing on these batches: set the colour with `setWakeInk`, never `ctx.strokeStyle`, inside `drawWake`.
+- Courses with land round them (no city mesh) ran at 4 to 8 fps on Apple devices. The ground shader now lets the GPU clip tiles that reach behind the eye, so `groundQuads` draws one quad per tile instead of splitting them on the CPU, and the shore bank (`liftGroundQuads`) lifts each tile once into a cached, static GPU buffer. Do not reintroduce per-frame tile splitting or height lookups. The `?perf` meter shows `tiles` and `lift` for this.
+- The city (Helsinki mesh and the OSM shore) is its own canvas layer between the ground and the game canvas, not copied into the game canvas: the copy cost 15 ms a frame on iPad. Do not draw anything into the game canvas that has to sit under the city. `?perf&shore=copy` is the old copy, for comparison. With `?perf`, script errors show in a red box at the top of the screen.
+- Antti confirmed 60 fps riding at 48 km/h on the iPhone and the iPad on 12 December 2026, after clearing Safari's website data once (Safari had kept old module files from plain `http.server`, which mixed versions: `createLiftCache` not found).
 
 ## How to work
 

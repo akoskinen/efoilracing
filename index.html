@@ -973,7 +973,41 @@
   </div>
 
   <!-- Load configuration and engine files -->
+  <script>
+  // With ?perf, show script errors on screen, for devices without a console.
+  if (/[?&]perf\b/.test(location.search)) {
+    (function () {
+      var box = null, seen = 0;
+      function show(msg) {
+        if (seen++ > 6) return;
+        if (!box) {
+          box = document.createElement('div');
+          box.style.cssText = 'position:fixed;left:6px;right:6px;top:6px;z-index:100000;pointer-events:none;' +
+            'font:12px/1.35 ui-monospace,Menlo,monospace;color:#fff;background:rgba(160,0,0,0.85);padding:6px 8px;border-radius:4px;white-space:pre-wrap';
+          (document.body || document.documentElement).appendChild(box);
+        }
+        box.textContent += (box.textContent ? '\n' : '') + msg;
+      }
+      window.addEventListener('error', function (e) {
+        if (!e.message && !(e.target && e.target.tagName === 'SCRIPT')) return;
+        var where = e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '';
+        show('Error: ' + (e.message || (e.target && e.target.src) || 'unknown') + where);
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e.reason;
+        show('Promise: ' + (r && (r.message || r)) + (r && r.stack ? '\n' + String(r.stack).split('\n')[0] : ''));
+      });
+      var warn = console.warn;
+      console.warn = function () {
+        var text = Array.prototype.join.call(arguments, ' ');
+        if (/WebGL|context lost|no WebGL/i.test(text)) show('Warn: ' + text);
+        return warn.apply(console, arguments);
+      };
+    })();
+  }
+  </script>
   <script src="lib/lz-string.min.js"></script>
-  <script type="module" src="engine.js"></script>
+  <script src="boot.js"></script>
+  <script>bootModules('engine.js');</script>
 </body>
 </html>

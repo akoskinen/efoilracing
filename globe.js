@@ -78,9 +78,26 @@ export function farthestZoom(lat, viewH) {
   return Math.log2(c * 2 * Math.PI * EARTH_M / (TILE * mpp));
 }
 
-/** clampZoom, and never below the farthest the camera goes for this view. */
+/**
+ * Never below the farthest the camera goes for this view, nor past the
+ * closest. The floor is a height, not a fixed zoom: GLOBE_ZOOM_MIN used to
+ * hold the view at zoom 2.35, and toward a pole that is closer to the
+ * ground than the equator's floor, so turning the earth north zoomed in.
+ */
 export function clampViewZoom(zoom, lat, viewH) {
-  return Math.max(farthestZoom(lat, viewH), clampZoom(zoom));
+  return Math.max(farthestZoom(lat, viewH), Math.min(GLOBE_ZOOM_MAX, zoom));
+}
+
+/**
+ * The view's zoom is a map zoom, and a map zoom at a higher latitude is a
+ * lower camera (Mercator stretches toward the poles). This is the zoom at
+ * `toLat` that keeps the camera at the height `zoom` gives at `fromLat`,
+ * so turning the earth never changes how high you are.
+ */
+export function zoomAtLat(zoom, fromLat, toLat) {
+  const c0 = Math.max(0.05, Math.cos(fromLat * Math.PI / 180));
+  const c1 = Math.max(0.05, Math.cos(toLat * Math.PI / 180));
+  return zoom + Math.log2(c1 / c0);
 }
 
 function cameraBasis(view, height) {
@@ -196,28 +213,38 @@ function wrapLng(lng) {
   return ((lng + 180) % 360 + 360) % 360 - 180;
 }
 
-/** Change zoom while keeping the earth point under (sx, sy) where it is. */
-export function zoomAbout(view, sx, sy, zoom, width, height) {
-  const nextZoom = clampViewZoom(zoom, view.lat, height);
-  const hit = unprojectLatLng(sx, sy, view, width, height);
-  if (!hit) return { ...view, zoom: nextZoom };
-  let v = { ...view, zoom: nextZoom };
-  const eps = 0.05;
-  for (let i = 0; i < 10; i++) {
-    const p = projectLatLng(hit.lat, hit.lng, v, width, height);
+const MAX_LAT = 85;
+
+/**
+ * Turn the earth so the ground point `anchor` sits at screen (sx, sy), at
+ * the height `zoom` gives at `view.lat`. This is how a finger holds the
+ * ground: the point it went down on stays under it. Returns the view and
+ * how many pixels it still misses by (Infinity when the point cannot get
+ * there, e.g. it would have to come round from behind the earth).
+ */
+export function placeAt(view, anchor, sx, sy, zoom, width, height) {
+  const refLat = view.lat;
+  const height0 = clampViewZoom(zoom, refLat, height);
+  const at = (lat, lng) => ({ lat, lng, zoom: zoomAtLat(height0, refLat, lat) });
+  let v = at(view.lat, view.lng);
+  let err = Infinity;
+  const eps = 0.02;
+  for (let i = 0; i < 14; i++) {
+    const p = projectLatLng(anchor.lat, anchor.lng, v, width, height);
     if (!p.front) break;
     const ex = sx - p.x;
     const ey = sy - p.y;
-    if (Math.hypot(ex, ey) < 0.6) break;
-    const pLat = projectLatLng(hit.lat, hit.lng, { ...v, lat: v.lat + eps }, width, height);
-    const pLng = projectLatLng(hit.lat, hit.lng, { ...v, lng: wrapLng(v.lng + eps) }, width, height);
+    err = Math.hypot(ex, ey);
+    if (err < 0.35) break;
+    const pLat = projectLatLng(anchor.lat, anchor.lng, at(v.lat + eps, v.lng), width, height);
+    const pLng = projectLatLng(anchor.lat, anchor.lng, at(v.lat, wrapLng(v.lng + eps)), width, height);
     if (!pLat.front || !pLng.front) break;
     const dpxDlat = (pLat.x - p.x) / eps;
     const dpyDlat = (pLat.y - p.y) / eps;
     const dpxDlng = (pLng.x - p.x) / eps;
     const dpyDlng = (pLng.y - p.y) / eps;
     const det = dpxDlat * dpyDlng - dpxDlng * dpyDlat;
-    if (!(Math.abs(det) > 1e-4)) break;
+    if (!(Math.abs(det) > 1e-9)) break;
     let dlat = (ex * dpyDlng - ey * dpxDlng) / det;
     let dlng = (ey * dpxDlat - ex * dpyDlat) / det;
     const step = Math.hypot(dlat, dlng);
@@ -225,13 +252,18 @@ export function zoomAbout(view, sx, sy, zoom, width, height) {
       dlat *= 6 / step;
       dlng *= 6 / step;
     }
-    v = {
-      lat: Math.max(-85, Math.min(85, v.lat + dlat)),
-      lng: wrapLng(v.lng + dlng),
-      zoom: nextZoom
-    };
+    v = at(Math.max(-MAX_LAT, Math.min(MAX_LAT, v.lat + dlat)), wrapLng(v.lng + dlng));
   }
-  return v;
+  const last = projectLatLng(anchor.lat, anchor.lng, v, width, height);
+  err = last.front ? Math.hypot(sx - last.x, sy - last.y) : Infinity;
+  return { view: v, err };
+}
+
+/** Change zoom while keeping the earth point under (sx, sy) where it is. */
+export function zoomAbout(view, sx, sy, zoom, width, height) {
+  const hit = unprojectLatLng(sx, sy, view, width, height);
+  if (!hit) return { ...view, zoom: clampViewZoom(zoom, view.lat, height) };
+  return placeAt(view, hit, sx, sy, zoom, width, height).view;
 }
 
 /** Drag the earth with the pointer. The surface follows the finger. */
@@ -240,10 +272,11 @@ export function dragView(view, dx, dy, viewH) {
   const half = (GLOBE_FOV * Math.PI / 180) / 2;
   const mpp = (2 * (dist - 1) * EARTH_M * Math.tan(half)) / Math.max(1, viewH);
   // Screen y grows downward. Pulling down looks further north, so the ground moves down with the hand.
-  const lat = Math.max(-85, Math.min(85, view.lat + (dy * mpp) / M_PER_DEG));
+  const lat = Math.max(-MAX_LAT, Math.min(MAX_LAT, view.lat + (dy * mpp) / M_PER_DEG));
   const cos = Math.max(0.08, Math.cos(view.lat * Math.PI / 180));
   const lng = wrapLng(view.lng + (-dx * mpp) / (M_PER_DEG * cos));
-  return { lat, lng, zoom: view.zoom };
+  // Same height above the ground wherever the earth is turned to.
+  return { lat, lng, zoom: zoomAtLat(view.zoom, view.lat, lat) };
 }
 
 export function lerpLng(a, b, t) {
@@ -437,25 +470,26 @@ function tileGeometry(z, x, y) {
       indices.push(a, a + row, a + 1, a + 1, a + row, a + row + 1);
     }
   }
-  // Mercator stops near 85°. A fan in the rim texel closes the pole. Every
-  // vertex of the fan shares that one texel, so the cap stays a flat colour
-  // instead of a pinwheel. Finer tiles sit further out and cover coarser fans.
+  // Mercator stops near 85°. A fan closes the pole. Each wedge carries the
+  // colour along the tile's edge on up to the pole, so neighbouring tiles
+  // (whose edges match) meet without a seam. A single texel per tile used
+  // to give flat wedges of different shades, a pinwheel at the pole.
   const capPole = (poleLat, edgeLat, uvY) => {
     const base = positions.length / 3;
     for (let i = 0; i <= segs; i++) {
       const lng = ((x + i / segs) / n) * 360 - 180;
       const d = latLngToDir(edgeLat, lng);
       positions.push(d.x * radius, d.y * radius, d.z * radius);
-      uvs.push(0.5, uvY);
+      uvs.push(i / segs, uvY);
     }
     const p = latLngToDir(poleLat, 0);
-    positions.push(p.x * radius, p.y * radius, p.z * radius);
-    uvs.push(0.5, uvY);
-    const pole = base + segs + 1;
     const north = poleLat > 0;
     for (let i = 0; i < segs; i++) {
-      if (north) indices.push(base + i, base + i + 1, pole);
-      else indices.push(base + i + 1, base + i, pole);
+      const tip = positions.length / 3;
+      positions.push(p.x * radius, p.y * radius, p.z * radius);
+      uvs.push((i + 0.5) / segs, uvY);
+      if (north) indices.push(base + i, base + i + 1, tip);
+      else indices.push(base + i + 1, base + i, tip);
     }
   };
   if (y === 0) capPole(90, mercatorLat(y / n), 0.985);
@@ -544,6 +578,104 @@ function tileMesh(z, x, y, image) {
  * tile image or null. Returns false when WebGL cannot start, so the caller
  * can keep the flat map.
  */
+const UPLOADS_PER_FRAME = 4;
+
+// Mercator imagery stops at about 85°. Each tile closes its own pole with
+// streaks of its edge colour, and one cap per pole fades in over them, in
+// the average colour along that edge, so the pole is one even surface.
+const POLE_FADE_FROM = 85.05;
+const POLE_FADE_TO = 86.6;
+const poles = { north: null, south: null };
+
+function polarCap(north) {
+  const segs = 128;
+  const rings = 10;
+  const positions = [];
+  const alpha = [];
+  const indices = [];
+  for (let r = 0; r <= rings; r++) {
+    const t = r / rings;
+    const lat = (north ? 1 : -1) * (POLE_FADE_FROM + (90 - POLE_FADE_FROM) * t);
+    const fade = Math.min(1, ((90 - POLE_FADE_FROM) * t) / (POLE_FADE_TO - POLE_FADE_FROM));
+    const a = fade * fade * (3 - 2 * fade);
+    for (let i = 0; i <= segs; i++) {
+      const d = latLngToDir(lat, (i / segs) * 360 - 180);
+      positions.push(d.x, d.y, d.z);
+      alpha.push(1, 1, 1, a);
+    }
+  }
+  const row = segs + 1;
+  for (let r = 0; r < rings; r++) {
+    for (let i = 0; i < segs; i++) {
+      const lo = r * row + i;
+      const hi = lo + row;
+      // Counter-clockwise from outside, the same way the tiles' own caps wind.
+      if (north) indices.push(lo, lo + 1, hi + 1, lo, hi + 1, hi);
+      else indices.push(lo + 1, lo, hi, lo + 1, hi, hi + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(alpha), 4));
+  geo.setIndex(indices);
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    transparent: true,
+    side: THREE.FrontSide,
+    depthTest: false,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 100;
+  mesh.visible = false;
+  scene.add(mesh);
+  return { mesh, coloured: false };
+}
+
+// Average the outermost row of the z=2 tiles along a pole.
+function edgeColour(images, north) {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 16 * images.length;
+    c.height = 1;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    images.forEach((img, i) => {
+      const h = img.naturalHeight || img.height || 256;
+      const w = img.naturalWidth || img.width || 256;
+      g.drawImage(img, 0, north ? 1 : h - 2, w, 1, i * 16, 0, 16, 1);
+    });
+    const px = g.getImageData(0, 0, c.width, 1).data;
+    let r = 0, gr = 0, b = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      r += px[i];
+      gr += px[i + 1];
+      b += px[i + 2];
+    }
+    const n = px.length / 4;
+    return new THREE.Color(r / n / 255, gr / n / 255, b / n / 255).convertSRGBToLinear();
+  } catch (err) {
+    return null;
+  }
+}
+
+function updatePoles(getImage) {
+  for (const north of [true, false]) {
+    const key = north ? 'north' : 'south';
+    if (!poles[key]) poles[key] = polarCap(north);
+    const cap = poles[key];
+    if (cap.coloured) continue;
+    const y = north ? 0 : 3;
+    const images = [0, 1, 2, 3].map(x => getImage(2, x, y));
+    if (images.some(img => !img)) continue;
+    const colour = edgeColour(images, north);
+    if (!colour) continue;
+    cap.mesh.material.color.copy(colour);
+    cap.mesh.visible = true;
+    cap.coloured = true;
+  }
+}
+
 export function renderGlobe(ctx, view, getImage) {
   const gl = setupGlobe();
   if (!gl) return false;
@@ -551,11 +683,27 @@ export function renderGlobe(ctx, view, getImage) {
   const height = ctx.canvas.height;
   if (width < 2 || height < 2) return false;
   const tiles = tilesForView(view, width, height);
+  updatePoles(getImage);
   const wanted = new Set();
+  // Crossing a zoom level asks for dozens of tiles, and they land together.
+  // Sending them all to the GPU in one frame froze a pinch on an iPad, so
+  // only a few go up per frame. The coarser level under them shows until
+  // they do, and the list is coarse first, so the earth fills in evenly.
+  let uploads = 0;
   for (const t of tiles) {
     const key = `${t.z}/${t.x}/${t.y}`;
     wanted.add(key);
-    tileMesh(t.z, t.x, t.y, getImage(t.z, t.x, t.y));
+    const entry = meshes.get(key);
+    const image = getImage(t.z, t.x, t.y);
+    // No mesh for a tile with nothing to show yet.
+    if (!entry && !image) continue;
+    const fresh = image && (!entry || entry.image !== image);
+    if (fresh && uploads >= UPLOADS_PER_FRAME) {
+      if (entry) tileMesh(t.z, t.x, t.y, entry.image);
+      continue;
+    }
+    if (fresh) uploads++;
+    tileMesh(t.z, t.x, t.y, image || entry?.image || null);
   }
   for (const [key, entry] of meshes) {
     if (wanted.has(key)) continue;

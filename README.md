@@ -17,7 +17,7 @@ Picking this up on another account: start with [CLAUDE.md](CLAUDE.md), then [doc
 Python’s HTTP server is enough. Bind IPv4; `localhost` on this machine has been flaky on IPv6.
 
 ```bash
-python3 -m http.server 8081 --bind 127.0.0.1
+python3 serve.py
 ```
 
 Then open http://127.0.0.1:8081/ and http://127.0.0.1:8081/designer.html

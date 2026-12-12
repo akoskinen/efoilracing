@@ -24,13 +24,13 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import {
-  clampViewZoom, clampZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
-  projectLatLng, renderGlobe, throwVelocity, tilesForView, zoomAbout
+  clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
+  placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
-import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
+import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -451,6 +451,26 @@ function requestGeoTile(z, x, y, priority) {
   return e;
 }
 
+// Tiles that have loaded but are not on the ground yet. Every new tile is a
+// texture upload in the ground renderer, and a fresh course or a quick turn
+// into new water used to land dozens in one frame: a visible hitch.
+const geoTilesFresh = [];
+const GROUND_TILES_PER_FRAME = 4;
+
+function promoteFreshTiles() {
+  let n = 0;
+  while (geoTilesFresh.length && n < GROUND_TILES_PER_FRAME) {
+    const e = geoTilesFresh.shift();
+    if (e.shown === false) {
+      e.shown = true;
+      n++;
+    }
+  }
+}
+
+// ?decode=0 skips the decode-before-use, to compare on a device (see ?perf).
+const DECODE_TILES = new URLSearchParams(location.search).get('decode') !== '0';
+
 function pumpGeoTileQueue() {
   let inflight = 0;
   for (const e of geoTileCache.values()) {
@@ -472,9 +492,20 @@ function pumpGeoTileQueue() {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      best.img = img;
-      best.status = 'ok';
-      pumpGeoTileQueue();
+      const ready = () => {
+        best.img = img;
+        best.status = 'ok';
+        // The ride's ground takes new tiles a few per frame (see
+        // promoteFreshTiles); until then the coarser tile under it shows.
+        best.shown = false;
+        geoTilesFresh.push(best);
+        pumpGeoTileQueue();
+      };
+      // Decode off the main thread before anyone draws it. Safari otherwise
+      // decodes on first use, in the frame, and a burst of new tiles stalls
+      // a pinch on the globe or a pan in the ride.
+      if (DECODE_TILES && typeof img.decode === 'function') img.decode().then(ready, ready);
+      else ready();
     };
     img.onerror = () => {
       best.status = 'error';
@@ -512,7 +543,7 @@ function tileWorldRect(z, x, y) {
 function cachedBlit(z, x, y, dest, u0, v0, u1, v1) {
   x = wrapTileX(x, z);
   const e = geoTileCache.get(geoTileKey(z, x, y));
-  if (!(e?.status === 'ok' && e.img)) return null;
+  if (!(e?.status === 'ok' && e.img && e.shown !== false)) return null;
   e.lastUsed = performance.now();
   return { img: e.img, dest, u0, v0, u1, v1 };
 }
@@ -781,6 +812,8 @@ function drawSkyScrim() {
   ctx.fillRect(0, 0, canvas.width, band);
 }
 
+let liftCache = null;
+
 function drawChaseGround(dim) {
   syncGroundSize();
   const cam = viewCamera();
@@ -827,15 +860,22 @@ function drawChaseGround(dim) {
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
     chaseTileBlits = blits;
+    perfMark('tiles');
     // The short bank lifts the satellite where there is no reality mesh.
     // On the Helsinki shore the mesh is the land, so the photo stays flat
     // and shows through only as water.
     if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
       const ppm = pixelsPerMeter();
+      // Lifted tiles are cached; a new land field or course starts afresh.
+      const field = landField();
+      if (!liftCache || liftCache.field !== field || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
+        liftCache = Object.assign(createLiftCache(), { field, geo: geoCanvasTransform, ppm });
+      }
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);
         return landHeightAt(m.x, m.y);
-      });
+      }, liftCache);
+      perfMark('lift');
     }
   } else {
     updateGeoAttribution(false);
@@ -1263,8 +1303,8 @@ const atlas = {
   raceOffer: null,
   raceDismissed: null,
   pointers: new Map(),
-  pinchStartDist: 0,
-  pinchFired: false,
+  grab: null,
+  multiTouch: false,
   tap: null
 };
 
@@ -1472,8 +1512,8 @@ function atlasChromeTarget(el) {
 
 function resetAtlasPointers() {
   atlas.pointers.clear();
-  atlas.pinchStartDist = 0;
-  atlas.pinchFired = false;
+  atlas.grab = null;
+  atlas.multiTouch = false;
   atlas.tap = null;
 }
 
@@ -1502,25 +1542,85 @@ function contactsAreViewPinch(points) {
   return true;
 }
 
-function handleAtlasPinch() {
-  const pts = [...atlas.pointers.values()];
-  if (!contactsAreViewPinch(pts)) return;
-  const cd = atlasPointerCenterAndDist();
-  if (cd.dist < 8) return;
-  if (!(atlas.pinchStartDist > 8) || atlas.pinchZoom0 == null) {
-    atlas.pinchStartDist = cd.dist;
-    atlas.pinchZoom0 = atlas.view.zoom;
+// Globe gestures work like Google Earth. One finger holds the ground point
+// it went down on under it. Two fingers hold the point between them, so they
+// pan and zoom at once. Whenever a finger lands or lifts, the gesture starts
+// again from where things are, so going from two fingers to one keeps
+// panning instead of stopping.
+function atlasContactsBitmap() {
+  return [...atlas.pointers.values()].slice(0, 2).map(p => atlasBitmapPoint(p.x, p.y));
+}
+
+function atlasGrabStart() {
+  atlas.grab = null;
+  if (atlas.globe === false) return;
+  const pts = atlasContactsBitmap();
+  if (!pts.length) return;
+  const w = canvas.width, h = canvas.height;
+  if (pts.length === 1) {
+    const p = pts[0];
+    atlas.grab = { n: 1, anchor: unprojectLatLng(p.x, p.y, atlas.view, w, h), last: p };
+    atlas.dragTrail = [p];
     return;
   }
-  // Spread (pinch out) zooms in, a pinch zooms out, toward the fingers.
+  const [a, b] = pts;
+  const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  atlas.grab = {
+    n: 2,
+    anchor: unprojectLatLng(c.x, c.y, atlas.view, w, h),
+    last: c,
+    dist0: Math.max(8, Math.hypot(a.x - b.x, a.y - b.y)),
+    zoom0: atlas.view.zoom,
+    lat0: atlas.view.lat
+  };
+  atlas.dragTrail = [];
+}
+
+// Hold `anchor` under screen point p at this zoom. Off the earth, or when the
+// point cannot follow (it would have to come round from behind), turn the
+// earth by the finger's movement instead and pick up a new anchor.
+function atlasHoldGround(g, p, zoom) {
+  const w = canvas.width, h = canvas.height;
+  if (g.anchor) {
+    const r = placeAt(atlas.view, g.anchor, p.x, p.y, zoom, w, h);
+    if (r.err < 3) {
+      atlas.view = r.view;
+      return;
+    }
+  }
+  let v = zoom === atlas.view.zoom ? atlas.view : zoomAbout(atlas.view, p.x, p.y, zoom, w, h);
+  v = dragView(v, p.x - g.last.x, p.y - g.last.y, h);
+  atlas.view = v;
+  g.anchor = unprojectLatLng(p.x, p.y, v, w, h);
+}
+
+function atlasGrabMove() {
+  const g = atlas.grab;
+  if (!g) return;
+  const pts = atlasContactsBitmap();
+  if (pts.length !== g.n) {
+    atlasGrabStart();
+    return;
+  }
   atlas.anim = null;
   atlas.spin = null;
-  const rect = canvas.getBoundingClientRect();
-  const sx = (cd.x - rect.left) * (canvas.width / Math.max(1, rect.width));
-  const sy = (cd.y - rect.top) * (canvas.height / Math.max(1, rect.height));
-  const zoom = clampZoom(atlas.pinchZoom0 + Math.log2(cd.dist / atlas.pinchStartDist));
-  const base = atlas.pinchView || atlas.view;
-  atlas.view = zoomAbout(base, sx, sy, zoom, canvas.width, canvas.height);
+  if (g.n === 1) {
+    const p = pts[0];
+    atlasHoldGround(g, p, atlas.view.zoom);
+    g.last = p;
+    atlas.dragTrail.push(p);
+    const cutoff = performance.now() - 140;
+    atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
+    return;
+  }
+  const [a, b] = pts;
+  const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, t: performance.now() };
+  const dist = Math.max(8, Math.hypot(a.x - b.x, a.y - b.y));
+  // Spread (pinch out) zooms in, a pinch zooms out. The zoom is a height,
+  // fixed when the fingers landed, so panning north mid-pinch does not drift.
+  const zoom = zoomAtLat(g.zoom0 + Math.log2(dist / g.dist0), g.lat0, atlas.view.lat);
+  atlasHoldGround(g, c, zoom);
+  g.last = c;
 }
 
 function closeAtlasCards() {
@@ -2569,23 +2669,21 @@ function onAtlasPointerDown(e) {
   if (atlasEls.confirm.classList.contains('open')) return;
   if (atlasChromeTarget(e.target)) return;
   e.preventDefault();
+  // The first finger of a new gesture. Anything still listed is a finger
+  // whose lift was never seen (it lifted on a card, or while a flight ran),
+  // and it would turn this drag into a pinch with a ghost.
+  if (e.isPrimary) resetAtlasPointers();
   atlas.usedTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
   atlas.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  atlas.spin = null;
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
-    atlas.spin = null;
-    const cd = atlasPointerCenterAndDist();
-    atlas.pinchStartDist = cd.dist;
-    atlas.pinchZoom0 = atlas.view.zoom;
-    atlas.pinchView = { ...atlas.view };
-    atlas.pinchFired = false;
-    return;
+    atlas.multiTouch = true;
+  } else {
+    atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
   }
-  atlas.tap = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
-  atlas.dragLast = { x: e.clientX, y: e.clientY };
-  atlas.dragTrail = [atlasBitmapPoint(e.clientX, e.clientY)];
-  atlas.spin = null;
+  atlasGrabStart();
 }
 
 function atlasBitmapPoint(clientX, clientY) {
@@ -2606,49 +2704,35 @@ function onAtlasPointerMove(e) {
   atlas.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (atlas.pointers.size >= 2) {
     atlas.tap = null;
-    handleAtlasPinch();
+    atlasGrabMove();
     return;
   }
-  if (atlas.tap && atlas.tap.id === e.pointerId) {
-    const d = Math.hypot(e.clientX - atlas.tap.x, e.clientY - atlas.tap.y);
-    if (d > 8) {
-      atlas.tap.moved = true;
-      // The click that follows a drag must not pick a marker or leave the globe.
-      atlas.ignoreClickUntil = performance.now() + 700;
-    }
-    if (atlas.tap.moved && atlas.globe !== false) {
-      const rect = canvas.getBoundingClientRect();
-      const prev = atlas.dragLast || { x: e.clientX, y: e.clientY };
-      const dx = (e.clientX - prev.x) * (canvas.width / Math.max(1, rect.width));
-      const dy = (e.clientY - prev.y) * (canvas.height / Math.max(1, rect.height));
-      atlas.dragLast = { x: e.clientX, y: e.clientY };
-      if (dx || dy) {
-        atlas.anim = null;
-        atlas.spin = null;
-        atlas.view = dragView(atlas.view, dx, dy, canvas.height);
-        atlas.dragTrail.push(atlasBitmapPoint(e.clientX, e.clientY));
-        const cutoff = performance.now() - 140;
-        atlas.dragTrail = atlas.dragTrail.filter(s => s.t >= cutoff);
-      }
-    }
-  } else if (e.pointerType !== 'touch') {
-    onAtlasMove(e);
+  const tap = atlas.tap;
+  if (tap && !tap.moved) {
+    if (Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) return;
+    tap.moved = true;
+    // The click that follows a drag must not pick a marker or leave the globe.
+    atlas.ignoreClickUntil = performance.now() + 700;
   }
+  atlasGrabMove();
 }
 
 function onAtlasPointerUp(e) {
-  if (!atlas.open) return;
+  // Always forget the finger, even with the globe closed, or it haunts the
+  // next gesture as a second contact.
+  const known = atlas.pointers.delete(e.pointerId);
+  if (!atlas.open || !known) return;
   const tap = atlas.tap;
-  const wasTap = tap && tap.id === e.pointerId && !tap.moved && atlas.pointers.size <= 1 && !atlas.pinchFired;
-  atlas.pointers.delete(e.pointerId);
-  if (atlas.pointers.size < 2) {
-    atlas.pinchStartDist = 0;
-    atlas.pinchZoom0 = null;
-    atlas.pinchView = null;
-    atlas.pinchFired = false;
+  const wasTap = tap && tap.id === e.pointerId && !tap.moved && !atlas.multiTouch;
+  const g = atlas.grab;
+  if (atlas.pointers.size) {
+    // A finger lifted from a pinch: the other one carries on panning.
+    atlasGrabStart();
+    return;
   }
-  if (!atlas.pointers.size) atlas.dragLast = null;
-  if (tap && tap.moved && atlas.globe !== false) {
+  atlas.grab = null;
+  atlas.multiTouch = false;
+  if (g && g.n === 1 && !wasTap && atlas.globe !== false) {
     const flung = throwVelocity(atlas.dragTrail);
     if (flung) atlas.spin = { ...flung, t: performance.now() };
   }
@@ -2663,7 +2747,7 @@ function onAtlasPointerUp(e) {
   } else if (tap && tap.moved) {
     atlas.ignoreClickUntil = performance.now() + 700;
   }
-  if (tap && tap.id === e.pointerId) atlas.tap = null;
+  atlas.tap = null;
 }
 
 function bindChromeTap(el, fn) {
@@ -5497,21 +5581,113 @@ function totalTrailDistance(trail){
   return d;
 }
 
+// Wakes, crests and droplet rings are thousands of short marks a frame.
+// One stroke() each was about 7,000 strokes, which a Mac shrugs off and an
+// iPhone does not. drawWake gathers them instead: marks of the same colour,
+// alpha (in WAKE_INK_STEPS steps) and width share one path and one stroke.
+// Inside one stroke the round ends of touching segments no longer stack
+// into brighter beads either.
+const WAKE_INK_STEPS = 40;
+// ?batch=0 draws one stroke per mark, as before, to compare on a device.
+const WAKE_BATCHING = new URLSearchParams(location.search).get('batch') !== '0';
+const wakeInk = { rgb: '255,255,255', a: 1 };
+const wakeBatch = new Map();
+let wakeBatching = false;
+
+function setWakeInk(rgb, alpha) {
+  wakeInk.rgb = rgb;
+  wakeInk.a = alpha;
+}
+
+function wakeBucket(px) {
+  const q = Math.round(Math.max(0, Math.min(1, wakeInk.a)) * WAKE_INK_STEPS);
+  if (q <= 0) return null;
+  const w = Math.round(px * 4) / 4;
+  const key = `${wakeInk.rgb}|${q}|${w}`;
+  let b = wakeBatch.get(key);
+  if (!b) {
+    b = {
+      style: `rgba(${wakeInk.rgb},${(q / WAKE_INK_STEPS).toFixed(3)})`,
+      px: w,
+      path: new Path2D(),
+      lx: NaN,
+      ly: NaN
+    };
+    wakeBatch.set(key, b);
+  }
+  return b;
+}
+
+function beginWakeBatch() {
+  wakeBatch.clear();
+  wakeBatching = true;
+}
+
+function flushWakeBatch() {
+  wakeBatching = false;
+  if (!WAKE_BATCHING) return;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const b of wakeBatch.values()) {
+    ctx.strokeStyle = b.style;
+    ctx.lineWidth = b.px;
+    ctx.stroke(b.path);
+  }
+  wakeBatch.clear();
+}
+
 function strokeSlimWake(x1, y1, x2, y2, px = 2) {
   // Screen pixels. Thickening this with distance, like the board, turned
   // the wake into a ribbon up close.
-  ctx.lineWidth = px;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
   const seg = projectGroundSegment(x1, y1, x2, y2);
   if (!seg) return;
-  ctx.beginPath();
-  ctx.moveTo(seg[0].x, seg[0].y);
-  ctx.lineTo(seg[1].x, seg[1].y);
-  ctx.stroke();
+  if (!WAKE_BATCHING) {
+    if (!(wakeInk.a > 0.004)) return;
+    ctx.strokeStyle = `rgba(${wakeInk.rgb},${wakeInk.a.toFixed(3)})`;
+    ctx.lineWidth = px;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(seg[0].x, seg[0].y);
+    ctx.lineTo(seg[1].x, seg[1].y);
+    ctx.stroke();
+    return;
+  }
+  const own = !wakeBatching;
+  if (own) beginWakeBatch();
+  const b = wakeBucket(px);
+  if (b) {
+    // Always an explicit moveTo to start a run. Chrome treats a lineTo on an
+    // empty path as a moveTo; Safari drops it, which cut gaps into the wake.
+    if (!(Math.abs(b.lx - seg[0].x) <= 0.01 && Math.abs(b.ly - seg[0].y) <= 0.01)) b.path.moveTo(seg[0].x, seg[0].y);
+    b.path.lineTo(seg[1].x, seg[1].y);
+    b.lx = seg[1].x;
+    b.ly = seg[1].y;
+  }
+  if (own) flushWakeBatch();
+}
+
+function strokeWakeRing(x, y, r) {
+  if (!WAKE_BATCHING) {
+    if (!(wakeInk.a > 0.004)) return;
+    ctx.strokeStyle = `rgba(${wakeInk.rgb},${wakeInk.a.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.stroke();
+    return;
+  }
+  const b = wakeBucket(1);
+  if (!b) return;
+  b.path.moveTo(x + r, y);
+  b.path.arc(x, y, r, 0, Math.PI * 2);
+  b.lx = NaN;
+  b.ly = NaN;
 }
 
 function drawWake(){
+  if (SKIP_WAKE) return;
+  beginWakeBatch();
   // Draw player wake
   drawHullWake();
   drawRailRipple();
@@ -5520,7 +5696,7 @@ function drawWake(){
   if (wakeTrail.length >= 2) {
     const wash = (p, alpha) => {
       const water = 1 - (p.foil ?? 1);
-      ctx.strokeStyle = `rgba(255,255,255,${(alpha * (1 - water * 0.6)).toFixed(2)})`;
+      setWakeInk('255,255,255', alpha * (1 - water * 0.6));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
@@ -5546,7 +5722,7 @@ function drawWake(){
       const alpha = t;
       // Replay is the lap itself, so the trail is the rider's white wash.
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${alpha.toFixed(2)})`;
+      setWakeInk(wash, alpha);
       strokeSlimWake(ghostWakeTrail[i - 1].x, ghostWakeTrail[i - 1].y, ghostWakeTrail[i].x, ghostWakeTrail[i].y);
     }
   }
@@ -5558,7 +5734,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      setWakeInk(wash, 0.9 * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
     }
     for (let i = 1; i < ghostRailWake.length; i++) {
@@ -5568,12 +5744,13 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      ctx.strokeStyle = `rgba(${wash},${(0.9 * fade).toFixed(2)})`;
+      setWakeInk(wash, 0.9 * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
   }
   const wash = ghostReplay ? '255,255,255' : '255,136,255';
   drawSprayMarks(ghostSpray, wash);
+  flushWakeBatch();
 }
 
 // A mast droplet lands as a small ring on the water. It fades out over a second.
@@ -5581,7 +5758,8 @@ function drawSprayMarks(cloud, rgb) {
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  ctx.lineWidth = 1;
+  const own = !wakeBatching;
+  if (own) beginWakeBatch();
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
     const fade = 1 - m.age;
@@ -5591,11 +5769,10 @@ function drawSprayMarks(cloud, rgb) {
     const metres = 0.07 + 0.2 * m.age;
     const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
     if (rad < 0.7) continue;
-    ctx.strokeStyle = `rgba(${rgb},${(0.5 * fade).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-    ctx.stroke();
+    setWakeInk(rgb, 0.5 * fade);
+    strokeWakeRing(p.x, p.y, rad);
   }
+  if (own) flushWakeBatch();
 }
 
 // A buoy disc drawn in world pixels on the water plane, clipped at the
@@ -6152,7 +6329,7 @@ function drawTipWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    ctx.strokeStyle = `rgba(255,255,255,${(0.9 * fade).toFixed(2)})`;
+    setWakeInk('255,255,255', 0.9 * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
   }
 }
@@ -6164,7 +6341,7 @@ function drawRailWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    ctx.strokeStyle = `rgba(255,255,255,${(0.95 * fade).toFixed(2)})`;
+    setWakeInk('255,255,255', 0.95 * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
@@ -6196,7 +6373,7 @@ function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hu
         const p = offsetRight(s.x, s.y, s.h, off * side);
         const a = strength * (0.6 - band * 0.17);
         if (a < 0.02) continue;
-        ctx.strokeStyle = `rgba(255,255,255,${a.toFixed(3)})`;
+        setWakeInk('255,255,255', a);
         const l = len * (1 - band * 0.25);
         strokeSlimWake(p.x - cx * l * 0.5, p.y - cy * l * 0.5, p.x + cx * l * 0.5, p.y + cy * l * 0.5, 1.6);
       }
@@ -6205,7 +6382,7 @@ function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hu
     const wavelength = Math.max(1.2, 2 * Math.PI * s.v * s.v / 9.81);
     const crossing = Math.floor(s.atM / wavelength);
     if (lastCrossing !== null && crossing !== lastCrossing) {
-      ctx.strokeStyle = `rgba(255,255,255,${(strength * 0.4).toFixed(3)})`;
+      setWakeInk('255,255,255', strength * 0.4);
       let prev = null;
       for (let i = 0; i <= 8; i++) {
         const u = -1 + i / 4;
@@ -6451,7 +6628,9 @@ function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!o || !n || !s) return;
   const rise = Math.min(1, liftM / BOARD_LIFT_M);
   ctx.save();
-  ctx.filter = 'blur(3px)';
+  // No ctx.filter blur: Safari on iOS runs a canvas filter as an extra pass
+  // over the whole canvas, every frame, for every lifted board. The radial
+  // gradient already fades to nothing at the rim.
   ctx.translate(o.x, o.y);
   ctx.transform(s.x - o.x, s.y - o.y, n.x - o.x, n.y - o.y, 0, 0);
   const g = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
@@ -6636,6 +6815,8 @@ function introLineCameraFocus(intro) {
 
 function strokePolylineUntil(pts, untilLen) {
   if (pts.length < 2 || untilLen <= 0) return 0;
+  const base = ctx.lineWidth;
+  const buckets = new Map();
   let acc = 0;
   for (let i = 1; i < pts.length; i++) {
     const len = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
@@ -6648,11 +6829,45 @@ function strokePolylineUntil(pts, untilLen) {
       y2 = pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t;
       drawLen = untilLen - acc;
     }
-    strokeWorldLine(pts[i - 1].x, pts[i - 1].y, x2, y2);
+    addWorldLineSegment(buckets, base, pts[i - 1].x, pts[i - 1].y, x2, y2);
     acc += drawLen;
     if (acc >= untilLen - 1e-6) break;
   }
+  strokeWorldLineBuckets(buckets, base);
   return acc;
+}
+
+// A racing line is hundreds of segments, each as wide as perspective makes
+// it there. Stroking them one by one was hundreds of strokes a frame on the
+// iPhone. Segments within 8% of the same width share one path instead.
+function addWorldLineSegment(buckets, base, x1, y1, x2, y2) {
+  if (!WAKE_BATCHING) {
+    strokeWorldLine(x1, y1, x2, y2);
+    return;
+  }
+  const seg = projectGroundSegment(x1, y1, x2, y2);
+  if (!seg) return;
+  const [a, b] = seg;
+  const depth = Math.max(1, (a.depth + b.depth) * 0.5);
+  const w = Math.max(0.05, base * perspectiveFactor(depth));
+  const q = Math.round(Math.log(w) / Math.log(1.08));
+  let bucket = buckets.get(q);
+  if (!bucket) {
+    bucket = { w: 1.08 ** q, path: new Path2D(), lx: NaN, ly: NaN };
+    buckets.set(q, bucket);
+  }
+  if (!(Math.abs(bucket.lx - a.x) <= 0.01 && Math.abs(bucket.ly - a.y) <= 0.01)) bucket.path.moveTo(a.x, a.y);
+  bucket.path.lineTo(b.x, b.y);
+  bucket.lx = b.x;
+  bucket.ly = b.y;
+}
+
+function strokeWorldLineBuckets(buckets, base) {
+  for (const bucket of buckets.values()) {
+    ctx.lineWidth = bucket.w;
+    ctx.stroke(bucket.path);
+  }
+  ctx.lineWidth = base;
 }
 
 function drawRacingLineArrowhead(x, y, angle, size) {
@@ -6759,7 +6974,61 @@ function drawIdealLine() {
 let lastTimestamp = 0;
 let gamePaused = false;
 
+// Frame meter for finding slow frames on a phone: add ?perf to the address.
+// It shows frames per second, the worst frame, and the main-thread time of
+// each part of the frame. Switches that leave one suspect out, for A/B on
+// the device itself: batch=0 (one stroke per wake segment, as before the
+// batching), wake=0 (no wake), shore=0 (no city mesh), decode=0 (tiles
+// drawn without decoding them first).
+const PERF_ARGS = new URLSearchParams(location.search);
+const PERF_ON = PERF_ARGS.has('perf');
+const SKIP_WAKE = PERF_ARGS.get('wake') === '0';
+const SKIP_SHORE = PERF_ARGS.get('shore') === '0';
+// shore=copy copies the city into the game canvas as before, for A/B.
+const SHORE_COPY = PERF_ARGS.get('shore') === 'copy';
+let shoreLayerShown = false;
+const perf = PERF_ON ? { sec: {}, frames: 0, worst: 0, last: 0, mark: 0, since: performance.now(), el: null } : null;
+
+function perfFrameStart() {
+  if (!perf) return;
+  const t = performance.now();
+  if (perf.last) perf.worst = Math.max(perf.worst, t - perf.last);
+  perf.last = t;
+  perf.mark = t;
+  perf.frames++;
+}
+
+function perfMark(name) {
+  if (!perf) return;
+  const t = performance.now();
+  perf.sec[name] = (perf.sec[name] || 0) + t - perf.mark;
+  perf.mark = t;
+}
+
+function perfShow() {
+  if (!perf) return;
+  const now = performance.now();
+  const span = now - perf.since;
+  if (span < 1000) return;
+  if (!perf.el) {
+    perf.el = document.createElement('div');
+    perf.el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99999;pointer-events:none;' +
+      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre';
+    document.body.appendChild(perf.el);
+  }
+  const n = Math.max(1, perf.frames);
+  const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
+  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
+  perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}\nms/frame: ${parts}`;
+  perf.sec = {};
+  perf.frames = 0;
+  perf.worst = 0;
+  perf.since = now;
+}
+
 function gameLoop(timestamp) {
+  perfFrameStart();
+  promoteFreshTiles();
   if (gamePaused) {
     requestAnimationFrame(gameLoop);
     return;
@@ -6778,6 +7047,7 @@ function gameLoop(timestamp) {
 
   if (atlas.open) {
     setGroundVisible(false);
+    hideChaseShoreLayer();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     stepAtlas(timestamp);
@@ -6812,17 +7082,20 @@ function gameLoop(timestamp) {
     updateFollowCamera(dt);
   }
   syncCameraPanel();
+  perfMark('sim');
   if (atlas.open) {
     setGroundVisible(false);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     drawAtlas();
+    hideChaseShoreLayer();
     requestAnimationFrame(gameLoop);
     return;
   }
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  shoreLayerShown = false;
   const intro = rideIntroFrame;
   const reveal = rideOverlay;
   const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
@@ -6832,6 +7105,7 @@ function gameLoop(timestamp) {
   // different poses of it, so the ground is always the same renderer.
   setGroundVisible(true);
   const air = drawChaseGround(geoCanvasTransform ? overlay : null);
+  perfMark('ground');
   if (geoCanvasTransform) {
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
@@ -6859,15 +7133,19 @@ function gameLoop(timestamp) {
     // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
     const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
     const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
-    if (shoreA > 0.01) {
+    if (shoreA > 0.01 && !SKIP_SHORE) {
       ctx.save();
       ctx.globalAlpha *= shoreA;
-      drawChaseShore(ctx, camNow, shoreFrame);
+      shoreFrame.layer = !SHORE_COPY;
+      shoreFrame.alpha = shoreA;
+      shoreLayerShown = drawChaseShore(ctx, camNow, shoreFrame);
       ctx.restore();
     }
     if (!air) drawChaseHorizonFade();
     if (air) drawSkyScrim();
   }
+  if (!shoreLayerShown) hideChaseShoreLayer();
+  perfMark('city');
 
   if (intro) {
     ctx.save();
@@ -6891,8 +7169,11 @@ function gameLoop(timestamp) {
     drawIdealLine();
     drawTrackRacingLines();
     drawTrack();
+    perfMark('lines');
     drawWake();
+    perfMark('wake');
     drawBoards();
+    perfMark('boards');
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -6903,6 +7184,8 @@ function gameLoop(timestamp) {
     drawZoomHint();
     ctx.restore();
   }
+  perfMark('hud');
+  perfShow();
 
   requestAnimationFrame(gameLoop);
 }
@@ -7511,9 +7794,15 @@ const touchControls = {
         }
     },
 
+    // Touch events drive the globe only in a browser without pointer
+    // events. Where both exist (every iPad and iPhone), the pointer handlers
+    // own the globe: this path used to rewrite the same finger list with
+    // touch ids, and panning and pinching stalled whenever it won the race.
     handleAtlasTouch(e) {
+        if (typeof PointerEvent !== 'undefined') return;
         if (atlasEls.confirm.classList.contains('open')) return;
         atlas.usedTouch = true;
+        const before = atlas.pointers.size;
         atlas.pointers.clear();
         for (let i = 0; i < e.touches.length; i++) {
             const t = e.touches[i];
@@ -7521,36 +7810,33 @@ const touchControls = {
         }
         if (e.touches.length >= 2) {
             atlas.tap = null;
-            handleAtlasPinch();
-            return;
-        }
-        if (e.type === 'touchstart' && e.touches.length === 1) {
+            atlas.multiTouch = true;
+        } else if (e.type === 'touchstart' && e.touches.length === 1) {
             const t = e.touches[0];
             atlas.tap = { id: t.identifier, x: t.clientX, y: t.clientY, moved: false };
-            atlas.pinchStartDist = 0;
-            atlas.pinchFired = false;
-            return;
-        }
-        if (atlas.tap && e.touches.length === 1) {
+        } else if (atlas.tap && e.touches.length === 1) {
             const t = e.touches[0];
-            if (Math.hypot(t.clientX - atlas.tap.x, t.clientY - atlas.tap.y) > 16) {
-                atlas.tap.moved = true;
-            }
+            if (Math.hypot(t.clientX - atlas.tap.x, t.clientY - atlas.tap.y) > 8) atlas.tap.moved = true;
         }
+        if (e.type === 'touchstart' || atlas.pointers.size !== before) atlasGrabStart();
+        else if (!atlas.tap || atlas.tap.moved) atlasGrabMove();
     },
 
     handleAtlasTouchEnd(e) {
+        if (typeof PointerEvent !== 'undefined') return;
         const tap = atlas.tap;
         for (let i = 0; i < e.changedTouches.length; i++) {
             atlas.pointers.delete(e.changedTouches[i].identifier);
         }
-        if (e.touches.length < 2) {
-            atlas.pinchStartDist = 0;
-            atlas.pinchFired = false;
+        const endedTap = tap && e.touches.length === 0 && !tap.moved && !atlas.multiTouch;
+        if (e.touches.length) {
+            atlasGrabStart();
+            return;
         }
-        const endedTap = tap && e.touches.length === 0 && !tap.moved && !atlas.pinchFired;
+        atlas.grab = null;
+        atlas.multiTouch = false;
         if (endedTap) onAtlasTap(tap.x, tap.y);
-        if (e.touches.length === 0) atlas.tap = null;
+        atlas.tap = null;
     },
 
     getZone(x, y) {

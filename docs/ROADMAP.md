@@ -5,7 +5,7 @@ Handoff written 9 December 2026. On 10 December 2026 the whole stack was merged 
 ```bash
 git checkout main
 git pull
-python3 -m http.server 8081 --bind 127.0.0.1
+python3 serve.py
 ```
 
 Open http://127.0.0.1:8081/ for the simulator and http://127.0.0.1:8081/designer.html for the designer. Bind IPv4. `localhost` on this machine has been flaky over IPv6.
@@ -80,8 +80,49 @@ The ride part is the follow camera driven along a path. Since the milestone belo
 ### Other globe limits worth knowing
 
 - The globe camera now comes down to about 13 m (`NEAREST` in `globe.js`), not 1.02 earth radii (127 km). Every tile sits on the unit sphere and is drawn coarse to fine with no depth test (`renderOrder` is the zoom) and back faces culled, so a finer tile always covers the coarser one and the far side never paints over. Each tile's vertices are stored relative to its own centre to keep float precision at a few km. The ocean sphere at radius 0.94 is drawn first. `unprojectLatLng` uses the stable near root and `projectLatLng` only rejects points behind the eye; both used to give up below a few km.
-- Mercator imagery stops near ±85°. Each polar tile adds a flat fan to the pole using one rim texel, so the Arctic and Antarctic are a solid colour wedge, not a photo. That is acceptable until the camera is actually over the pole.
-- Drag follows the pointer, and a flick keeps the earth turning (`throwVelocity` / `coastView` in `globe.js`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
+- Mercator imagery stops near ±85°. Each polar tile closes the pole with streaks of its own edge colour, and one cap per pole (`polarCap`) fades in over them from 85.05° to 86.6° in the average colour of the z=2 tiles' edge row. The pole is one even surface, not a photo, and no longer a pinwheel of wedges. The view itself stops at ±85° latitude.
+- The view's `zoom` is a Web Mercator zoom, which means a lower camera at higher latitudes. Anything that moves the view's latitude keeps the camera's height instead (`zoomAtLat`), and the zoom floor is the farthest camera height (`farthestZoom`), not `GLOBE_ZOOM_MIN`. Before this, turning the earth toward a pole zoomed in.
+
+### Globe gestures (12 December 2026, waiting for Antti's check on iPad and iPhone)
+
+- Pointer events alone drive the globe. On iPad and iPhone the touch-event handler (`touchControls.handleAtlasTouch`) also ran and rewrote `atlas.pointers` with touch ids, so panning and pinching stalled whenever it won the race. It now only runs in a browser without pointer events.
+- Gestures hold the ground, like Google Earth. One finger keeps the earth point it went down on under it (`placeAt` in `globe.js`). Two fingers keep the point between them under their midpoint while the spread sets the zoom, so a pinch pans and zooms at once. A finger landing or lifting restarts the gesture from where things are (`atlasGrabStart`), so lifting one finger of a pinch keeps panning. When the point cannot follow (off the earth, or round the limb), the earth turns by the finger's movement and picks up a new anchor.
+- The racing-thumb check (`contactsAreViewPinch`, both fingers in the middle half of the screen) no longer applies to the globe. It still separates a pinch from two thumbs in the ride.
+- A finger whose lift was never seen is dropped when the next gesture's first finger lands (`isPrimary`), and a lift is always forgotten even with the globe closed.
+- A flick keeps the earth turning (`throwVelocity` / `coastView`, decay time constant 0.55 s). A new drag, pinch, wheel, or flight clears that spin.
+- At most 4 new tile textures go to the GPU per frame (`UPLOADS_PER_FRAME` in `globe.js`), coarse first, and tile images are decoded (`img.decode()`) before they count as loaded. A pinch across a zoom level used to receive dozens of tiles in one frame and Safari decoded and uploaded them all at once, which froze the gesture.
+
+### Ride frame cost on phones (12 December 2026)
+
+The ride dropped frames on an iPhone while a Mac was fine. The CPU time of a frame was small (about 3 ms on a Mac), but a frame made about 5,000 to 7,000 canvas `stroke()` calls and 1,500 `arc()` calls, nearly all in `drawWake`: one per wake segment, hull crest, tip and rail line segment, and droplet ring. iOS pays a fixed cost per stroke. The board shadow also used `ctx.filter = 'blur(3px)'`, which Safari runs as an extra pass every frame for every lifted board.
+
+- `drawWake` opens a batch (`beginWakeBatch`) and closes it (`flushWakeBatch`). `strokeSlimWake` and `strokeWakeRing` add to a `Path2D` per colour, alpha (40 steps, `WAKE_INK_STEPS`) and width, and touching segments join into one polyline. Callers set the colour with `setWakeInk(rgb, alpha)`, not `ctx.strokeStyle`. Outside a batch, each call still draws on its own.
+- `strokePolylineUntil` (racing lines) groups segments whose perspective width is within 8% into one path (`addWorldLineSegment`, `strokeWorldLineBuckets`).
+- `drawBoardShadow` has no blur. Its radial gradient already fades to nothing.
+
+A ride frame is now about 65 strokes, at most about 90 in turns. To measure again, count `CanvasRenderingContext2D.prototype.stroke` calls per frame in the page.
+
+Safari drops a `lineTo` on an empty `Path2D` (Chrome treats it as a `moveTo`), so the first batch cut gaps into the wake in Safari only. Every run in a batch now starts with an explicit `moveTo`.
+
+The ground (`chaseGround.js`) had the globe's old problem: every tile that arrived went to the GPU in the same frame, and its texture cache deleted every texture not drawn this frame once it had 24 spare, so tiles at the edge of a turn were uploaded again and again. Loaded tiles now reach the ground at most `GROUND_TILES_PER_FRAME` (4) per frame through `promoteFreshTiles` (the coarser tile shows until then), and the cache keeps up to 96 spare textures for about 240 frames, least recently drawn first, with a hard cap at three times that.
+
+On the Mac, Safari runs the ride at 60 fps from `127.0.0.1` and from the LAN address alike (checked by Antti on 12 December 2026). The slow moments were single long frames while tiles arrived and in the heaviest rail-turn spray.
+
+Courses outside Helsinki with land around them were far slower (`saved_pmv9k5h8e1rds`: about 4 fps in Safari on the Mac, 8 fps on the iPad with `lift 89.6 ms`). This was older than the globe work. Two things fed each other:
+
+- The ground shader divided by the depth, so a tile reaching behind the eye could not be drawn. `groundQuads` split such tiles up to six levels deep on the CPU: 143 map tiles became about 810 quads, and the set changed every frame as the camera moved.
+- `liftGroundQuads` (the shore bank where there is no city mesh) then cut every one of those pieces into a grid of up to 36 × 36, looked up the land height at every point, and the renderer uploaded each piece on its own: about 670 uploads and 190,000 vertices a frame.
+
+Now the vertex shader writes the same projection without the divide (`gl_Position = (2f·vx/W, 2f·vu/H, vd − 2·NEAR, vd)`), so the GPU clips at the eye and `groundQuads` returns one quad per tile. Each land tile is lifted once (`createLiftCache`, keyed by image, corners and texture window; reset when the land field, the course or ppm changes), at most `LIFTS_PER_FRAME` (4) new tiles a frame, and keeps a static GPU buffer placed by `u_shift`. Every other tile goes up in one `bufferData` per frame. In Chrome on the Mac at the iPad's canvas size, ground plus lift went from 12.3 ms to about 0.2 ms, and draws from 673 to 141 a frame. The start frame is identical to the old one to within rounding.
+
+After that the iPad's Helsinki ride spent 15 to 16 ms a frame on `city`: the Helsinki mesh was rendered in its own WebGL canvas and copied into the game canvas with `drawImage`, and Safari on iPad waits for the GPU to finish the whole city before it can copy. The city canvas is now a layer on screen (`#shoreCanvas`, inserted between `#groundCanvas` and `#gameCanvas`, opacity for the height fade, hidden by `hideChaseShoreLayer` on frames that do not draw it, including the globe). Nothing was drawn into the game canvas under the city except the wash used when the ground has no WebGL. `?perf&shore=copy` brings back the copy for comparison. The 3D buoys (`lines`) and boards still copy the same way; they sit between 2D drawing, so they need more care.
+
+Antti confirmed 60 fps riding at 48 km/h on the iPhone and the iPad on 12 December 2026.
+
+With `?perf`, an inline script in `index.html` shows script errors and WebGL context warnings in a red box at the top, for devices without a console.
+
+To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, tiles, lift, ground, city, lines, wake, boards, hud; tiles and lift show only when the ground is drawn). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
+
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
 
 ## Milestone: one camera, board at real size
