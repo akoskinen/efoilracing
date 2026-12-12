@@ -10,7 +10,7 @@ git pull
 python3 serve.py
 ```
 
-Open http://127.0.0.1:8081/. There is no build step. `serve.py` is `http.server` with caching off: plain `http.server` let Safari, above all on the iPhone, keep running old JavaScript after a pull. For a phone on the same Wi-Fi, Antti runs `python3 serve.py 8081 0.0.0.0` himself. Tests are `node --test *.test.js`.
+Open http://127.0.0.1:8081/. There is no build step. The pages start through `boot.js`, which loads every module as `name.js?v=<ETag>` through an import map, so a browser never mixes cached old modules with new ones after a push to GitHub Pages (Pages lets browsers keep files for ten minutes). A new module must be added to `MODULES` in `boot.js`; `boot.test.js` fails until it is. `serve.py` is `http.server` with caching off: plain `http.server` let Safari, above all on the iPhone, keep running old JavaScript after a pull. For a phone on the same Wi-Fi, Antti runs `python3 serve.py 8081 0.0.0.0` himself. Tests are `node --test *.test.js`.
 
 `main` is the base now. On 10 December 2026 Antti merged the whole stack (rail turn #79, globe #80, mast spray, chase camera, real-size board and gamepad camera #82) into `main` as `194dfe8`. The old `cursor/*-cb0f` branches are history. Do not commit to them.
 
