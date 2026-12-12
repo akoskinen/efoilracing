@@ -7,10 +7,10 @@ You are continuing Antti Koskinen's eFoil racing simulator. The previous session
 ```bash
 git checkout main
 git pull
-python3 -m http.server 8081 --bind 127.0.0.1
+python3 serve.py
 ```
 
-Open http://127.0.0.1:8081/. There is no build step. Tests are `node --test *.test.js`.
+Open http://127.0.0.1:8081/. There is no build step. `serve.py` is `http.server` with caching off: plain `http.server` let Safari, above all on the iPhone, keep running old JavaScript after a pull. For a phone on the same Wi-Fi, Antti runs `python3 serve.py 8081 0.0.0.0` himself. Tests are `node --test *.test.js`.
 
 `main` is the base now. On 10 December 2026 Antti merged the whole stack (rail turn #79, globe #80, mast spray, chase camera, real-size board and gamepad camera #82) into `main` as `194dfe8`. The old `cursor/*-cb0f` branches are history. Do not commit to them.
 

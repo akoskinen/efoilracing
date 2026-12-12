@@ -5,7 +5,7 @@ Handoff written 9 December 2026. On 10 December 2026 the whole stack was merged 
 ```bash
 git checkout main
 git pull
-python3 -m http.server 8081 --bind 127.0.0.1
+python3 serve.py
 ```
 
 Open http://127.0.0.1:8081/ for the simulator and http://127.0.0.1:8081/designer.html for the designer. Bind IPv4. `localhost` on this machine has been flaky over IPv6.
@@ -108,7 +108,9 @@ The ground (`chaseGround.js`) had the globe's old problem: every tile that arriv
 
 On the Mac, Safari runs the ride at 60 fps from `127.0.0.1` and from the LAN address alike (checked by Antti on 12 December 2026). The slow moments were single long frames while tiles arrived and in the heaviest rail-turn spray.
 
-To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, ground, city, lines, wake, boards, hud). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
+Courses outside Helsinki with land around them were far slower (`saved_pmv9k5h8e1rds`, about 4 fps in Safari). `liftGroundQuads` raises the shore bank: every frame it cut each land tile into a grid of up to 36 × 36, looked up the land height at every point, and the renderer uploaded each tile on its own, about 670 uploads and 190,000 vertices a frame, 12 ms in Chrome on a fast Mac. This was older than the globe work. Now `createLiftCache` keeps each tile's lifted triangles (keyed by image, corners and ppm; reset when the land field, the course or ppm changes), only tiles within 500 px are clipped against the near plane each frame, cached tiles keep a static GPU buffer placed by `u_shift`, and every other tile goes up in one `bufferData` per frame. Ground plus lift went from 12.3 ms to about 2 ms, and the frame is identical to the old one to within rounding.
+
+To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, tiles, lift, ground, city, lines, wake, boards, hud; tiles and lift show only when the ground is drawn). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
 
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
 

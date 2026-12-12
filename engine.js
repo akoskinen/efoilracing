@@ -28,9 +28,9 @@ import {
   placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
 } from "./globe.js";
 import { mountCameraPanel } from "./cameraPanel.js";
-import { createGroundRenderer, groundQuads, liftGroundQuads } from "./chaseGround.js";
+import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { drawChaseShore, elevationActive, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD } from './cloud.js';
 import {
@@ -812,6 +812,8 @@ function drawSkyScrim() {
   ctx.fillRect(0, 0, canvas.width, band);
 }
 
+let liftCache = null;
+
 function drawChaseGround(dim) {
   syncGroundSize();
   const cam = viewCamera();
@@ -858,15 +860,22 @@ function drawChaseGround(dim) {
     updateGeoAttribution(blits.length > 0);
     quads = groundQuads(cam, blits);
     chaseTileBlits = blits;
+    perfMark('tiles');
     // The short bank lifts the satellite where there is no reality mesh.
     // On the Helsinki shore the mesh is the land, so the photo stays flat
     // and shows through only as water.
     if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
       const ppm = pixelsPerMeter();
+      // Lifted tiles are cached; a new land field or course starts afresh.
+      const field = landField();
+      if (!liftCache || liftCache.field !== field || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
+        liftCache = Object.assign(createLiftCache(), { field, geo: geoCanvasTransform, ppm });
+      }
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);
         return landHeightAt(m.x, m.y);
-      });
+      }, liftCache);
+      perfMark('lift');
     }
   } else {
     updateGeoAttribution(false);

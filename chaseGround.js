@@ -18,10 +18,12 @@ uniform float u_sp;
 uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
+uniform vec2 u_shift;
 varying vec2 v_uv;
 varying vec2 v_delta;
 void main() {
-  vec3 d = vec3(a_delta, a_z - u_eyeZ);
+  vec2 dl = a_delta + u_shift;
+  vec3 d = vec3(dl, a_z - u_eyeZ);
   float vx = dot(d, u_r3);
   float vu = dot(d, u_u3);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
@@ -31,7 +33,7 @@ void main() {
   float clipY = 1.0 - (sy / u_view.y) * 2.0;
   gl_Position = vec4(clipX * vd, clipY * vd, 0.0, vd);
   v_uv = a_uv;
-  v_delta = a_delta;
+  v_delta = dl;
 }
 `;
 
@@ -183,6 +185,43 @@ export function createGroundRenderer(canvas) {
   const texOf = new Map();
   let scratch = new Float32Array(6 * 5);
   let frame = 0;
+  // Lifted shore tiles that liftGroundQuads cached (q.still) keep their
+  // vertices on the GPU, relative to their first point. u_shift moves them
+  // into place, so a still tile costs no upload per frame.
+  const stillBufs = new Map();
+  function stillBuffer(soup) {
+    const known = stillBufs.get(soup);
+    if (known) {
+      known.used = frame;
+      return known;
+    }
+    const ox = soup[0].x;
+    const oy = soup[0].y;
+    const data = new Float32Array(soup.length * 5);
+    let o = 0;
+    for (const pt of soup) {
+      data[o++] = pt.x - ox;
+      data[o++] = pt.y - oy;
+      data[o++] = pt.z || 0;
+      data[o++] = pt.u;
+      data[o++] = pt.v;
+    }
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    const entry = { buf: b, ox, oy, count: soup.length, used: frame };
+    stillBufs.set(soup, entry);
+    return entry;
+  }
+  function forgetStill() {
+    if (stillBufs.size < 64) return;
+    for (const [soup, e] of stillBufs) {
+      if (frame - e.used > 120) {
+        gl.deleteBuffer(e.buf);
+        stillBufs.delete(soup);
+      }
+    }
+  }
 
   function texture(img) {
     const known = texOf.get(img);
@@ -243,7 +282,6 @@ export function createGroundRenderer(canvas) {
       if (!quads.length) return;
 
       gl.useProgram(program);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       const loc = name => gl.getUniformLocation(program, name);
       gl.uniform1f(loc('u_eyeZ'), camera.eyeZ);
       gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
@@ -256,6 +294,8 @@ export function createGroundRenderer(canvas) {
       gl.uniform1f(loc('u_ppm'), air ? air.ppm : 1);
       gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
       gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
+      const shiftLoc = loc('u_shift');
+      let shifted = false;
 
       const posLoc = gl.getAttribLocation(program, 'a_delta');
       const zLoc = gl.getAttribLocation(program, 'a_z');
@@ -267,15 +307,28 @@ export function createGroundRenderer(canvas) {
       const live = new Set();
       const ex = camera.eyeX;
       const ey = camera.eyeY;
+      // Pass 1: every moving tile's vertices into one array, so the frame
+      // makes one upload instead of one per tile (Safari is slow at many
+      // small bufferData calls). Still tiles keep their own GPU buffers.
+      const plan = [];
+      let total = 0;
       for (const q of quads) {
         let tex;
         try { tex = texture(q.img); } catch { continue; }
         live.add(q.img);
+        if (q.still && q.pts.length >= 3) {
+          plan.push({ tex, still: stillBuffer(q.pts) });
+          continue;
+        }
         const soup = q.soup || q.pts.length !== 4;
         const count = soup ? q.pts.length : 6;
         if (count < 3) continue;
-        const need = count * 5;
-        if (scratch.length < need) scratch = new Float32Array(need);
+        plan.push({ tex, q, soup, first: total, count });
+        total += count;
+      }
+      if (total) {
+        const need = total * 5;
+        if (scratch.length < need) scratch = new Float32Array(Math.max(need, scratch.length * 2));
         let o = 0;
         const emit = (pt) => {
           scratch[o++] = pt.x - ex;
@@ -284,24 +337,51 @@ export function createGroundRenderer(canvas) {
           scratch[o++] = pt.u;
           scratch[o++] = pt.v;
         };
-        if (soup) {
-          for (let i = 0; i < q.pts.length; i++) emit(q.pts[i]);
-        } else {
-          const p = q.pts;
-          emit(p[0]); emit(p[1]); emit(p[2]);
-          emit(p[0]); emit(p[2]); emit(p[3]);
+        for (const d of plan) {
+          if (d.still) continue;
+          const p = d.q.pts;
+          if (d.soup) {
+            for (let i = 0; i < p.length; i++) emit(p[i]);
+          } else {
+            emit(p[0]); emit(p[1]); emit(p[2]);
+            emit(p[0]); emit(p[2]); emit(p[3]);
+          }
         }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf);
         gl.bufferData(gl.ARRAY_BUFFER, scratch.subarray(0, need), gl.DYNAMIC_DRAW);
+      }
+      // Pass 2: draw in the original order (later tiles paint over earlier).
+      let bound = null;
+      const point = (b) => {
+        if (bound === b) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, b);
         gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 20, 0);
         gl.vertexAttribPointer(zLoc, 1, gl.FLOAT, false, 20, 8);
         gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 20, 12);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.drawArrays(gl.TRIANGLES, 0, count);
+        bound = b;
+      };
+      for (const d of plan) {
+        gl.bindTexture(gl.TEXTURE_2D, d.tex);
+        if (d.still) {
+          point(d.still.buf);
+          gl.uniform2f(shiftLoc, d.still.ox - ex, d.still.oy - ey);
+          shifted = true;
+          gl.drawArrays(gl.TRIANGLES, 0, d.still.count);
+          continue;
+        }
+        if (shifted) {
+          gl.uniform2f(shiftLoc, 0, 0);
+          shifted = false;
+        }
+        point(buf);
+        gl.drawArrays(gl.TRIANGLES, d.first, d.count);
       }
       gl.disableVertexAttribArray(posLoc);
       gl.disableVertexAttribArray(zLoc);
       gl.disableVertexAttribArray(uvLoc);
+      if (shifted) gl.uniform2f(shiftLoc, 0, 0);
       forgetUnused(live);
+      forgetStill();
     }
   };
 }
@@ -430,18 +510,66 @@ function corner(p, u, v) {
 }
 
 /**
+ * A cache for liftGroundQuads. The land does not move, so a tile's lifted
+ * grid is the same every frame: without the cache every land tile looked up
+ * hundreds of heights per frame, about 10 ms on a fast Mac and far more on
+ * a phone. Make a new one when the land field or the course changes.
+ */
+export function createLiftCache() {
+  return { frame: 0, map: new Map() };
+}
+
+function liftKey(q, ppm) {
+  const p = q.pts;
+  let k = `${q.behind ? 1 : 0}|${ppm.toFixed(5)}`;
+  for (let i = 0; i < 4; i++) {
+    k += `|${p[i].x.toFixed(2)},${p[i].y.toFixed(2)},${p[i].u.toFixed(5)},${p[i].v.toFixed(5)}`;
+  }
+  return k;
+}
+
+/**
  * Break in-front tiles into a few-metre grid and lift the land side.
  * `heightAt(x, y)` is metres above the water at a world pixel.
  * Water samples stay at 0, so the sea in the photo stays flat.
+ * With `cache` (createLiftCache) each tile is lifted once; tiles that need
+ * no clipping come back with `still: true` and the same `pts` array every
+ * frame, which the ground renderer keeps on the GPU.
  */
-export function liftGroundQuads(camera, quads, ppm, heightAt) {
+export function liftGroundQuads(camera, quads, ppm, heightAt, cache) {
   if (!camera || !heightAt || !(ppm > 0)) return quads;
   const out = [];
+  if (cache) cache.frame++;
   for (const q of quads) {
     const p = q.pts;
     if (!p || p.length !== 4) {
       out.push(q);
       continue;
+    }
+    const clip = !q.behind && q.depth < 500;
+    let byImg = null;
+    let key = null;
+    if (cache) {
+      byImg = cache.map.get(q.img);
+      if (!byImg) {
+        byImg = new Map();
+        cache.map.set(q.img, byImg);
+      }
+      key = liftKey(q, ppm);
+      const hit = byImg.get(key);
+      if (hit) {
+        hit.used = cache.frame;
+        if (!hit.tris) out.push(q);
+        else if (!clip) out.push({ img: q.img, pts: hit.tris, depth: q.depth, soup: true, behind: q.behind, still: true });
+        else {
+          const soup = [];
+          for (let i = 0; i < hit.tris.length; i += 3) {
+            emitClipped(camera, soup, hit.tris[i], hit.tris[i + 1], hit.tris[i + 2]);
+          }
+          if (soup.length >= 3) out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind });
+        }
+        continue;
+      }
     }
     const across = Math.hypot(p[1].x - p[0].x, p[1].y - p[0].y);
     const down = Math.hypot(p[3].x - p[0].x, p[3].y - p[0].y);
@@ -459,6 +587,7 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
       }
     }
     if (!hit) {
+      if (byImg) byImg.set(key, { tris: null, used: cache.frame });
       out.push(q);
       continue;
     }
@@ -484,19 +613,39 @@ export function liftGroundQuads(camera, quads, ppm, heightAt) {
         grid[j * cols + i] = pt;
       }
     }
-    const soup = [];
-    const clip = !q.behind && q.depth < 500;
+    // Unclipped triangles go in the cache; the clip against the near plane
+    // depends on the camera and runs every frame for the close tiles only.
+    const tris = [];
     for (let j = 0; j < ny; j++) {
       for (let i = 0; i < nx; i++) {
         const a = grid[j * cols + i];
         const b = grid[j * cols + i + 1];
         const c = grid[(j + 1) * cols + i + 1];
         const d = grid[(j + 1) * cols + i];
-        emitBankTri(camera, soup, a, b, c, clip);
-        emitBankTri(camera, soup, a, c, d, clip);
+        emitBankTri(camera, tris, a, b, c, false);
+        emitBankTri(camera, tris, a, c, d, false);
       }
     }
-    if (soup.length >= 3) out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind });
+    if (byImg) byImg.set(key, { tris: tris.length >= 3 ? tris : null, used: cache.frame });
+    let soup = tris;
+    if (clip) {
+      soup = [];
+      for (let i = 0; i < tris.length; i += 3) emitClipped(camera, soup, tris[i], tris[i + 1], tris[i + 2]);
+    }
+    if (soup.length >= 3) {
+      out.push({ img: q.img, pts: soup, depth: q.depth, soup: true, behind: q.behind, still: !!byImg && !clip });
+    }
   }
+  if (cache && cache.frame % 120 === 0) forgetLifted(cache);
   return out;
+}
+
+/** Drop lifted tiles that have not been drawn for a few seconds. */
+function forgetLifted(cache) {
+  for (const [img, byImg] of cache.map) {
+    for (const [k, e] of byImg) {
+      if (cache.frame - e.used > 240) byImg.delete(k);
+    }
+    if (!byImg.size) cache.map.delete(img);
+  }
 }

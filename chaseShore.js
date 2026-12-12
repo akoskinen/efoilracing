@@ -802,6 +802,11 @@ export function landHeightAt(x, y) {
   return field.sample(x, y);
 }
 
+/** The current land height field, or null. A new object means new land. */
+export function landField() {
+  return (ready && ready.model && ready.model.field) || null;
+}
+
 export function landFieldReady() {
   return !!(ready && ready.model && ready.model.field);
 }
