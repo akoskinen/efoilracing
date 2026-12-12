@@ -117,6 +117,8 @@ Now the vertex shader writes the same projection without the divide (`gl_Positio
 
 After that the iPad's Helsinki ride spent 15 to 16 ms a frame on `city`: the Helsinki mesh was rendered in its own WebGL canvas and copied into the game canvas with `drawImage`, and Safari on iPad waits for the GPU to finish the whole city before it can copy. The city canvas is now a layer on screen (`#shoreCanvas`, inserted between `#groundCanvas` and `#gameCanvas`, opacity for the height fade, hidden by `hideChaseShoreLayer` on frames that do not draw it, including the globe). Nothing was drawn into the game canvas under the city except the wash used when the ground has no WebGL. `?perf&shore=copy` brings back the copy for comparison. The 3D buoys (`lines`) and boards still copy the same way; they sit between 2D drawing, so they need more care.
 
+Antti confirmed 60 fps riding at 48 km/h on the iPhone and the iPad on 12 December 2026.
+
 With `?perf`, an inline script in `index.html` shows script errors and WebGL context warnings in a red box at the top, for devices without a console.
 
 To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, tiles, lift, ground, city, lines, wake, boards, hud; tiles and lift show only when the ground is drawn). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
