@@ -76,6 +76,10 @@ Details are in the roadmap under "Globe gestures".
 - The city (Helsinki mesh and the OSM shore) is its own canvas layer between the ground and the game canvas, not copied into the game canvas: the copy cost 15 ms a frame on iPad. Do not draw anything into the game canvas that has to sit under the city. `?perf&shore=copy` is the old copy, for comparison. With `?perf`, script errors show in a red box at the top of the screen.
 - Antti confirmed 60 fps riding at 48 km/h on the iPhone and the iPad on 12 December 2026, after clearing Safari's website data once (Safari had kept old module files from plain `http.server`, which mixed versions: `createLiftCache` not found).
 
+## Just landed: publishing the shared tracks (waiting for Antti's check in Safari)
+
+On the World Map, Cmd-C then Cmd-E (Ctrl on other machines) opens a picker for a track library exported from the designer. After a check it replaces the courses everyone sees, on the track board in `cloud.js`, with the leaderboard's write token. Pages load that library and fall back to `efoil-tracks-2026.json`. Details are in the roadmap under "Publishing the shared tracks".
+
 ## How to work
 
 - One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.

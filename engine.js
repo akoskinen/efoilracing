@@ -32,7 +32,7 @@ import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } f
 import { hazeThin } from "./chaseAir.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
-import { SIM_BRAND, SIM_BOARD } from './cloud.js';
+import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
@@ -41,6 +41,7 @@ import {
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
+  setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
   countryGroupForPlace, presetGeoLatLng, LAST_RIDE_STORAGE_KEY, geoFromSavedEntry
@@ -1507,7 +1508,7 @@ function atlasPinsInteractive() {
 }
 
 function atlasChromeTarget(el) {
-  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace'));
+  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace, #atlasPublish'));
 }
 
 function resetAtlasPointers() {
@@ -2940,6 +2941,167 @@ bindChromeTap(document.getElementById('atlasRaceNo'), () => {
   atlas.raceDismissed = atlas.raceOffer?.id || null;
   hideAtlasRace();
 });
+
+// Publishing the shared track library from the World Map. Cmd or Ctrl-C, then
+// Cmd or Ctrl-E within 2 seconds (the leaderboard's edit chord) opens a file
+// picker for a library exported from the designer. After a check it replaces
+// the courses everyone sees, on the track board in cloud.js.
+const atlasPublish = {
+  el: document.getElementById('atlasPublish'),
+  text: document.getElementById('atlasPublishText'),
+  yes: document.getElementById('atlasPublishYes'),
+  no: document.getElementById('atlasPublishNo'),
+  arm: 0,
+  parsed: null,
+  entries: null,
+  busy: false,
+  input: null
+};
+
+function atlasPublishOpen() {
+  return !!atlasPublish.el && atlasPublish.el.classList.contains('open');
+}
+
+function showAtlasPublish(message, ask, yesLabel = 'Publish', noLabel = 'Cancel') {
+  if (!atlasPublish.el) return;
+  atlasPublish.text.textContent = message;
+  atlasPublish.yes.textContent = yesLabel;
+  atlasPublish.no.textContent = noLabel;
+  atlasPublish.yes.hidden = !ask;
+  atlasPublish.el.classList.toggle('ask', true);
+  atlasPublish.el.classList.add('open');
+}
+
+function hideAtlasPublish() {
+  if (atlasPublish.busy || !atlasPublish.el) return;
+  atlasPublish.el.classList.remove('open', 'ask');
+  atlasPublish.parsed = null;
+  atlasPublish.entries = null;
+}
+
+function pickTrackLibraryFile() {
+  if (!atlasPublish.input) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (file) readTrackLibraryFile(file);
+    });
+    document.body.appendChild(input);
+    atlasPublish.input = input;
+  }
+  atlasPublish.input.click();
+}
+
+function startTrackLibraryUpload() {
+  if (atlasPublish.busy) return;
+  atlasPublish.parsed = null;
+  atlasPublish.entries = null;
+  // Safari can refuse a picker opened from a key press; the button opens it too.
+  showAtlasPublish('Choose a track library (.json) to publish for everyone.', true, 'Choose file');
+  pickTrackLibraryFile();
+}
+
+async function readTrackLibraryFile(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    showAtlasPublish(`${file.name} is not valid JSON.`, true, 'Choose file');
+    return;
+  }
+  const imported = parseTrackImport(parsed);
+  const entries = imported.type === 'library'
+    ? imported.entries
+    : (imported.type === 'track' ? [imported.entry] : []);
+  const good = [];
+  const bad = [];
+  for (const entry of entries) {
+    const name = entry.name || entry.track?.name || 'Unnamed';
+    if (!entry.id || !/^[A-Za-z0-9_-]{1,80}$/.test(String(entry.id))) bad.push(`${name} (no id)`);
+    else if (validateTrack(entry.track).errors.length) bad.push(name);
+    else good.push(entry);
+  }
+  if (!good.length) {
+    showAtlasPublish(`${file.name} has no courses to publish.`
+      + (bad.length ? `\nNot valid: ${bad.join(', ')}` : ''), true, 'Choose file');
+    return;
+  }
+  atlasPublish.parsed = { kind: 'efoil-track-library', schemaVersion: 1, exportedAt: parsed.exportedAt || null, tracks: good };
+  atlasPublish.entries = good;
+  const now = globalTrackPresets().length;
+  const newIds = new Set(good.map(e => e.id));
+  const dropped = globalTrackPresets().filter(p => !newIds.has(p.id)).length;
+  let msg = `Publish ${good.length} course${good.length === 1 ? '' : 's'} from ${file.name} for everyone?`;
+  msg += `\nThis replaces the ${now} shared course${now === 1 ? '' : 's'} on the World Map`;
+  msg += dropped ? `, and ${dropped} of them will be gone.` : '.';
+  if (bad.length) msg += `\nSkipped, not valid: ${bad.join(', ')}`;
+  showAtlasPublish(msg, true, 'Publish');
+}
+
+function cloudWriteToken() {
+  try { return localStorage.getItem('efoil_cloud_token') || ''; } catch { return ''; }
+}
+
+async function publishTrackLibrary() {
+  const entries = atlasPublish.entries;
+  if (!entries || atlasPublish.busy) return;
+  if (!cloudWriteToken()) {
+    const token = (window.prompt('Write token for the track board. This browser keeps it, like the leaderboard edit.') || '').trim();
+    if (!token) return;
+    try { localStorage.setItem('efoil_cloud_token', token); } catch {}
+  }
+  atlasPublish.busy = true;
+  atlasPublish.el.classList.remove('ask');
+  atlasPublish.text.textContent = `Publishing 0 of ${entries.length}…`;
+  try {
+    await putTrackLibrary(entries, atlasPublish.parsed, (done, total) => {
+      atlasPublish.text.textContent = `Publishing ${done} of ${total}…`;
+    });
+  } catch (err) {
+    atlasPublish.busy = false;
+    if (err.status === 401) {
+      try { localStorage.removeItem('efoil_cloud_token'); } catch {}
+      showAtlasPublish('The track board did not accept the write token. Nothing changed for other riders. Try again to enter it.', true, 'Try again');
+    } else {
+      showAtlasPublish(`The track board could not take the whole library (${err.message}). The World Map keeps its old list of courses until a publish finishes.`, true, 'Try again');
+    }
+    return;
+  }
+  atlasPublish.busy = false;
+  setGlobalTrackLibrary(atlasPublish.parsed);
+  globalTrackPresets().forEach(p => registerCustomTrack(savedTrackKey(p.id), trackFromPreset(p)));
+  refreshAtlasChrome();
+  const n = entries.length;
+  atlasPublish.entries = null;
+  showAtlasPublish(`Published. Everyone who opens the World Map now gets these ${n} course${n === 1 ? '' : 's'}.`, false, 'Publish', 'Close');
+}
+
+bindChromeTap(atlasPublish.yes, () => {
+  if (atlasPublish.entries) publishTrackLibrary();
+  else pickTrackLibraryFile();
+});
+bindChromeTap(atlasPublish.no, () => hideAtlasPublish());
+
+// Returns true when the key press was part of the chord and is used up.
+function onAtlasPublishChord(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return false;
+  const key = e.key.toLowerCase();
+  if (key === 'c') {
+    atlasPublish.arm = performance.now();
+    return false;
+  }
+  if (key !== 'e') return false;
+  const armed = atlasPublish.arm && performance.now() - atlasPublish.arm < 2000;
+  atlasPublish.arm = 0;
+  if (!armed) return false;
+  e.preventDefault();
+  startTrackLibraryUpload();
+  return true;
+}
 
 if (atlasEls.hud) {
   const opts = { passive: false };
@@ -5086,6 +5248,10 @@ document.addEventListener('keydown', function(e) {
   if (gamePaused || typing) {
     return;
   }
+  if (atlas.open && onAtlasPublishChord(e)) return;
+  // Cmd and Ctrl shortcuts belong to the browser (and the edit chords): Cmd-C
+  // must not open the board rack, Cmd-F must not go full screen.
+  if (e.ctrlKey || e.metaKey) return;
   if (handleProKey(e)) return;
   if (e.target && e.target.closest && e.target.closest('#proRack')) return;
 
@@ -5101,6 +5267,13 @@ document.addEventListener('keydown', function(e) {
   }
 
   if (atlas.open) {
+    if (atlasPublishOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideAtlasPublish();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (atlas.selectedKey) closeAtlasCards();

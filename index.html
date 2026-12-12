@@ -840,6 +840,35 @@
 	#atlasRaceYes { background: #ffd54a; color: #1a1400; font-weight: 700; }
 	#atlasRaceNo { background: rgba(255,255,255,0.12); color: #fff; }
 	#atlasConfirmNo { background: rgba(255,255,255,0.1); color: #fff; }
+	/* Publishing a track library (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E). */
+	#atlasPublish {
+	  pointer-events: auto;
+	  position: absolute;
+	  left: 50%; top: 50%;
+	  transform: translate(-50%, -50%);
+	  width: min(420px, calc(100vw - 32px));
+	  padding: 16px 18px;
+	  background: rgba(12, 18, 24, 0.86);
+	  backdrop-filter: blur(16px);
+	  -webkit-backdrop-filter: blur(16px);
+	  border: 1px solid rgba(255,255,255,0.14);
+	  border-radius: 14px;
+	  box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+	  text-align: center;
+	  display: none;
+	  z-index: 11;
+	}
+	#atlasPublish.open { display: block; }
+	#atlasPublishText { margin: 0; font-size: 14px; line-height: 1.45; white-space: pre-line; }
+	#atlasPublish .row { display: none; gap: 10px; justify-content: center; margin-top: 14px; }
+	#atlasPublish.ask .row { display: flex; }
+	#atlasPublish button {
+	  flex: 1; min-height: 44px; border: none; border-radius: 10px;
+	  padding: 10px 16px; cursor: pointer; font-size: 15px;
+	  touch-action: manipulation;
+	}
+	#atlasPublishYes { background: #ffd54a; color: #1a1400; font-weight: 700; }
+	#atlasPublishNo { background: rgba(255,255,255,0.12); color: #fff; }
 
 	@media (max-width: 700px) {
 	  #atlasCard, #atlasLayouts {
@@ -952,6 +981,13 @@
 	<div id="atlasCard"></div>
 	<div id="atlasLayouts"></div>
 	<button type="button" id="atlasLayoutsBtn">Layouts</button>
+	<div id="atlasPublish" role="dialog" aria-live="polite">
+	  <p id="atlasPublishText"></p>
+	  <div class="row">
+	    <button type="button" id="atlasPublishYes">Publish</button>
+	    <button type="button" id="atlasPublishNo">Cancel</button>
+	  </div>
+	</div>
 	<div id="atlasEmpty">
 	  <p>No saved tracks yet. Design a course, save it with a map location, then pick it from the world.</p>
 	  <a href="designer.html">Open the designer</a>

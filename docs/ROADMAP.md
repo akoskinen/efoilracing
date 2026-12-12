@@ -41,6 +41,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
+| `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
 
@@ -124,6 +125,17 @@ With `?perf`, an inline script in `index.html` shows script errors and WebGL con
 To measure on a device, add `?perf` to the address. A small meter at the bottom left shows frames per second, the worst frame, and the main-thread milliseconds of each part of the frame (sim, tiles, lift, ground, city, lines, wake, boards, hud; tiles and lift show only when the ground is drawn). Switches that leave one suspect out: `batch=0` (one stroke per wake mark, as before the batching), `wake=0` (no wake), `shore=0` (no city mesh), `decode=0` (tiles used without `img.decode()` first). Example: `?track=saved_pmsrzct6yfwbs&perf&shore=0`.
 
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
+
+## Publishing the shared tracks (12 December 2026, waiting for Antti's check)
+
+The courses everyone sees on the World Map are a track library on the track board, so Antti can change them without a push to Pages.
+
+- **How:** design and test courses locally, export them from the designer (Export → all saved tracks). Then, on the World Map, press Cmd-C then Cmd-E (Ctrl on other machines), the same chord as the leaderboard edit. A file picker opens (Safari may refuse it from a key press; the panel's **Choose file** button opens it too).
+- **Check before publishing:** the panel says how many courses the file has, how many shared courses it replaces, how many of those will be gone, and which courses are skipped as invalid or without an id. Nothing is sent until **Publish**.
+- **Token:** publishing needs the board's `WRITE_TOKEN`. The first publish asks for it and keeps it in `localStorage` `efoil_cloud_token`, the same key the leaderboard edit uses. A rejected token is forgotten, so the next try asks again.
+- **On the board:** each course is its own row under its id (`PUT /tracks/:id`), because the worker takes at most 500 KB a request and the whole library is about 1.5 MB. The row `_library` holds the list of ids and is written last, so a half-finished upload never changes what riders load, and a course left out of the new file drops off the map. The worker did not change.
+- **Loading:** `loadGlobalTrackLibrary` in `trackSchema.js` asks the board for `_library` and its courses (at most 5 s), and uses the bundled `efoil-tracks-2026.json` when the board has no library or cannot be reached. Until the first publish, every page gets a 404 for `_library` in the console; that is expected. Saved tracks on a device still sit on top of the shared ones, as before.
+- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open Custom boards and Cmd-F does not go full screen.
 
 ## Milestone: one camera, board at real size
 

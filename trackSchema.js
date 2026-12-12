@@ -35,6 +35,8 @@
 // fits a QR code and WhatsApp. Drafts and JSON export keep the full track.
 ////////////////////////////////////////////////////////////
 
+import { fetchTrackLibrary } from './cloud.js';
+
 export const TRACK_SCHEMA_VERSION = 3;
 export const DRAFT_STORAGE_KEY = 'efoil_track_draft';
 export const LINE_CAPTURE_KEY = 'efoil_line_capture';
@@ -820,25 +822,64 @@ function asGlobalPreset(entry) {
   return preset;
 }
 
+let globalTrackSource = null;
+
+/** 'cloud' or 'bundled': where the shared courses came from. */
+export function globalTrackLibrarySource() {
+  return globalTrackSource;
+}
+
 /** Courses shipped with the sim. Empty until loadGlobalTrackLibrary resolves. */
 export function globalTrackPresets() {
   return globalTrackList;
 }
 
-/** Fetch efoil-tracks-2026.json once and keep the courses for the atlas and the designer. */
+/** Replace the shared courses with a parsed library file. Returns the presets. */
+export function setGlobalTrackLibrary(parsed) {
+  const imported = parseTrackImport(parsed);
+  globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  return globalTrackList;
+}
+
+// The cloud library wins when the board has one. Past this the bundled file
+// is used, so a slow board never keeps the World Map empty.
+const CLOUD_LIBRARY_WAIT_MS = 5000;
+
+function cloudLibrary() {
+  return Promise.race([
+    fetchTrackLibrary(),
+    new Promise(resolve => setTimeout(() => resolve(null), CLOUD_LIBRARY_WAIT_MS))
+  ]).catch(err => {
+    console.warn('Cloud track library unavailable, using the bundled file', err);
+    return null;
+  });
+}
+
+function bundledLibrary() {
+  const url = new URL('./efoil-tracks-2026.json', import.meta.url);
+  return fetch(url).then(res => {
+    if (!res.ok) throw new Error('track library ' + res.status);
+    return res.json();
+  });
+}
+
+/**
+ * Load the shared courses once, for the atlas and the designer: the library
+ * published to the track board (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E), or
+ * efoil-tracks-2026.json when the board has none or cannot be reached.
+ */
 export function loadGlobalTrackLibrary() {
   if (globalTrackLoad) return globalTrackLoad;
-  const url = new URL('./efoil-tracks-2026.json', import.meta.url);
-  globalTrackLoad = fetch(url)
-    .then(res => {
-      if (!res.ok) throw new Error('track library ' + res.status);
-      return res.json();
+  globalTrackLoad = cloudLibrary()
+    .then(lib => {
+      if (lib && lib.tracks.length) {
+        globalTrackSource = 'cloud';
+        return lib;
+      }
+      globalTrackSource = 'bundled';
+      return bundledLibrary();
     })
-    .then(parsed => {
-      const imported = parseTrackImport(parsed);
-      globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
-      return globalTrackList;
-    })
+    .then(parsed => setGlobalTrackLibrary(parsed))
     .catch(err => {
       console.error('Global tracks did not load', err);
       globalTrackLoad = null;
