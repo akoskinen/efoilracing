@@ -6032,83 +6032,17 @@ function strokeWakeRing(x, y, r) {
   b.ly = NaN;
 }
 
-// The wake line now starts where the mast spray lands, not at the mast: the
-// spray is the picture right behind the strut. sprayLandingSample reads the
-// fresh splash rings and gives how far behind the board they land, in metres.
-// The line is still off where half the drops have landed (the middle), and
-// reaches full strength where three quarters have (the thick of the splash,
-// Antti's call). It never goes above WAKE_LINE_MAX_ALPHA and fades out at the
-// tail as before. With no spray (slow, or down on the hull) that stretch
-// eases back to the mast.
-const WAKE_LINE_MAX_ALPHA = 0.75;
-// Off for now (13 December 2026): Antti is trying the ride with no slim line
-// at all, the landing rings standing in for it. Down on the hull the broad
-// wash still shows and fades out as the board lifts. The ghost's line is off
-// too. Set true to bring the line back as described above.
-const DRAW_WAKE_LINE = false;
-const WAKE_FADE_IN_MIN_M = 1;
-// Shares of the fresh drops landed closer than where the line starts and
-// where it is at full strength.
-const WAKE_START_SHARE = 0.5;
-const WAKE_FULL_SHARE = 0.75;
-const SPRAY_LAND_FRESH_S = 0.25;
-const SPRAY_LAND_EASE_S = 0.35;
-const wakeLanding = { start: 0, full: 0 };
-const ghostWakeLanding = { start: 0, full: 0 };
-let wakeLandingAt = 0;
-
-function sprayLandingSample(cloud, head, ppm) {
-  const marks = cloud?.marks;
-  if (!marks?.length || !head) return null;
-  const boardMs = Math.hypot(cloud.boardVx || 0, cloud.boardVy || 0) / ppm;
-  const d = [];
-  for (let i = 0; i < marks.length; i++) {
-    const m = marks[i];
-    if (m.age > SPRAY_LAND_FRESH_S || m.mast === false) continue;
-    // The board has run on since the drop landed.
-    d.push(Math.max(0, Math.hypot(m.x - head.x, m.y - head.y) / ppm - boardMs * m.age));
-  }
-  if (d.length < 4) return null;
-  d.sort((a, b) => a - b);
-  return {
-    start: d[Math.floor(d.length * WAKE_START_SHARE)],
-    full: d[Math.min(d.length - 1, Math.floor(d.length * WAKE_FULL_SHARE))]
-  };
-}
-
-function easeSprayLanding(state, sample, dt) {
-  const k = 1 - Math.exp(-dt / SPRAY_LAND_EASE_S);
-  state.start += ((sample ? sample.start : 0) - state.start) * k;
-  state.full += ((sample ? sample.full : 0) - state.full) * k;
-}
-
-function wakeHeadFade(distM, landing) {
-  const from = landing.start;
-  const to = Math.max(from + WAKE_FADE_IN_MIN_M, landing.full);
-  const t = Math.max(0, Math.min(1, (distM - from) / (to - from)));
-  return t * t * (3 - 2 * t);
-}
-
-// Distance in metres from `head` back along the trail to each point.
-function trailDistancesFromHead(trail, head, ppm) {
-  const n = trail.length;
-  const out = new Float32Array(n);
-  let acc = Math.hypot(trail[n - 1].x - head.x, trail[n - 1].y - head.y) / ppm;
-  out[n - 1] = acc;
-  for (let i = n - 2; i >= 0; i--) {
-    acc += Math.hypot(trail[i + 1].x - trail[i].x, trail[i + 1].y - trail[i].y) / ppm;
-    out[i] = acc;
-  }
-  return out;
-}
+// Every slim wake line (the mast line, the wing tip, the rail, and the
+// ghost's) is a faint 15% hairline (Antti, 13 December 2026): the droplets
+// and their rings do most of the work, the line only gives some structure.
+// The mast line starts at the mast and fades out at the tail. Down on the
+// hull the same trail is the broad wash, at its old strength.
+const WAKE_LINE_ALPHA = 0.15;
+const HULL_WASH_ALPHA = 0.4;
 
 function drawWake(){
   if (SKIP_WAKE) return;
   beginWakeBatch();
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  const nowMs = performance.now();
-  const landDt = wakeLandingAt ? Math.min(0.1, (nowMs - wakeLandingAt) / 1000) : 0;
-  wakeLandingAt = nowMs;
   // Draw player wake
   drawHullWake();
   drawRailRipple();
@@ -6116,24 +6050,20 @@ function drawWake(){
   // a broader, softer wash.
   if (wakeTrail.length >= 2) {
     const origin = wakeOrigin();
-    if (landDt > 0) easeSprayLanding(wakeLanding, sprayLandingSample(spray, origin, ppm), landDt);
-    const dist = trailDistancesFromHead(wakeTrail, origin, ppm);
-    const wash = (p, alpha, distM) => {
+    const wash = (p, alpha) => {
       const water = 1 - (p.foil ?? 1);
-      setWakeInk('255,255,255',
-        WAKE_LINE_MAX_ALPHA * alpha * wakeHeadFade(distM, wakeLanding) * (1 - water * 0.6)
-          * (DRAW_WAKE_LINE ? 1 : water));
+      setWakeInk('255,255,255', alpha * (WAKE_LINE_ALPHA + water * (HULL_WASH_ALPHA - WAKE_LINE_ALPHA)));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
       const t = i / wakeTrail.length;
-      const width = wash(wakeTrail[i], t, dist[i]);
+      const width = wash(wakeTrail[i], t);
       strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
     }
     // The trail is sampled before the move, so join it to where the mast
     // meets the water now.
     const last = wakeTrail[wakeTrail.length - 1];
-    const width = wash(last, 1, 0);
+    const width = wash(last, 1);
     strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   }
   drawTipWake();
@@ -6141,13 +6071,10 @@ function drawWake(){
   drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
-  if (DRAW_WAKE_LINE && (lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
-    const head = ghostWakeTrail[ghostWakeTrail.length - 1];
-    if (landDt > 0) easeSprayLanding(ghostWakeLanding, sprayLandingSample(ghostSpray, head, ppm), landDt);
-    const dist = trailDistancesFromHead(ghostWakeTrail, head, ppm);
+  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
-      const alpha = WAKE_LINE_MAX_ALPHA * t * wakeHeadFade(dist[i], ghostWakeLanding);
+      const alpha = WAKE_LINE_ALPHA * t;
       // Replay is the lap itself, so the trail is the rider's white wash.
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       setWakeInk(wash, alpha);
@@ -6162,7 +6089,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      setWakeInk(wash, 0.9 * fade);
+      setWakeInk(wash, WAKE_LINE_ALPHA * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
     }
     for (let i = 1; i < ghostRailWake.length; i++) {
@@ -6172,7 +6099,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      setWakeInk(wash, 0.9 * fade);
+      setWakeInk(wash, WAKE_LINE_ALPHA * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
   }
@@ -6768,7 +6695,7 @@ function drawTipWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    setWakeInk('255,255,255', 0.9 * fade);
+    setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
   }
 }
@@ -6780,7 +6707,7 @@ function drawRailWake() {
     if (a.run !== b.run) continue;
     const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
     if (fade <= 0) continue;
-    setWakeInk('255,255,255', 0.95 * fade);
+    setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
