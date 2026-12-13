@@ -3,7 +3,9 @@ import {
   SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
   normalizeLap, lapMatches
 } from './cloud.js';
-import { packLeaderboardGhostFrame, sampleGhostFrames } from './trackSchema.js';
+import {
+  packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel
+} from './trackSchema.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -19,6 +21,33 @@ function formatWhen(iso) {
   return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear()
     ? { day: 'numeric', month: 'short' }
     : { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+// Every registered course with the same layout as `trackKey`, this one first.
+// Laps from all of them share one leaderboard.
+function layoutCourseKeys(trackKey) {
+  const configs = window.trackConfigs || {};
+  const own = configs[trackKey];
+  const key = own ? layoutKey(own) : null;
+  if (!key) return [trackKey];
+  const keys = [trackKey];
+  for (const [other, track] of Object.entries(configs)) {
+    if (other !== trackKey && layoutKey(track) === key) keys.push(other);
+  }
+  return keys;
+}
+
+function placeOf(trackKey) {
+  const track = (window.trackConfigs || {})[trackKey];
+  return track ? coursePlaceLabel(track.name) : '';
+}
+
+function ghostShift(fromKey, toKey) {
+  const configs = window.trackConfigs || {};
+  if (!fromKey || fromKey === toKey || !configs[fromKey] || !configs[toKey]) return { x: 0, y: 0 };
+  const a = layoutOrigin(configs[fromKey]);
+  const b = layoutOrigin(configs[toKey]);
+  return { x: b.x - a.x, y: b.y - a.y };
 }
 
 function el(tag, className, text) {
@@ -51,6 +80,7 @@ export class HighScoreManager {
     this.gamePaused = false;
     this.filters = { kind: 'all', period: 'all', brand: 'all' };
     this.trackKey = null;
+    this.courseKeys = [];
     this.localLaps = [];
     this.remoteLaps = [];
     this.brands = [SIM_BRAND];
@@ -233,6 +263,8 @@ export class HighScoreManager {
       .lb-who { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .lb-name { font-size: 16px; font-weight: 650; }
       .lb-board, .lb-when { font-size: 13px; color: rgba(255,255,255,0.62); }
+      .lb-places { margin: 4px 0 0; font-size: 13px; color: rgba(255,255,255,0.62); }
+      .lb-places[hidden] { display: none; }
       .lb-source {
         font-size: 11px;
         letter-spacing: 0.12em;
@@ -349,6 +381,9 @@ export class HighScoreManager {
     const title = el('h2');
     title.className = 'track-name';
     titles.append(title);
+    const places = el('p', 'lb-places');
+    places.hidden = true;
+    titles.append(places);
     head.append(titles);
     const close = el('button', 'lb-close', 'Esc');
     close.type = 'button';
@@ -485,9 +520,23 @@ export class HighScoreManager {
 
   deleteLocalLaps(ids) {
     const drop = new Set(ids);
-    const scores = this.getScores(this.trackKey).filter(score => score && !drop.has(score.id));
-    localStorage.setItem(`highscores_${this.trackKey}`, JSON.stringify(scores));
+    for (const key of this.courseKeys) {
+      const before = this.getScores(key);
+      const scores = before.filter(score => score && !drop.has(score.id));
+      if (scores.length !== before.length) localStorage.setItem(`highscores_${key}`, JSON.stringify(scores));
+    }
     this.localLaps = this.localLaps.filter(lap => !drop.has(lap.id));
+  }
+
+  // This device's laps on every course of the layout, each marked with its course.
+  layoutLocalLaps() {
+    const laps = [];
+    for (const key of this.courseKeys) {
+      for (const lap of this.getScores(key).map(normalizeLap).filter(Boolean)) {
+        laps.push({ ...lap, trackKey: key });
+      }
+    }
+    return laps;
   }
 
   async deleteSelected() {
@@ -646,6 +695,7 @@ export class HighScoreManager {
 
   showScoreList(trackKey = null) {
     this.trackKey = trackKey || window.currentTrackKey;
+    this.courseKeys = layoutCourseKeys(this.trackKey);
     const track = window.trackConfigs && window.trackConfigs[this.trackKey];
     this.cancelPendingTransitions();
     this.editing = false;
@@ -654,7 +704,7 @@ export class HighScoreManager {
     this.board.classList.remove('editing');
     const editBar = this.board.querySelector('.lb-edit');
     if (editBar) editBar.hidden = true;
-    this.localLaps = this.getScores(this.trackKey).map(normalizeLap).filter(Boolean);
+    this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
     this.cloudNote = '';
     this.brands = brandList(this.localLaps, []);
@@ -663,6 +713,14 @@ export class HighScoreManager {
     this.overlay.appendChild(this.board);
     this.overlay.style.display = 'flex';
     this.board.querySelector('.track-name').textContent = track ? track.name : 'This course';
+    const places = this.board.querySelector('.lb-places');
+    if (places) {
+      const shared = this.courseKeys.length > 1;
+      places.hidden = !shared;
+      places.textContent = shared
+        ? `Same layout at ${this.courseKeys.map(placeOf).filter(Boolean).join(', ')}`
+        : '';
+    }
     this.render();
     setTimeout(() => {
       this.overlay.classList.add('highscore-overlay-visible');
@@ -678,10 +736,12 @@ export class HighScoreManager {
     const seq = ++this.loadSeq;
     const filters = { ...this.filters };
     try {
-      const data = await fetchLaps(this.trackKey, filters);
+      const results = await Promise.all(this.courseKeys.map(key =>
+        fetchLaps(key, filters).then(data => ({ key, data }))
+      ));
       if (seq !== this.loadSeq) return;
-      this.remoteLaps = data.laps;
-      this.brands = brandList(this.localLaps, data.brands);
+      this.remoteLaps = results.flatMap(({ key, data }) => data.laps.map(lap => ({ ...lap, trackKey: key })));
+      this.brands = brandList(this.localLaps, results.flatMap(({ data }) => data.brands));
       this.cloudNote = '';
     } catch {
       if (seq !== this.loadSeq) return;
@@ -747,7 +807,9 @@ export class HighScoreManager {
       who.append(el('span', 'lb-name', lap.nickname));
       who.append(el('span', 'lb-board', `${lap.brand} · ${lap.board}`));
       const when = formatWhen(lap.date);
-      if (when) who.append(el('span', 'lb-when', when));
+      const place = this.courseKeys.length > 1 ? placeOf(lap.trackKey) : '';
+      const where = [place, when].filter(Boolean).join(' · ');
+      if (where) who.append(el('span', 'lb-when', where));
       li.append(who);
       li.append(el('span', 'lb-source', lap.kind === 'real' ? 'On water' : 'Simulator'));
       li.append(el('span', 'lb-time', formatLap(lap.time)));
@@ -773,10 +835,12 @@ export class HighScoreManager {
         const full = await fetchLap(id);
         if (full && full.ghostData) lap = full;
       }
+      // A lap ridden on another copy of the layout moves onto this course.
+      const shift = ghostShift(lap.trackKey, this.trackKey);
       const ghostFrames = (lap.ghostData || []).map(frame => ({
         time: frame.time || 0,
-        x: frame.x || 0,
-        y: frame.y || 0,
+        x: (frame.x || 0) + shift.x,
+        y: (frame.y || 0) + shift.y,
         heading: frame.heading || 0,
         speedKmh: frame.speedKmh,
         leanDeg: frame.leanDeg,

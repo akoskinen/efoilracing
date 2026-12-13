@@ -137,6 +137,16 @@ The courses everyone sees on the World Map are a track library on the track boar
 - **Loading:** `loadGlobalTrackLibrary` in `trackSchema.js` asks the board for `_library` and its courses (at most 5 s), and uses the bundled `efoil-tracks-2026.json` when the board has no library or cannot be reached. Until the first publish, every page gets a 404 for `_library` in the console; that is expected. Saved tracks on a device still sit on top of the shared ones, as before.
 - Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open Custom boards and Cmd-F does not go full screen.
 
+## One leaderboard per layout (13 December 2026, waiting for Antti's check)
+
+A lap time compares across every course with the same layout, wherever it was ridden. Antti's call: the dimensions of a course matter, its place does not.
+
+- **Layout:** `layoutKey(track)` in `trackSchema.js`. The buoys in the order they are rounded, the side of each rounding, and the start and finish gates, measured in whole metres from the start gate. Place, map rotation, name, rider start and racing lines do not count. The default rounding equals the same rounding written out. In the bundled library: Race Days Heathrow, Martinchel and Template share one layout, and Speedtrack Valkenburgse meer, Tuorinniemi and Empuria Brava Lake share another. Speedtrack Martinchel rounds five buoys and stays apart.
+- **Leaderboard:** `highscores.js` gathers this device's laps and the cloud laps of every registered course with the layout (one `/laps?track=` request per course, so the worker did not change). A lap is still saved under the course it was ridden on.
+- **Place:** when a layout has more than one course, the board says "Same layout at …" under the title, and each lap shows its place before the date: the part of the course name after the last " - " (`coursePlaceLabel`).
+- **Ghosts:** a lap from another copy moves onto the course being ridden by the difference of their start gates (`layoutOrigin`). Copies are not rotated against each other in metres; the map rotation is separate.
+- **Real laps:** laps from Piet's eFoil racing app should come in the same way, matched to a layout by its dimensions. How the GPS track is lined up with the layout is still open: Antti is asking Piet whether he sends the gate and buoy GPS positions of each session, or the track already in metres from the start gate.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.

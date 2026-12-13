@@ -2181,3 +2181,61 @@ export function trackFromSessionGpx(gpxText, options = {}) {
     note: 'Imported from session GPX'
   });
 }
+
+// ── Course layouts ──────────────────────────────────────────────────────────
+// Laps compare across every course with the same layout, wherever it sits on
+// the map: the same buoys in metres, rounded in the same order and on the same
+// sides, through the same gate. Place, rotation on the map, name, rider start
+// and racing lines do not count. Positions are taken from the start gate, so
+// a copy moved inside the designer's metre grid is still the same layout.
+
+function layoutAnchor(track) {
+  const s = track?.gate?.start;
+  if (isSegment(s)) return { x: s.x1, y: s.y1 };
+  const first = (track?.buoys || []).find(b => b && b.type !== 'marker' && Number.isFinite(b.x));
+  return first ? { x: first.x, y: first.y } : { x: 0, y: 0 };
+}
+
+/** The point layout positions are measured from; ghosts move between copies by it. */
+export function layoutOrigin(track) {
+  return layoutAnchor(track);
+}
+
+function layoutHash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * A short key shared by every course with the same layout, or null when the
+ * course has no turn buoys. Positions count to the whole metre.
+ */
+export function layoutKey(track) {
+  if (!track || !Array.isArray(track.buoys)) return null;
+  const copy = { buoys: track.buoys, visits: track.visits ? track.visits.slice() : undefined };
+  ensureVisits(copy);
+  if (!copy.visits.length) return null;
+  const o = layoutAnchor(track);
+  const m = v => Math.round(Number(v)) || 0;
+  const pt = (x, y) => `${m(x - o.x)},${m(y - o.y)}`;
+  const parts = copy.visits.map(v => {
+    const b = track.buoys[v.buoy];
+    return `${pt(b.x, b.y)}${v.side === 'left' ? 'L' : 'R'}`;
+  });
+  const g = track.gate || {};
+  const seg = s => (isSegment(s) ? `${pt(s.x1, s.y1)}>${pt(s.x2, s.y2)}` : '-');
+  const same = g.sameStartFinish !== false;
+  parts.push(`g${seg(g.start)}${same ? '' : '|' + seg(g.finish)}${g.directional ? 'd' : ''}${!same && g.directionalFinish ? 'f' : ''}`);
+  return 'L' + layoutHash(parts.join(';'));
+}
+
+/** The place part of a course name: "Race Days 2026 - Heathrow" gives "Heathrow". */
+export function coursePlaceLabel(name) {
+  const text = String(name || '').trim();
+  const cut = text.lastIndexOf(' - ');
+  return cut > 0 ? text.slice(cut + 3).trim() || text : text;
+}
