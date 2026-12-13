@@ -18,7 +18,7 @@ import {
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
-import { clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
@@ -6041,6 +6041,11 @@ function strokeWakeRing(x, y, r) {
 // tail as before. With no spray (slow, or down on the hull) that stretch
 // eases back to the mast.
 const WAKE_LINE_MAX_ALPHA = 0.75;
+// Off for now (13 December 2026): Antti is trying the ride with no slim line
+// at all, the landing rings standing in for it. Down on the hull the broad
+// wash still shows and fades out as the board lifts. The ghost's line is off
+// too. Set true to bring the line back as described above.
+const DRAW_WAKE_LINE = false;
 const WAKE_FADE_IN_MIN_M = 1;
 // Shares of the fresh drops landed closer than where the line starts and
 // where it is at full strength.
@@ -6059,7 +6064,7 @@ function sprayLandingSample(cloud, head, ppm) {
   const d = [];
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
-    if (m.age > SPRAY_LAND_FRESH_S) continue;
+    if (m.age > SPRAY_LAND_FRESH_S || m.mast === false) continue;
     // The board has run on since the drop landed.
     d.push(Math.max(0, Math.hypot(m.x - head.x, m.y - head.y) / ppm - boardMs * m.age));
   }
@@ -6116,7 +6121,8 @@ function drawWake(){
     const wash = (p, alpha, distM) => {
       const water = 1 - (p.foil ?? 1);
       setWakeInk('255,255,255',
-        WAKE_LINE_MAX_ALPHA * alpha * wakeHeadFade(distM, wakeLanding) * (1 - water * 0.6));
+        WAKE_LINE_MAX_ALPHA * alpha * wakeHeadFade(distM, wakeLanding) * (1 - water * 0.6)
+          * (DRAW_WAKE_LINE ? 1 : water));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
@@ -6135,7 +6141,7 @@ function drawWake(){
   drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
-  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
+  if (DRAW_WAKE_LINE && (lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
     const head = ghostWakeTrail[ghostWakeTrail.length - 1];
     if (landDt > 0) easeSprayLanding(ghostWakeLanding, sprayLandingSample(ghostSpray, head, ppm), landDt);
     const dist = trailDistancesFromHead(ghostWakeTrail, head, ppm);
@@ -6175,7 +6181,8 @@ function drawWake(){
   flushWakeBatch();
 }
 
-// A mast droplet lands as a small ring on the water. It fades out over a second.
+// A mast droplet lands as a small ring on the water. It fades out over
+// SPLASH_LIFE_S.
 function drawSprayMarks(cloud, rgb) {
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
@@ -6184,7 +6191,7 @@ function drawSprayMarks(cloud, rgb) {
   if (own) beginWakeBatch();
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
-    const fade = 1 - m.age;
+    const fade = 1 - m.age / SPLASH_LIFE_S;
     if (fade <= 0) continue;
     const p = projectWorld(m.x, m.y);
     if (!p) continue;
