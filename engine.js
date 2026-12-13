@@ -6032,30 +6032,93 @@ function strokeWakeRing(x, y, r) {
   b.ly = NaN;
 }
 
+// The wake line now starts where the mast spray lands, not at the mast: the
+// spray is the picture right behind the strut. sprayLanding reads the fresh
+// splash rings and gives how far behind the board they land, in metres, as a
+// near edge and a middle. The line fades in over that stretch, never goes
+// above WAKE_LINE_MAX_ALPHA, and fades out at the tail as before. With no
+// spray (slow, or down on the hull) the stretch eases back to the mast.
+const WAKE_LINE_MAX_ALPHA = 0.75;
+const WAKE_FADE_IN_MIN_M = 1;
+const SPRAY_LAND_FRESH_S = 0.25;
+const SPRAY_LAND_EASE_S = 0.35;
+const wakeLanding = { near: 0, mid: 0 };
+const ghostWakeLanding = { near: 0, mid: 0 };
+let wakeLandingAt = 0;
+
+function sprayLandingSample(cloud, head, ppm) {
+  const marks = cloud?.marks;
+  if (!marks?.length || !head) return null;
+  const boardMs = Math.hypot(cloud.boardVx || 0, cloud.boardVy || 0) / ppm;
+  const d = [];
+  for (let i = 0; i < marks.length; i++) {
+    const m = marks[i];
+    if (m.age > SPRAY_LAND_FRESH_S) continue;
+    // The board has run on since the drop landed.
+    d.push(Math.max(0, Math.hypot(m.x - head.x, m.y - head.y) / ppm - boardMs * m.age));
+  }
+  if (d.length < 4) return null;
+  d.sort((a, b) => a - b);
+  return { near: d[Math.floor(d.length * 0.2)], mid: d[Math.floor(d.length * 0.5)] };
+}
+
+function easeSprayLanding(state, sample, dt) {
+  const k = 1 - Math.exp(-dt / SPRAY_LAND_EASE_S);
+  state.near += ((sample ? sample.near : 0) - state.near) * k;
+  state.mid += ((sample ? sample.mid : 0) - state.mid) * k;
+}
+
+function wakeHeadFade(distM, landing) {
+  const from = landing.near;
+  const to = Math.max(from + WAKE_FADE_IN_MIN_M, landing.mid);
+  const t = Math.max(0, Math.min(1, (distM - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+}
+
+// Distance in metres from `head` back along the trail to each point.
+function trailDistancesFromHead(trail, head, ppm) {
+  const n = trail.length;
+  const out = new Float32Array(n);
+  let acc = Math.hypot(trail[n - 1].x - head.x, trail[n - 1].y - head.y) / ppm;
+  out[n - 1] = acc;
+  for (let i = n - 2; i >= 0; i--) {
+    acc += Math.hypot(trail[i + 1].x - trail[i].x, trail[i + 1].y - trail[i].y) / ppm;
+    out[i] = acc;
+  }
+  return out;
+}
+
 function drawWake(){
   if (SKIP_WAKE) return;
   beginWakeBatch();
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const nowMs = performance.now();
+  const landDt = wakeLandingAt ? Math.min(0.1, (nowMs - wakeLandingAt) / 1000) : 0;
+  wakeLandingAt = nowMs;
   // Draw player wake
   drawHullWake();
   drawRailRipple();
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
   if (wakeTrail.length >= 2) {
-    const wash = (p, alpha) => {
+    const origin = wakeOrigin();
+    if (landDt > 0) easeSprayLanding(wakeLanding, sprayLandingSample(spray, origin, ppm), landDt);
+    const dist = trailDistancesFromHead(wakeTrail, origin, ppm);
+    const wash = (p, alpha, distM) => {
       const water = 1 - (p.foil ?? 1);
-      setWakeInk('255,255,255', alpha * (1 - water * 0.6));
+      setWakeInk('255,255,255',
+        WAKE_LINE_MAX_ALPHA * alpha * wakeHeadFade(distM, wakeLanding) * (1 - water * 0.6));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
       const t = i / wakeTrail.length;
-      const width = wash(wakeTrail[i], t);
+      const width = wash(wakeTrail[i], t, dist[i]);
       strokeSlimWake(wakeTrail[i - 1].x, wakeTrail[i - 1].y, wakeTrail[i].x, wakeTrail[i].y, width);
     }
     // The trail is sampled before the move, so join it to where the mast
     // meets the water now.
     const last = wakeTrail[wakeTrail.length - 1];
-    const origin = wakeOrigin();
-    const width = wash(last, 1);
+    const width = wash(last, 1, 0);
     strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   }
   drawTipWake();
@@ -6064,9 +6127,12 @@ function drawWake(){
 
   // Draw ghost wake during active laps or free preview
   if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
+    const head = ghostWakeTrail[ghostWakeTrail.length - 1];
+    if (landDt > 0) easeSprayLanding(ghostWakeLanding, sprayLandingSample(ghostSpray, head, ppm), landDt);
+    const dist = trailDistancesFromHead(ghostWakeTrail, head, ppm);
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
-      const alpha = t;
+      const alpha = WAKE_LINE_MAX_ALPHA * t * wakeHeadFade(dist[i], ghostWakeLanding);
       // Replay is the lap itself, so the trail is the rider's white wash.
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       setWakeInk(wash, alpha);

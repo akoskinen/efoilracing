@@ -253,6 +253,7 @@ The stick-click change is easy to get wrong: both clicks are the rail turn today
 
 These came up and were settled. Do not reopen them as part of the milestones above.
 
+- The slim wake line starts where the mast spray lands, not at the mast, fades in over the stretch where the drops land, and is never more than 75% opaque. Below the spray speed it starts at the mast with a 1 m fade. The ghost's line does the same. Antti's call (13 December 2026): the spray is the picture right behind the strut.
 - Mast spray climbs halfway from the water to the underside of the board at full speed, not halfway along the 85 cm strut, and not up to the board. It leans with the mast and leaves from the trailing edge. Droplets stay visible until they hit the water, then a small ring fades in about a second. Droplets that would hit the board in a steep lean do **not** bounce. Rail spray and the wing tip are unchanged.
 - One marker that is a single course flies straight in, and the mesh loads when the flight lands. Several layouts on one spot that still share a marker open the list. Imagery stays Esri satellite.
 - A rail turn can be committed before the lean crosses upright. Shift or a stick click held through the middle still counts.

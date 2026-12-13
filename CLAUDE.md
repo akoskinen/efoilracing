@@ -23,7 +23,7 @@ Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell
 Leave this alone unless a bug in it is reported again.
 
 - Rail turn: Shift or a stick click, including a press held through upright. Rail spray, a thicker wake, and ripples. See `railTurn.js`.
-- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`.
+- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`. The slim wake line starts where those drops land (measured from the fresh splash rings, about 3 m back at 46 km/h), fades in over that stretch and peaks at 75% (`WAKE_LINE_MAX_ALPHA`, `sprayLandingSample` in `engine.js`).
 - The pink ghost uses the same spray, tinted. A replay of your own lap stays white.
 - The globe can be dragged and thrown, pinch-out zooms in, and closer zooms ask for sharper Esri tiles. Imagery stays Esri. One course on a marker flies straight in and the mesh loads when the flight lands. Several layouts on one spot open a list.
 
