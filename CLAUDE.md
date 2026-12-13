@@ -23,7 +23,7 @@ Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell
 Leave this alone unless a bug in it is reported again.
 
 - Rail turn: Shift or a stick click, including a press held through upright. Rail spray, a thicker wake, and ripples. See `railTurn.js`.
-- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`. The slim wake line starts where those drops land (measured from the fresh splash rings, about 3 m back at 46 km/h), fades in over that stretch and peaks at 75% (`WAKE_LINE_MAX_ALPHA`, `sprayLandingSample` in `engine.js`).
+- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`. The slim wake line starts where half the fresh drops have landed and is at full strength where three quarters have, the thick of the splash (about 2.8 m and 3.8 m back at 40 km/h). It peaks at 75% (`WAKE_LINE_MAX_ALPHA`, `WAKE_START_SHARE`, `WAKE_FULL_SHARE`, `sprayLandingSample` in `engine.js`).
 - The pink ghost uses the same spray, tinted. A replay of your own lap stays white.
 - The globe can be dragged and thrown, pinch-out zooms in, and closer zooms ask for sharper Esri tiles. Imagery stays Esri. One course on a marker flies straight in and the mesh loads when the flight lands. Several layouts on one spot open a list.
 
@@ -86,7 +86,7 @@ The leaderboard shows laps from every course with the same layout (same buoys, r
 
 ## Just landed: minimal ride HUD (waiting for Antti's check in Safari)
 
-Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". Branch `cursor/minimal-hud`, stacked on `cursor/layout-leaderboard`.
+Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to a quarter with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". Branch `cursor/minimal-hud`, stacked on `cursor/layout-leaderboard`.
 
 ## How to work
 

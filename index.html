@@ -41,6 +41,8 @@
 	  width: auto;
 	  max-width: min(240px, 50vw);
 	  z-index: 8;
+	  transform-origin: 50% 0;
+	  transition: transform 0.6s ease;
 	  pointer-events: none;
 	  user-select: none;
 	  -webkit-user-select: none;
@@ -716,6 +718,10 @@
 	#viewChrome,
 	#ghostTimeline {
 	  transition: opacity 0.3s ease, visibility 0s linear 0s;
+	}
+	/* The Pegasus shrinks to a quarter while riding, its top edge fixed. */
+	body.hud-riding #brandMark {
+	  transform: translateX(-50%) scale(0.25);
 	}
 	body.hud-riding #rideChrome,
 	body.hud-riding #viewChrome,

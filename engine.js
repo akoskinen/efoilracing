@@ -6033,17 +6033,23 @@ function strokeWakeRing(x, y, r) {
 }
 
 // The wake line now starts where the mast spray lands, not at the mast: the
-// spray is the picture right behind the strut. sprayLanding reads the fresh
-// splash rings and gives how far behind the board they land, in metres, as a
-// near edge and a middle. The line fades in over that stretch, never goes
-// above WAKE_LINE_MAX_ALPHA, and fades out at the tail as before. With no
-// spray (slow, or down on the hull) the stretch eases back to the mast.
+// spray is the picture right behind the strut. sprayLandingSample reads the
+// fresh splash rings and gives how far behind the board they land, in metres.
+// The line is still off where half the drops have landed (the middle), and
+// reaches full strength where three quarters have (the thick of the splash,
+// Antti's call). It never goes above WAKE_LINE_MAX_ALPHA and fades out at the
+// tail as before. With no spray (slow, or down on the hull) that stretch
+// eases back to the mast.
 const WAKE_LINE_MAX_ALPHA = 0.75;
 const WAKE_FADE_IN_MIN_M = 1;
+// Shares of the fresh drops landed closer than where the line starts and
+// where it is at full strength.
+const WAKE_START_SHARE = 0.5;
+const WAKE_FULL_SHARE = 0.75;
 const SPRAY_LAND_FRESH_S = 0.25;
 const SPRAY_LAND_EASE_S = 0.35;
-const wakeLanding = { near: 0, mid: 0 };
-const ghostWakeLanding = { near: 0, mid: 0 };
+const wakeLanding = { start: 0, full: 0 };
+const ghostWakeLanding = { start: 0, full: 0 };
 let wakeLandingAt = 0;
 
 function sprayLandingSample(cloud, head, ppm) {
@@ -6059,18 +6065,21 @@ function sprayLandingSample(cloud, head, ppm) {
   }
   if (d.length < 4) return null;
   d.sort((a, b) => a - b);
-  return { near: d[Math.floor(d.length * 0.2)], mid: d[Math.floor(d.length * 0.5)] };
+  return {
+    start: d[Math.floor(d.length * WAKE_START_SHARE)],
+    full: d[Math.min(d.length - 1, Math.floor(d.length * WAKE_FULL_SHARE))]
+  };
 }
 
 function easeSprayLanding(state, sample, dt) {
   const k = 1 - Math.exp(-dt / SPRAY_LAND_EASE_S);
-  state.near += ((sample ? sample.near : 0) - state.near) * k;
-  state.mid += ((sample ? sample.mid : 0) - state.mid) * k;
+  state.start += ((sample ? sample.start : 0) - state.start) * k;
+  state.full += ((sample ? sample.full : 0) - state.full) * k;
 }
 
 function wakeHeadFade(distM, landing) {
-  const from = landing.near;
-  const to = Math.max(from + WAKE_FADE_IN_MIN_M, landing.mid);
+  const from = landing.start;
+  const to = Math.max(from + WAKE_FADE_IN_MIN_M, landing.full);
   const t = Math.max(0, Math.min(1, (distM - from) / (to - from)));
   return t * t * (3 - 2 * t);
 }
