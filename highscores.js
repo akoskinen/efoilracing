@@ -829,6 +829,7 @@ export class HighScoreManager {
     const laps = this.visibleLaps();
     let lap = laps.find(item => item.id === id);
     if (!lap) return;
+    const rank = laps.indexOf(lap) + 1;
     this.hideOverlay();
     try {
       if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
@@ -857,7 +858,9 @@ export class HighScoreManager {
         distance: lap.distance,
         time: lap.time,
         frames: ghostFrames,
-        riderName: lap.nickname
+        riderName: lap.nickname,
+        // Shown under the name in the ride HUD: "#1 · Martinchel".
+        sourceNote: [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)].filter(Boolean).join(' · ')
       };
       window.ghostDataMap.set(this.trackKey, formattedGhost);
       window.currentGhost = formattedGhost;

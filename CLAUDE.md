@@ -84,6 +84,10 @@ On the World Map, Cmd-C then Cmd-E (Ctrl on other machines) opens a picker for a
 
 The leaderboard shows laps from every course with the same layout (same buoys, rounding and gate in metres), wherever it is on the map, and each lap shows its place. Ghosts from another copy move onto the course being ridden. Details are in the roadmap under "One leaderboard per layout". Real laps from Piet's eFoil racing app will be matched by layout too; how to line up their GPS tracks is still open.
 
+## Just landed: minimal ride HUD (waiting for Antti's check in Safari)
+
+Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". Branch `cursor/minimal-hud`, stacked on `cursor/layout-leaderboard`.
+
 ## How to work
 
 - One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.

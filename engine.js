@@ -1217,6 +1217,8 @@ function selectTrack(key) {
   currentTrackKey = key;
   currentTrack = trackConfigs[key];
   window.currentTrackKey = key;
+  if (keepCurrentGhost && pinnedGhost?.trackKey !== key) setKeepCurrentGhost(false);
+  expandedLapNo = null;
   rememberLastRide(key);
   resetRideForNewTrack();
   computeBuoys();
@@ -1271,9 +1273,9 @@ const rideHudEls = [
   document.getElementById('rideMeter'),
   document.getElementById('lapHistory'),
   document.getElementById('ghostHud'),
+  document.getElementById('lapList'),
   document.getElementById('ghostTimeline'),
-  document.getElementById('customizeGhostBtn'),
-  document.getElementById('ghostCustomize'),
+  document.getElementById('replayBadge'),
   document.getElementById('brandMark')
 ].filter(Boolean);
 const ATLAS_DOT_R = 9;
@@ -2783,9 +2785,31 @@ bindChromeTap(document.getElementById('customizeGhostBtn'), () => {
   const panel = document.getElementById('ghostCustomize');
   setGhostCustomizeOpen(!panel?.classList.contains('open'));
 });
-bindChromeTap(document.getElementById('keepGhostBtn'), () => {
-  toggleKeepCurrentGhost();
-});
+bindChromeTap(document.getElementById('zoomBtn'), () => cycleZoomStop(1));
+bindChromeTap(document.getElementById('replayBadge'), () => setGhostReplay(false));
+(function bindGhostChoices() {
+  const host = document.getElementById('ghostChoices');
+  if (host) {
+    bindChromeTap(host, e => {
+      const btn = e.target?.closest?.('[data-ghost]');
+      if (!btn || btn.disabled) return;
+      chooseGhost(btn.dataset.ghost);
+      setGhostCustomizeOpen(false);
+    });
+  }
+  const laps = document.getElementById('lapList');
+  if (laps) {
+    // A tap opens one lap's details. Scrolling the list must still work, so
+    // this listens for click rather than pointerdown.
+    laps.addEventListener('click', e => {
+      const row = e.target?.closest?.('[data-lap]');
+      if (!row) return;
+      const no = Number(row.dataset.lap);
+      expandedLapNo = expandedLapNo === no ? null : no;
+      renderLapList(true);
+    });
+  }
+})();
 
 function ghostTimeFromPointer(e, trackEl) {
   const r = trackEl.getBoundingClientRect();
@@ -3180,24 +3204,151 @@ function setShowRacingLines(on) {
   updatePathButtonState();
 }
 
+// The ghost for the next lap. 'latest' follows your newest clean lap on
+// this course, 'best' your fastest this session, and 'pinned' holds one
+// chosen ghost (a leaderboard lap, a loaded file or a racing line) until you
+// pick another. keepCurrentGhost stays the flag the rest of the code reads:
+// it is true exactly when a ghost is pinned.
+let ghostFollow = 'latest';
+let pinnedGhost = null;
+const bestLapGhostMap = new Map();
+
+function ownLapGhost(kind) {
+  if (kind === 'best') return bestLapGhostMap.get(currentTrackKey) || null;
+  return lastValidGhost && lastValidGhost.trackKey === currentTrackKey ? lastValidGhost : null;
+}
+
+function isOwnLapGhost(ghost) {
+  return !!ghost && (ghost === ownLapGhost('latest') || ghost === ownLapGhost('best'));
+}
+
 function setKeepCurrentGhost(on) {
   keepCurrentGhost = !!on;
   window.keepCurrentGhost = keepCurrentGhost;
-  updateKeepGhostButton();
+  if (keepCurrentGhost) {
+    ghostFollow = 'pinned';
+    if (currentGhost) pinnedGhost = currentGhost;
+  } else if (ghostFollow === 'pinned') {
+    ghostFollow = 'latest';
+  }
+  renderGhostMenu();
+}
+
+function ghostChoices() {
+  const out = [];
+  if (pinnedGhost && pinnedGhost.trackKey === currentTrackKey && !pinnedGhost.trackLineId) {
+    out.push({ id: 'pinned', label: ghostNameText(pinnedGhost) || 'Loaded ghost', time: ghostLapTime(pinnedGhost) });
+  }
+  (currentTrack?.racingLines || []).forEach(line => {
+    if (!line.ghost?.frames?.length) return;
+    const ghost = currentGhost?.trackLineId === line.id ? currentGhost : null;
+    out.push({ id: `line:${line.id}`, label: line.name || 'Racing line', time: ghost ? ghostLapTime(ghost) : line.ghost.lapTime });
+  });
+  const latest = ownLapGhost('latest');
+  const best = ownLapGhost('best');
+  out.push({ id: 'latest', label: 'My latest lap', time: ghostLapTime(latest), disabled: !latest });
+  out.push({ id: 'best', label: 'My best lap', time: ghostLapTime(best), disabled: !best });
+  return out;
+}
+
+function activeGhostChoiceId() {
+  if (!currentGhost || !showGhost) return '';
+  if (currentGhost.trackLineId) return `line:${currentGhost.trackLineId}`;
+  if (keepCurrentGhost) return 'pinned';
+  if (currentGhost === ownLapGhost('best') && ghostFollow === 'best') return 'best';
+  if (currentGhost === ownLapGhost('latest')) return 'latest';
+  return ghostFollow;
+}
+
+function chooseGhost(id) {
+  if (ghostReplay) setGhostReplay(false);
+  let ghost = null;
+  if (id === 'pinned') {
+    ghost = pinnedGhost;
+  } else if (id.startsWith('line:')) {
+    const line = currentTrack?.racingLines?.find(l => `line:${l.id}` === id);
+    ghost = line ? ghostFromRacingLine(line) : null;
+    if (ghost) {
+      ghost.trackKey = currentTrackKey;
+      activeChaseLineId = line.id;
+    }
+  } else {
+    ghost = ownLapGhost(id);
+  }
+  if (!ghost?.frames?.length) return;
+  currentGhost = ghost;
+  showGhost = true;
+  if (id === 'latest' || id === 'best') {
+    ghostFollow = id;
+    keepCurrentGhost = false;
+    window.keepCurrentGhost = false;
+    ghostDataMap.set(currentTrackKey, ghost);
+  } else {
+    setKeepCurrentGhost(true);
+  }
+  resetGhostTimeline();
+  clearGhostTrails();
+  updateGhostStats();
+}
+
+// The pad's d-pad down steps through the same choices as the menu.
+function cycleGhostChoice() {
+  const list = ghostChoices().filter(c => !c.disabled);
+  if (!list.length) return;
+  const at = list.findIndex(c => c.id === activeGhostChoiceId());
+  chooseGhost(list[(at + 1) % list.length].id);
 }
 
 function toggleKeepCurrentGhost() {
-  if (keepCurrentGhost) restorePreviousLapGhost();
-  else setKeepCurrentGhost(true);
+  cycleGhostChoice();
 }
 
-function updateKeepGhostButton() {
-  const btn = document.getElementById('keepGhostBtn');
-  if (!btn) return;
-  btn.textContent = keepCurrentGhost ? 'G Use previous lap' : 'G Keep current ghost';
-  btn.title = keepCurrentGhost
-    ? 'Race your previous lap again (G)'
-    : 'Hold this ghost instead of using your previous lap (G)';
+function formatLapShort(sec) {
+  const t = Math.max(0, Number(sec) || 0);
+  if (t < 60) return t.toFixed(2);
+  const m = Math.floor(t / 60);
+  return `${m}:${(t - m * 60).toFixed(2).padStart(5, '0')}`;
+}
+
+function ghostLapTime(ghost) {
+  if (!ghost) return 0;
+  const last = ghost.frames?.[ghost.frames.length - 1];
+  return Number(last?.finalLapTime ?? ghost.time ?? last?.time) || 0;
+}
+
+let ghostMenuSig = '';
+function renderGhostMenu() {
+  const host = document.getElementById('ghostChoices');
+  const btn = document.getElementById('customizeGhostBtn');
+  if (!host || !btn) return;
+  const list = ghostChoices();
+  const active = activeGhostChoiceId();
+  const sig = active + '|' + list.map(c => `${c.id}:${c.label}:${c.time}:${c.disabled ? 1 : 0}`).join(';');
+  if (sig === ghostMenuSig) return;
+  ghostMenuSig = sig;
+  host.textContent = '';
+  list.forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ghostChoice' + (c.id === active ? ' on' : '');
+    b.dataset.ghost = c.id;
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', c.id === active ? 'true' : 'false');
+    b.disabled = !!c.disabled;
+    b.append(c.label);
+    if (c.time > 0) {
+      const t = document.createElement('span');
+      t.className = 'ghostTime';
+      t.textContent = ` · ${formatLapShort(c.time)}`;
+      b.append(t);
+    } else if (c.disabled) {
+      b.append(' · none yet');
+    }
+    host.append(b);
+  });
+  const shown = list.find(c => c.id === active);
+  btn.textContent = `G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`;
+  btn.title = 'Choose who the pink board is on your next lap (G)';
 }
 
 function setGhostCustomizeOpen(on) {
@@ -3249,39 +3400,8 @@ function applyChaseGhostFromTrack(track) {
 }
 
 function updateLineGhostSelector(track) {
-  let sel = document.getElementById('lineGhostSelect');
-  const linesWithGhost = (track?.racingLines || []).filter(l => l.ghost?.frames?.length);
-  if (linesWithGhost.length <= 1) {
-    if (sel) sel.remove();
-    return;
-  }
-  const host = document.getElementById('ghostCustomize') || document.getElementById('ghostInfo');
-  if (!host) return;
-  if (!sel) {
-    sel = document.createElement('select');
-    sel.id = 'lineGhostSelect';
-    sel.style.cssText = 'display:block; margin:6px 0; font-size:14px; min-height:44px; width:100%; background:#1d242b; color:#fff; border:1px solid rgba(255,255,255,0.2); border-radius:8px;';
-    host.insertBefore(sel, host.firstChild);
-    sel.addEventListener('change', () => {
-      const line = currentTrack.racingLines.find(l => l.id === sel.value);
-      if (!line) return;
-      const ghost = ghostFromRacingLine(line);
-      if (!ghost) return;
-      ghost.trackKey = currentTrackKey;
-      currentGhost = ghost;
-      activeChaseLineId = line.id;
-      showGhost = true;
-      updateGhostStats();
-    });
-  }
-  sel.innerHTML = '';
-  linesWithGhost.forEach(line => {
-    const opt = document.createElement('option');
-    opt.value = line.id;
-    opt.textContent = line.name || line.id;
-    if (line.id === activeChaseLineId) opt.selected = true;
-    sel.appendChild(opt);
-  });
+  ghostMenuSig = '';
+  renderGhostMenu();
 }
 
 function showRecordLineBanner() {
@@ -4504,14 +4624,12 @@ function drawZoomHint() {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = '13px sans-serif';
+  // The next stop is a link in the top-right corner now (#zoomBtn). Only
+  // the name of the stop you just reached flashes here.
   if (now < zoomHintUntil) {
     ctx.globalAlpha *= Math.min(1, (zoomHintUntil - now) / 400);
     ctx.fillStyle = '#fff';
-    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 168);
-  } else {
-    ctx.globalAlpha *= 0.45;
-    ctx.fillStyle = '#fff';
-    ctx.fillText(nextZoomHint(), canvas.width / 2, 155);
+    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 196);
   }
   ctx.restore();
 }
@@ -4697,9 +4815,46 @@ function refreshGhostReplaySample() {
   return world;
 }
 
+// R replays your own newest lap when there is one, whichever ghost you race.
+// The race ghost waits here and comes back when the replay ends.
+let replayHeldGhost = null;
+let replaySwapped = false;
+
+function replayTargetGhost() {
+  const own = ownLapGhost('latest');
+  if (own?.frames?.length) return own;
+  return showGhost && currentGhost?.frames?.length ? currentGhost : null;
+}
+
+function restoreReplayGhost() {
+  if (!replaySwapped) return;
+  replaySwapped = false;
+  currentGhost = replayHeldGhost;
+  replayHeldGhost = null;
+  ghostPreviewStart = 0;
+  ghostClockOrigin = 0;
+  ghostSeekSec = 0;
+  ghostUserSeeked = false;
+  clearGhostTrails();
+}
+
 function setGhostReplay(on) {
   if (on) {
-    if (ghostReplay || lapActive || !showGhost || !currentGhost?.frames?.length) return;
+    if (ghostReplay || lapActive) return;
+    const target = replayTargetGhost();
+    if (!target) return;
+    if (target !== currentGhost) {
+      replayHeldGhost = currentGhost;
+      replaySwapped = true;
+      currentGhost = target;
+      ghostPreviewStart = 0;
+      ghostClockOrigin = 0;
+      ghostSeekSec = 0;
+      ghostUserSeeked = false;
+      ghostPlaying = true;
+      clearGhostTrails();
+    }
+    showGhost = true;
     if (!isChaseZoom()) {
       replayZoomIndex = zoomStopIndex;
       zoomStopIndex = 0;
@@ -4715,9 +4870,11 @@ function setGhostReplay(on) {
     clearGhostSpray();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
+    restoreReplayGhost();
     if (!lapActive) setGhostPreviewPlaying(false);
   }
   syncGhostTimelineUi();
+  updateGhostStats();
 }
 
 function toggleGhostReplay() {
@@ -4747,6 +4904,7 @@ function resetGhostTimeline() {
   ghostReplay = false;
   ghostReplaySample = null;
   replayZoomIndex = null;
+  restoreReplayGhost();
 }
 
 function ghostPlaybackTimeSec() {
@@ -5024,6 +5182,7 @@ function startLap(){
     ghostReplaySample = null;
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
+    restoreReplayGhost();
   }
   const playhead = (ghostPreviewStart || ghostUserSeeked)
     ? ghostPlaybackTimeSec()
@@ -5122,7 +5281,10 @@ function completeLap() {
     const trackLaps = lapsMap.get(currentTrackKey);
     
     // Store lap data for telemetry with collision status
+    const lapNo = (lapCountMap.get(currentTrackKey) || 0) + 1;
+    lapCountMap.set(currentTrackKey, lapNo);
     trackLaps.unshift({
+        lapNo,
         finalTime: currentLapTime,
         distance: distanceTraveled,
         topSpeed: topSpeedKmh,
@@ -5130,7 +5292,8 @@ function completeLap() {
         avgSpeed: avgSpeedKmh,
         collided: collidedThisLap
     });
-    if (trackLaps.length > 4) trackLaps.pop(); // Keep only last 4 laps
+    if (trackLaps.length > MAX_LAPS_KEPT) trackLaps.pop();
+    renderLapList();
     
     // Update display with penalty if applicable
     updateLapTimeDisplay();
@@ -5200,10 +5363,14 @@ function completeLap() {
         // Store as last valid ghost
         lastValidGhost = newGhostData;
         
-        // If we're not keeping the current ghost, update it for this track
+        const best = bestLapGhostMap.get(currentTrackKey);
+        if (!best || newGhostData.time < best.time) bestLapGhostMap.set(currentTrackKey, newGhostData);
+
+        // Unless a ghost is pinned, the next lap races your latest or your
+        // best lap, whichever you chose.
         if (!keepCurrentGhost) {
-            currentGhost = lastValidGhost;
-            ghostDataMap.set(currentTrackKey, lastValidGhost);
+            currentGhost = ghostFollow === 'best' ? bestLapGhostMap.get(currentTrackKey) : lastValidGhost;
+            ghostDataMap.set(currentTrackKey, currentGhost);
             resetGhostTimeline();
         }
         
@@ -5324,9 +5491,16 @@ document.addEventListener('keydown', function(e) {
     toggleRacingPath();
   }
 
-  // Toggle 'G' to keep the current ghost, or restore the previous lap
-  if (e.key === 'g' || e.key === 'G') {
-    toggleKeepCurrentGhost();
+  // G opens the menu that picks the ghost for the next lap.
+  if ((e.key === 'g' || e.key === 'G') && !e.repeat) {
+    const menu = document.getElementById('ghostCustomize');
+    setGhostCustomizeOpen(!menu?.classList.contains('open'));
+    wakeHud();
+  }
+
+  if (e.key === 'Escape') {
+    const menu = document.getElementById('ghostCustomize');
+    if (menu?.classList.contains('open')) setGhostCustomizeOpen(false);
   }
 
   if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
@@ -6151,48 +6325,58 @@ function drawTrack(intro) {
   drawTimingLines();
 }
 
-function telemetryTopY() {
-  const btn = document.getElementById('customizeGhostBtn');
-  const link = document.getElementById('editTrackLink') || document.getElementById('designerLink');
-  const btnVisible = btn && getComputedStyle(btn).display !== 'none';
-  const el = btnVisible ? btn : link;
-  if (!el) return 88;
-  return el.getBoundingClientRect().bottom + 22;
-}
-
+// The lap list is DOM now (renderLapList). This keeps the per-frame ghost
+// HUD update on the old draw call.
 function drawTelemetry() {
   if (document.body.classList.contains('pro-open')) return;
   updateGhostStats();
-  ctx.save();
-  ctx.font = '14px monospace';
-  ctx.fillStyle = '#fff';
-  let x = 20, y = telemetryTopY();
+}
 
-  const trackLaps = lapsMap.get(currentTrackKey) || [];
-  if (trackLaps.length === 0) {
-    ctx.fillText('No laps recorded', x, y);
-  } else {
-    trackLaps.forEach((lap, idx) => {
-      const lapNumber = trackLaps.length - idx;
-      ctx.fillText(`Lap ${lapNumber}:`, x, y);
-      y += 18;
-      if (lap.collided) {
-        ctx.fillText(`  Time:   ${lap.finalTime.toFixed(2)} s  (+${penaltySeconds}s penalty!)`, x, y);
-      } else {
-        ctx.fillText(`  Time:   ${lap.finalTime.toFixed(2)} s`, x, y);
-      }
-      y += 18;
-      ctx.fillText(`  Dist:   ${lap.distance.toFixed(1)} m`, x, y);
-      y += 18;
-      ctx.fillText(`  TopSpd: ${lap.topSpeed.toFixed(1)} km/h`, x, y);
-      y += 18;
-      ctx.fillText(`  MinSpd: ${lap.minSpeed.toFixed(1)} km/h`, x, y);
-      y += 18;
-      ctx.fillText(`  AvgSpd: ${lap.avgSpeed.toFixed(1)} km/h`, x, y);
-      y += 24;
-    });
-  }
-  ctx.restore();
+const MAX_LAPS_KEPT = 30;
+const lapCountMap = new Map();
+let expandedLapNo = null;
+let lapListSig = '';
+
+function renderLapList(force) {
+  const host = document.getElementById('lapList');
+  if (!host) return;
+  const laps = lapsMap.get(currentTrackKey) || [];
+  const sig = `${currentTrackKey}|${laps.length}|${laps[0]?.lapNo}|${expandedLapNo}`;
+  if (!force && sig === lapListSig) return;
+  lapListSig = sig;
+  host.hidden = !laps.length;
+  host.textContent = '';
+  if (!laps.length) return;
+  const head = document.createElement('div');
+  head.className = 'lapHead';
+  head.textContent = 'Your laps';
+  host.append(head);
+  const width = String(laps[0].lapNo || laps.length).length;
+  laps.forEach((lap, idx) => {
+    const no = lap.lapNo || laps.length - idx;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'lapRow' + (lap.collided ? ' penalty' : '');
+    row.dataset.lap = String(no);
+    row.style.opacity = String([1, 0.62, 0.42][idx] ?? 0.28);
+    row.setAttribute('aria-expanded', expandedLapNo === no ? 'true' : 'false');
+    const open = expandedLapNo === no ? ' \u25B4' : '';
+    row.textContent = `${String(no).padStart(width)} `;
+    const time = document.createElement('span');
+    time.className = 'lapTime';
+    time.textContent = formatLapShort(lap.finalTime).padStart(7);
+    row.append(time, open);
+    host.append(row);
+    if (expandedLapNo === no) {
+      const d = document.createElement('div');
+      d.className = 'lapDetail';
+      d.style.opacity = row.style.opacity;
+      const min = lap.minSpeed > 0 ? ` · min ${lap.minSpeed.toFixed(0)}` : '';
+      d.textContent = `${Math.round(lap.distance)} m · top ${lap.topSpeed.toFixed(0)}${min} · avg ${lap.avgSpeed.toFixed(1)}`
+        + (lap.collided ? '\nbuoy hit' : '');
+      host.append(d);
+    }
+  });
 }
 
 // The foil in real metres. Every view draws the craft at real size.
@@ -7202,6 +7386,11 @@ function perfShow() {
 function gameLoop(timestamp) {
   perfFrameStart();
   promoteFreshTiles();
+  // The ride step that hides the menu does not run while paused or on the
+  // globe, so bring the menu back here.
+  if ((gamePaused || rideSimPaused || atlas.open) && document.body.classList.contains('hud-riding')) {
+    document.body.classList.remove('hud-riding');
+  }
   if (gamePaused) {
     requestAnimationFrame(gameLoop);
     return;
@@ -7492,27 +7681,10 @@ function syncGhostTimelineUi() {
   if (durEl) durEl.textContent = formatLapClock(dur);
   if (playBtn) {
     const playing = lapActive || isGhostPreviewPlaying();
-    const label = playing ? 'Pause' : 'Play';
-    if (playBtn.textContent !== label) {
-      playBtn.textContent = label;
+    if (playBtn.classList.contains('playing') !== playing) {
+      playBtn.classList.toggle('playing', playing);
       playBtn.setAttribute('aria-label', playing ? 'Pause ghost' : 'Play ghost');
     }
-  }
-  const replayBtn = document.getElementById('ghostReplayBtn');
-  if (replayBtn) {
-    replayBtn.classList.toggle('is-on', ghostReplay);
-    replayBtn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
-    replayBtn.disabled = !!lapActive;
-    replayBtn.setAttribute('aria-label', ghostReplay
-      ? 'Leave replay and return to your board'
-      : 'Replay this lap with the chase camera');
-  }
-  const hint = document.getElementById('ghostTimelineHint');
-  if (hint) {
-    const text = ghostReplay
-      ? 'Replay again to ride your own board.'
-      : 'Drag to choose where your lap starts.';
-    if (hint.textContent !== text) hint.textContent = text;
   }
   if (track) {
     track.setAttribute('aria-valuemin', '0');
@@ -7541,40 +7713,168 @@ function ghostHudCompact(ghost) {
   return parts.join(' · ');
 }
 
-function ghostHudLines() {
-  if (!currentGhost) {
-    return { title: 'Ghost —', body: '', delta: '', deltaKind: '' };
-  }
-  const delta = formatGhostDelta(ghostTimeDeltaSec());
-  return {
-    title: `Ghost · ${ghostHudWho()}`,
-    body: ghostHudCompact(currentGhost),
-    delta: delta.text,
-    deltaKind: delta.kind
-  };
+// Who the pink board is, in words: "Handle", "My latest lap", "Line B".
+function ghostWhoLabel(ghost) {
+  if (!ghost) return '';
+  if (ghost === ownLapGhost('latest') && !(ghostFollow === 'best' && ghost === ownLapGhost('best'))) return 'My latest lap';
+  if (ghost === ownLapGhost('best')) return 'My best lap';
+  return ghostNameText(ghost) || (ghost.trackLineId ? 'Racing line' : 'Ghost');
 }
 
+function ghostHudLines() {
+  if (!currentGhost || !showGhost) return { title: '', sub: '' };
+  const sub = [];
+  const t = ghostLapTime(currentGhost);
+  if (t > 0) sub.push(formatLapShort(t));
+  if (currentGhost.sourceNote) sub.push(currentGhost.sourceNote);
+  else if (currentGhost.trackLineId) sub.push('racing line');
+  return { title: `vs ${ghostWhoLabel(currentGhost)}`, sub: sub.join(' \u00b7 ') };
+}
+
+function setTextIfChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+let ghostHudSig = '';
 function updateGhostStats() {
     const lines = ghostHudLines();
     const titleEl = document.getElementById('ghostHudTitle');
-    const bodyEl = document.getElementById('ghostHudBody');
-    const deltaEl = document.getElementById('ghostHudDelta');
-    if (titleEl) titleEl.textContent = lines.title;
-    if (bodyEl) bodyEl.textContent = lines.body;
-    if (deltaEl) {
-      deltaEl.textContent = lines.delta;
-      deltaEl.style.display = lines.delta ? '' : 'none';
-      deltaEl.classList.toggle('ahead', lines.deltaKind === 'ahead');
-      deltaEl.classList.toggle('behind', lines.deltaKind === 'behind');
+    const sig = `${lines.title}|${lines.sub}`;
+    if (titleEl && sig !== ghostHudSig) {
+      ghostHudSig = sig;
+      titleEl.textContent = lines.title;
+      if (lines.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'ghostSub';
+        sub.textContent = lines.sub;
+        titleEl.append(sub);
+      }
     }
-    const statsElement = document.getElementById('ghostStats');
-    if (statsElement) {
-      statsElement.textContent = [lines.title, lines.body, lines.delta]
-        .filter(Boolean)
-        .join(' ');
-    }
-    updateKeepGhostButton();
+    setTextIfChanged(document.getElementById('ghostStats'), [lines.title, lines.sub].filter(Boolean).join(' '));
+    renderGhostMenu();
+    renderLapList();
+    syncReplayUi();
     syncGhostTimelineUi();
+}
+
+function syncReplayUi() {
+  const btn = document.getElementById('ghostReplayBtn');
+  const target = ghostReplay ? currentGhost : replayTargetGhost();
+  if (btn) {
+    btn.hidden = !target;
+    btn.disabled = !!lapActive;
+    btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
+    const own = isOwnLapGhost(target) || replaySwapped;
+    const text = ghostReplay
+      ? 'R Back to riding'
+      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`;
+    setTextIfChanged(btn, text);
+  }
+  const badge = document.getElementById('replayBadge');
+  if (badge) {
+    badge.hidden = !ghostReplay;
+    if (ghostReplay) {
+      const own = replaySwapped || isOwnLapGhost(currentGhost);
+      setTextIfChanged(document.getElementById('replayBadgeWho'),
+        own ? 'your lap' : ghostWhoLabel(currentGhost));
+    }
+  }
+}
+
+// Beside the lap time: your best lap on the left, the ghost on the right
+// (its lap time, or how far you are behind or ahead during a lap).
+function updateMeterSides() {
+  const bestEl = document.getElementById('meterBest');
+  const ghostEl = document.getElementById('meterGhost');
+  const laps = lapsMap.get(currentTrackKey) || [];
+  let best = Infinity;
+  for (const lap of laps) if (lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
+  if (bestEl) {
+    const show = Number.isFinite(best) && !ghostReplay;
+    bestEl.hidden = !show;
+    if (show) {
+      const html = `Best<b>${formatLapShort(best)}</b>`;
+      if (bestEl.innerHTML !== html) bestEl.innerHTML = html;
+    }
+  }
+  if (ghostEl) {
+    const show = !!(showGhost && currentGhost?.frames?.length) && !ghostReplay;
+    ghostEl.hidden = !show;
+    if (!show) return;
+    let value = formatLapShort(ghostLapTime(currentGhost));
+    let kind = '';
+    if (lapActive) {
+      const d = ghostTimeDeltaSec();
+      if (Number.isFinite(d)) {
+        kind = d > 0.005 ? 'behind' : 'ahead';
+        value = `${d > 0.005 ? '+' : '\u2212'}${Math.abs(d).toFixed(2)}`;
+      }
+    }
+    const label = ghostWhoLabel(currentGhost)
+      .replace(/^My latest lap$/, 'Latest').replace(/^My best lap$/, 'Best lap');
+    const sig = `${label}|${value}|${kind}`;
+    if (ghostEl.dataset.sig !== sig) {
+      ghostEl.dataset.sig = sig;
+      ghostEl.textContent = label;
+      const b = document.createElement('b');
+      if (kind) b.className = kind;
+      b.textContent = value;
+      ghostEl.append(b);
+    }
+  }
+}
+
+// The zoom link names the stop Z goes to next.
+function updateZoomButton() {
+  const btn = document.getElementById('zoomBtn');
+  if (!btn) return;
+  const next = zoomStop((zoomStopIndex + 1) % ZOOM_STOPS.length);
+  const name = next.id === 'race' ? 'Race zoom'
+    : next.id === 'chase' ? 'Chase view'
+      : next.meters >= 1000 ? `${next.meters / 1000} km overview` : next.title;
+  setTextIfChanged(btn, `Z ${name}`);
+}
+
+// Riding hides everything but the meter. The menu comes back when the mouse
+// moves, a menu or panel is open, or the board slows to a stop. Touches on
+// the course steer, so on a phone stopping is what brings it back.
+const HUD_IDLE_MS = 2500;
+const HUD_RIDING_KMH = 4;
+let hudWakeAt = performance.now();
+let hudPointerX = null;
+let hudPointerY = null;
+
+function wakeHud() {
+  hudWakeAt = performance.now();
+  if (document.body.classList.contains('hud-riding')) document.body.classList.remove('hud-riding');
+}
+
+window.addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch') return;
+  if (hudPointerX !== null && Math.abs(e.clientX - hudPointerX) + Math.abs(e.clientY - hudPointerY) < 3) return;
+  hudPointerX = e.clientX;
+  hudPointerY = e.clientY;
+  wakeHud();
+}, { passive: true });
+window.addEventListener('wheel', wakeHud, { passive: true });
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && e.target === canvas) return;
+  wakeHud();
+}, { capture: true, passive: true });
+
+function hudIsBusy() {
+  const body = document.body;
+  return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
+    !!camFlight || body.classList.contains('pro-open') ||
+    !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
+    document.getElementById('cameraPanel')?.hidden === false;
+}
+
+function updateHudRiding(kmh) {
+  const riding = !hudIsBusy() && kmh > HUD_RIDING_KMH && performance.now() - hudWakeAt > HUD_IDLE_MS;
+  if (document.body.classList.contains('hud-riding') !== riding) {
+    document.body.classList.toggle('hud-riding', riding);
+  }
 }
 
 function applyImportedGhost(ghost, message) {
@@ -7710,25 +8010,6 @@ if (chooseFileBtn && importGhostFile) {
   });
 }
 
-function restorePreviousLapGhost() {
-  if (ghostReplay) setGhostReplay(false);
-  setKeepCurrentGhost(false);
-  resetGhostTimeline();
-  clearGhostTrails();
-  if (lastValidGhost) {
-    currentGhost = lastValidGhost;
-    ghostDataMap.set(currentTrackKey, lastValidGhost);
-    showGhost = true;
-  } else if (currentTrack?.racingLines?.some(l => l.ghost?.frames?.length)) {
-    applyChaseGhostFromTrack(currentTrack);
-  } else {
-    currentGhost = null;
-    showGhost = false;
-    const showGhostCheckbox = document.getElementById('showGhost');
-    if (showGhostCheckbox) showGhostCheckbox.checked = false;
-  }
-  updateGhostStats();
-}
 
 function applyDefaultSavedTrack() {
   const params = new URLSearchParams(window.location.search);
@@ -8321,6 +8602,9 @@ function updateRideMeter(speedKmh) {
       fill.style.backgroundSize = `${bar.clientWidth}px 100%`;
     }
     updateLapTimeDisplay();
+    updateMeterSides();
+    updateZoomButton();
+    updateHudRiding(ghostReplay ? 0 : speedKmh);
 }
 
 function updateLapTimeDisplay() {
@@ -8737,6 +9021,7 @@ window.startLap = startLap; // Expose startLap function
 
 // Add a helper function to enable ghost racing for debugging
 window.enableGhostRacing = function() {
+  if (ghostReplay) setGhostReplay(false);
   const ghost = ghostDataMap.get(currentTrackKey);
   if (ghost) {
     currentGhost = ghost;

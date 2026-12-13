@@ -147,6 +147,18 @@ A lap time compares across every course with the same layout, wherever it was ri
 - **Ghosts:** a lap from another copy moves onto the course being ridden by the difference of their start gates (`layoutOrigin`). Copies are not rotated against each other in metres; the map rotation is separate.
 - **Real laps:** laps from Piet's eFoil racing app should come in the same way, matched to a layout by its dimensions. How the GPS track is lined up with the layout is still open: Antti is asking Piet whether he sends the gate and buoy GPS positions of each session, or the track already in metres from the start gate.
 
+## Minimal ride HUD (13 December 2026, waiting for Antti's check in Safari)
+
+Antti's words: the race should be the focus, and the UI as minimal as possible. He chose this from mockups after two busier designs (big "Racing against" headline, coloured pills, a big red R) were too large and too colourful. Keep it small and mostly white and blue.
+
+- **Riding mode:** while the board moves (over 4 km/h) and the mouse has been still for 2.5 s, `body.hud-riding` fades out the top-left group, the top-right links and the scrubber. Only the meter, the Pegasus, the board's name tag and the canvas stay. Moving the mouse, a scroll, a click off the course, an open menu or panel, a pause, the globe, a replay or slowing down brings everything back (`updateHudRiding`, `hudIsBusy`, `wakeHud`). Touches on the course steer, so on a phone stopping is what brings the menu back.
+- **Beside the lap time:** your best lap this session on the left, and on the right the ghost's name with its lap time, or during a lap how far behind (yellow, +) or ahead (green, −) you are (`updateMeterSides`).
+- **Top right:** every link, in the same blue monospace: C, N, T, F, then P Show Path · V Camera · Z next stop, then Design a track · Edit track. **Z** is a link now (`#zoomBtn`, `updateZoomButton`); the faint "Z · race zoom" text under the Pegasus is gone. The name of the stop you reach still flashes there for a moment after a press.
+- **Top left:** "vs Handle 58.91 · #1 Martinchel", then **G Next lap: Handle ▾**. G or a tap opens the choice: a pinned ghost (leaderboard lap or loaded file), each racing line with a ghost, My latest lap, My best lap, then Load file… · Export. `ghostFollow` is `latest`, `best` or `pinned`; `keepCurrentGhost` is still the flag the rest of the code reads and is true exactly when a ghost is pinned. My best lap is this session's fastest clean lap on the course (`bestLapGhostMap`); it is not saved. The leaderboard's Race passes `sourceNote` ("#1 · Martinchel") for the line under the name. Pad d-pad down steps through the same choices.
+- **Replay:** **R** replays your own latest lap whenever there is one, whichever ghost you race; with no lap of yours yet it replays the ghost. The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends. This is the fix for Antti's report that R replayed the leaderboard ghost he had raced instead of his own lap. While watching, a small blinking red dot at the bottom left says "Replay · your lap · R to ride"; tapping it ends the replay.
+- **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
+- **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.
@@ -169,7 +181,7 @@ The top-down views were a different drawing of the board, at a different size. C
 
 **chase view → race zoom → 1 km → 5 km → chase view.**
 
-**Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The HUD label is the *next* stop, so "Z · race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
+**Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The Z link in the top-right corner names the *next* stop, so "Z Race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
 
 The middle stop is **1 km** (`id: 'km1'`, `meters: 1000`), and it stays 1 km. Antti confirmed that on 10 December 2026; an earlier description said 2 km by mistake.
 
