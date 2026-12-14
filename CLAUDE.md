@@ -88,6 +88,12 @@ The leaderboard shows laps from every course with the same layout (same buoys, r
 
 Switching sides used to pause at upright: below 30° the turn radius was interpolated from 5000 m, so the board went nearly straight until about 28° of lean, and the roll slowed from the unlean rate to the rider's lean rate at 0°. Now the curvature grows in step with the lean below 30° (`getTurnRadius`; 30° and up unchanged), and a swing keeps its roll rate through upright, easing to the rider's rate over `LEAN_CARRY_S`. Laps with quick switches may be a little faster than before. The board lifts onto the foil at 15 km/h (`BOARD_LIFT_KMH`).
 
+## Just landed: pad saves laps, later HUD fade, waves to lift-off (waiting for Antti's check)
+
+- In the "Save this lap" dialog, ✕ on the pad saves under the name in the box and ○ cancels. The box starts with the last name saved (localStorage `efoil_nickname`). The game loop is paused under the dialog, so `watchPadForForm` in `highscores.js` reads the pad itself.
+- The riding HUD and the Pegasus wait 4.5 s (`HUD_IDLE_MS`) before fading. The lap list has room under the last lap so it can scroll clear of the fade.
+- Wave sources push harder with speed past the waves' own 1.5 m/s (`WAVE_SOURCE_C_MS`), so the hull keeps making waves up to lift-off. Flying, the mast's source is a long, faint streak (`MAST_WAVE_PRESS`, `MAST_WAVE_HALF_LEN_M`). The rail is unchanged.
+
 ## Just landed: leaderboard columns (waiting for Antti's check in Safari, and a worker deploy)
 
 The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and Time, each sortable from its header, with the header pinned on top and the rider pinned on the left so the rows scroll sideways on a phone. The save dialog asks which country the rider represents. Top speed and country are new lap fields, so the live D1 board needs `cloudflare/migrate-2026-12-14-lap-stats.sql` before the new worker is deployed; ask Antti before touching the live board. Details are in the roadmap under "Leaderboard columns". Branch `cursor/leaderboard-columns`, stacked on `cursor/wave-sim`.

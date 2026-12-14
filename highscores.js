@@ -60,6 +60,36 @@ function el(tag, className, text) {
   return node;
 }
 
+// The name a rider last saved a lap under, offered again next time.
+const NICKNAME_KEY = 'efoil_nickname';
+
+function lastNickname() {
+  try { return (localStorage.getItem(NICKNAME_KEY) || '').slice(0, 24); } catch { return ''; }
+}
+
+function rememberNickname(name) {
+  try { if (name) localStorage.setItem(NICKNAME_KEY, name); } catch {}
+}
+
+function padConnected() {
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const pad of list) if (pad && pad.connected) return true;
+  return false;
+}
+
+// Cross (button 0) and circle (button 1) on any connected pad.
+function padFaceButtons() {
+  const out = { cross: false, circle: false };
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const pad of list) {
+    if (!pad || !pad.connected) continue;
+    const on = (i) => !!(pad.buttons[i] && (pad.buttons[i].pressed || pad.buttons[i].value > 0.5));
+    out.cross = out.cross || on(0);
+    out.circle = out.circle || on(1);
+  }
+  return out;
+}
+
 const KIND_CHOICES = [
   ['all', 'All'],
   ['real', 'On water'],
@@ -246,6 +276,12 @@ export class HighScoreManager {
         text-transform: uppercase;
         color: rgba(255,255,255,0.5);
       }
+      .highscore-input .lb-pad-hint {
+        margin: 12px 0 0;
+        font-size: 12px;
+        color: rgba(255,255,255,0.55);
+      }
+      .highscore-input .lb-pad-hint[hidden] { display: none; }
       .highscore-input .lb-actions { display: flex; gap: 8px; justify-content: center; }
       .highscore-input button {
         min-height: 44px;
@@ -541,6 +577,7 @@ export class HighScoreManager {
           <button type="button" id="save-btn" onclick="window._tempSaveScore()">Save</button>
           <button type="button" id="cancel-btn" onclick="window._tempHideOverlay()">Cancel</button>
         </div>
+        <p class="lb-pad-hint" hidden>✕ Save · ○ Cancel</p>
       </div>
     `;
     return form;
@@ -846,6 +883,7 @@ export class HighScoreManager {
       window._tempSaveScore = function () {
         const input = document.getElementById('nickname-input');
         const nickname = input && input.value.trim() ? input.value.trim().slice(0, 24) : 'RIDER';
+        if (input && input.value.trim()) rememberNickname(nickname);
         const picker = document.getElementById('country-input');
         const country = cleanCountry(picker && picker.value);
         rememberCountry(country);
@@ -882,7 +920,7 @@ export class HighScoreManager {
       this.gamePaused = true;
       const inputField = this.overlay.querySelector('#nickname-input');
       if (inputField) {
-        inputField.value = '';
+        inputField.value = lastNickname();
         inputField.addEventListener('keypress', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
@@ -896,7 +934,48 @@ export class HighScoreManager {
         this.overlay.classList.add('highscore-overlay-visible');
         this.overlay.querySelector('.highscore-input').classList.add('highscore-content-visible');
       }, 50);
+      this.watchPadForForm();
     }, 2000);
+  }
+
+  // On a pad, cross saves the lap under the name in the box (the last one
+  // used) and circle cancels, so the rider keeps both hands on the pad. The
+  // game loop is paused under the dialog, so the dialog reads the pad itself.
+  // A button already held when the dialog opens has to be let go first.
+  watchPadForForm() {
+    this.stopPadWatch();
+    let held = padFaceButtons();
+    const tick = () => {
+      const form = this.overlay.querySelector('.highscore-input');
+      if (!form || !this.pendingScore) {
+        this.padWatch = 0;
+        return;
+      }
+      const hint = form.querySelector('.lb-pad-hint');
+      if (hint) hint.hidden = !padConnected();
+      const now = padFaceButtons();
+      const crossRose = now.cross && !held.cross;
+      const circleRose = now.circle && !held.circle;
+      held = now;
+      if (crossRose && typeof window._tempSaveScore === 'function') {
+        this.padWatch = 0;
+        window._tempSaveScore();
+        return;
+      }
+      if (circleRose) {
+        this.padWatch = 0;
+        this.pendingScore = null;
+        this.hideOverlay();
+        return;
+      }
+      this.padWatch = requestAnimationFrame(tick);
+    };
+    this.padWatch = requestAnimationFrame(tick);
+  }
+
+  stopPadWatch() {
+    if (this.padWatch) cancelAnimationFrame(this.padWatch);
+    this.padWatch = 0;
   }
 
   calculateDistance(ghostData) {
@@ -1137,6 +1216,7 @@ export class HighScoreManager {
   }
 
   hideOverlay() {
+    this.stopPadWatch();
     this.cancelPendingTransitions();
     this.editing = false;
     this.selected.clear();

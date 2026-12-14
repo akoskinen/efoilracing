@@ -912,8 +912,15 @@ function wavesSimulated() {
 // spring in chaseWaves holds a still patch about press / 16 metres down.
 const HULL_WAVE_PRESS = 3;
 const HULL_FOAM_PER_S = 4;
-const MAST_WAVE_PRESS = 3;
+// The mast's wave is a long, thin streak, fainter than the hull's
+// (Antti, 14 December 2026).
+const MAST_WAVE_PRESS = 1.8;
+const MAST_WAVE_HALF_LEN_M = 0.9;
 const MAST_FOAM_PER_S = 1;
+// Water under a moving source only feels it for (length / speed), so the
+// push grows with speed past the waves' own speed (WAVE_C_MS in
+// chaseWaves.js) to keep the wave as strong up to lift-off.
+const WAVE_SOURCE_C_MS = 1.5;
 const RAIL_WAVE_PRESS = 2.5;
 const RAIL_FOAM_PER_S = 2;
 let waveClockMs = 0;
@@ -929,12 +936,13 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
   const moving = smooth01(0.2, 1.5, speedMs);
   const stance = foilStance(liftM, rollRad);
   const hull = (1 - foil) * moving;
+  const pace = Math.max(1, speedMs / WAVE_SOURCE_C_MS);
   if (hull > 0.01) {
     const mid = boardMiddle(x, y, worldHeading);
     out.push({
       x: mid.x, y: mid.y, heading: worldHeading,
       halfLenM: BOARD_LENGTH_M * 0.45, halfBeamM: BOARD_BEAM_M * 0.5,
-      press: HULL_WAVE_PRESS * hull, foam: HULL_FOAM_PER_S * hull * smooth01(1, 3, speedMs)
+      press: HULL_WAVE_PRESS * hull * pace, foam: HULL_FOAM_PER_S * hull * smooth01(1, 3, speedMs)
     });
   }
   const mast = foil * moving;
@@ -942,8 +950,8 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
     const cut = offsetRight(x, y, worldHeading, stance.waterSideM);
     out.push({
       x: cut.x, y: cut.y, heading: worldHeading,
-      halfLenM: 0.25, halfBeamM: 0.1,
-      press: MAST_WAVE_PRESS * mast, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
+      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: 0.08,
+      press: MAST_WAVE_PRESS * mast * pace, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
     });
   }
   const rail = railSpraySource(stance, leanDeg || 0, liftM, x, y, worldHeading);
@@ -7973,7 +7981,7 @@ function updateZoomButton() {
 // Riding hides everything but the meter. The menu comes back when the mouse
 // moves, a menu or panel is open, or the board slows to a stop. Touches on
 // the course steer, so on a phone stopping is what brings it back.
-const HUD_IDLE_MS = 2500;
+const HUD_IDLE_MS = 4500;
 const HUD_RIDING_KMH = 4;
 let hudWakeAt = performance.now();
 let hudPointerX = null;
