@@ -4144,6 +4144,16 @@ let rideOdoLast = null;
 // Spray from a wing tip breaking the surface: { x, y, atM, run }, where atM
 // is the odometer when it was laid and run groups one breach.
 const TIP_WAKE_FADE_M = 25;
+// The tip and rail lines also fade with time, so they don't stay on the
+// water after the rider slows down or stops (Antti, 14 December 2026).
+// At racing speed the 25 m runs out first.
+const TIP_WAKE_LIFE_S = 3;
+
+function tipWakeFade(p) {
+  const byDistance = 1 - (rideOdoM - p.atM) / TIP_WAKE_FADE_M;
+  const byTime = 1 - (rideClockS - (p.t ?? rideClockS)) / TIP_WAKE_LIFE_S;
+  return Math.min(byDistance, byTime);
+}
 // Flying, the mast's line is this many screen pixels. The tip and the rail
 // are thicknesses of that line.
 const MAST_WAKE_PX = 2;
@@ -6704,7 +6714,7 @@ function stepGhostSpray(dt) {
 }
 
 // Lay spray where the high wing tip is out of the water, and drop it once
-// the rider has gone TIP_WAKE_FADE_M past it.
+// the rider has gone TIP_WAKE_FADE_M past it or TIP_WAKE_LIFE_S has passed.
 function stepTipWake(stance, ppm) {
   if (stance.tipBreachM > 0) {
     if (!tipWakeOn) tipWakeRun++;
@@ -6713,14 +6723,14 @@ function stepTipWake(stance, ppm) {
     const prev = tipWake[tipWake.length - 1];
     if (!prev || prev.run !== tipWakeRun || Math.hypot(tip.x - prev.x, tip.y - prev.y) / ppm > 0.25) {
       tipWake.push({
-        x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun,
+        x: tip.x, y: tip.y, atM: rideOdoM, t: rideClockS, run: tipWakeRun,
         px: MAST_WAKE_PX * tipWakeScale(Math.abs(bankAngleDeg))
       });
     }
   } else {
     tipWakeOn = false;
   }
-  while (tipWake.length && rideOdoM - tipWake[0].atM > TIP_WAKE_FADE_M) tipWake.shift();
+  while (tipWake.length && tipWakeFade(tipWake[0]) <= 0) tipWake.shift();
 }
 
 // The low rail, while it is on the water, leaves a line twice the mast's.
@@ -6733,14 +6743,14 @@ function stepRailWake(stance, ppm) {
     const prev = railWake[railWake.length - 1];
     if (!prev || prev.run !== railWakeRun || Math.hypot(at.x - prev.x, at.y - prev.y) / ppm > 0.25) {
       railWake.push({
-        x: at.x, y: at.y, atM: rideOdoM, run: railWakeRun,
+        x: at.x, y: at.y, atM: rideOdoM, t: rideClockS, run: railWakeRun,
         px: MAST_WAKE_PX * RAIL_WAKE_SCALE
       });
     }
   } else {
     railWakeOn = false;
   }
-  while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
+  while (railWake.length && tipWakeFade(railWake[0]) <= 0) railWake.shift();
 }
 
 // Little crests from the rail's contact, on the low side only. They fade the
@@ -6790,7 +6800,7 @@ function drawTipWake() {
     const a = tipWake[i - 1];
     const b = tipWake[i];
     if (a.run !== b.run) continue;
-    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    const fade = tipWakeFade(b);
     if (fade <= 0) continue;
     setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
@@ -6802,7 +6812,7 @@ function drawRailWake() {
     const a = railWake[i - 1];
     const b = railWake[i];
     if (a.run !== b.run) continue;
-    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    const fade = tipWakeFade(b);
     if (fade <= 0) continue;
     setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
