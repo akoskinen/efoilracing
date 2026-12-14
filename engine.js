@@ -3706,11 +3706,11 @@ function advancePositionBySpeed(speedKmh, dt) {
 
 const BANK_ANGLE_MAX = RIDER_BANK_MAX;
 let bankAngleDeg     = 0;
-// Foil height shown in chase. Above 10 km/h HUD speed the board lifts to
+// Foil height shown in chase. Above 15 km/h HUD speed the board lifts to
 // 50 cm, easing in and out over BOARD_TAKEOFF_S; below it settles back onto
 // the water over BOARD_TOUCHDOWN_S.
 const BOARD_LIFT_M = 0.5;
-const BOARD_LIFT_KMH = 10;
+const BOARD_LIFT_KMH = 15;
 const BOARD_TAKEOFF_S = 1.8;
 const BOARD_TOUCHDOWN_S = 1.2;
 let shownBoardLiftM = 0;
@@ -3750,7 +3750,22 @@ function swingThroughFlat(dt) {
     return -1;
   }
   bankAngleDeg = 0;
+  leanCarryDps = UNLEAN_MAX_DPS;
   return dt - need;
+}
+
+// A swing from one side to the other keeps its roll rate through upright
+// and eases down to the rider's lean rate over LEAN_CARRY_S, so the board
+// rolls across in one movement instead of slowing at 0°.
+const LEAN_CARRY_S = 0.18;
+let leanCarryDps = 0;
+
+function leanRateNow(mag, dt) {
+  const rate = mag < 30 ? activeRider.lean0 : activeRider.lean30;
+  const carry = leanCarryDps;
+  leanCarryDps *= Math.exp(-dt / LEAN_CARRY_S);
+  if (leanCarryDps < 1) leanCarryDps = 0;
+  return Math.max(rate, carry);
 }
 
 // DualShock and other standard gamepads. The left stick's sideways axis
@@ -3987,7 +4002,7 @@ function approachBank(dt, target) {
   const gap = capped - bankAngleDeg;
   const increasing = Math.abs(capped) > Math.abs(bankAngleDeg) + 0.05;
   if (increasing && gap !== 0) {
-    const rate = Math.abs(bankAngleDeg) < 30 ? activeRider.lean0 : activeRider.lean30;
+    const rate = leanRateNow(Math.abs(bankAngleDeg), dt);
     bankAngleDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
   } else {
     unleanToward(dt, capped);
@@ -4022,6 +4037,7 @@ function updateBankAngle(dt, stick, railDown) {
     // Letting the lean fall through upright keeps a held press as the
     // commitment for the next turn, even if it went down on the old side.
     noteRailSideChange(railState);
+    leanCarryDps = 0;
     if (Math.abs(bankAngleDeg) < 0.5) {
       bankAngleDeg = 0;
     } else {
@@ -4060,7 +4076,7 @@ function updateBankAngle(dt, stick, railDown) {
     unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
     return;
   }
-  const rate = currentMag < 30 ? activeRider.lean0 : activeRider.lean30;
+  const rate = leanRateNow(currentMag, dt);
   currentMag += rate * dt;
   if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
   bankAngleDeg = cmd.sign * currentMag;
@@ -4096,9 +4112,12 @@ function getTurnRadius(speedKmh, angleDeg) {
   const radiusAt50= base30 * factorMax;
   
   if (ang < 30) {
-    const frac = ang / 30;
-    const bigVal = 5000;
-    return bigVal + frac * (base30 - bigVal);
+    // The curvature (1/radius) grows in step with the lean up to 30°, so the
+    // turn eases through upright instead of stalling. Interpolating the
+    // radius itself from 5000 m held the board almost straight below about
+    // 28° and made a rail-to-rail switch pause in the middle
+    // (Antti, 14 December 2026).
+    return ang > 0 ? base30 * 30 / ang : Infinity;
   } else if (ang <= 50) {
     const frac = (ang - 30) / 20;
     return base30 + frac * (radiusAt50 - base30);
@@ -5144,7 +5163,7 @@ function ghostFrameWorld(frame) {
   }
   const speedKmh = Number(frame.speedKmh);
   const recordedLift = Number(frame.liftM);
-  const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > 10 ? BOARD_LIFT_M : 0);
+  const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > BOARD_LIFT_KMH ? BOARD_LIFT_M : 0);
   const leanDeg = Number(frame.leanDeg);
   const power = Number(frame.power);
   return {
