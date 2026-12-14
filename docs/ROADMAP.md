@@ -42,6 +42,8 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
+| `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
+| `countries.js` | Country codes, flags and names for the Representing column |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
@@ -147,6 +149,17 @@ A lap time compares across every course with the same layout, wherever it was ri
 - **Place:** when a layout has more than one course, the board says "Same layout at …" under the title, and each lap shows its place before the date: the part of the course name after the last " - " (`coursePlaceLabel`).
 - **Ghosts:** a lap from another copy moves onto the course being ridden by the difference of their start gates (`layoutOrigin`). Copies are not rotated against each other in metres; the map rotation is separate.
 - **Real laps:** laps from Piet's eFoil racing app should come in the same way, matched to a layout by its dimensions. How the GPS track is lined up with the layout is still open: Antti is asking Piet whether he sends the gate and buoy GPS positions of each session, or the track already in metres from the start gate.
+
+## Leaderboard columns (14 December 2026, waiting for Antti's check in Safari)
+
+Antti asked for column headers and columns for the name, brand, the country a rider represents, the line distance round the course, average speed and top speed, with the rows scrolling sideways on a phone.
+
+- **Columns:** # and Rider (with the place and date under the name), Brand (board under it), Representing (flag and country name), Line (metres), Avg (km/h), Top (km/h), Time (with On water or Simulator under it), Race. Every header except # sorts on tap; a second tap reverses it. Avg and Top sort fastest first on the first tap, the rest smallest or A to Z first. A lap with no value sorts last either way. The # is always the lap's place by time.
+- **Layout:** `.lb-table` is a grid sized to its columns inside `.lb-scroll`, which scrolls both ways. The header row sticks to the top and the rank and rider cell (`.lb-lead`) sticks to the left, so a phone scrolls the numbers under the name. The source colour is the left edge of `.lb-lead`.
+- **Line** is the lap's stored `distance`: the length of the recorded ghost in track metres (`calculateDistance`). **Avg** is that distance over the lap time, so it can differ a little from the in-ride average, which is a mean of frame speeds.
+- **Top** is a new `topKmh` field: the fastest ghost frame when the lap is saved (`ghostTopKmh` in `cloud.js`). A lap saved before this, with a ghost on this device, gets it from the ghost.
+- **Representing** is a new `country` field, an ISO alpha-2 code (`countries.js`). The save dialog has a picker under the name. The choice is kept in localStorage `efoil_country`; the first guess is the browser's region.
+- **Worker:** `cloudflare/worker.js` stores and returns `top_kmh` and `country`. The live D1 table needs `cloudflare/migrate-2026-12-14-lap-stats.sql` first (two columns, and a backfill of top speed from stored ghosts), then `npx wrangler deploy`. Deploying the worker before the migration breaks saving and reading laps. Until both are done, cloud laps show Line and Avg but — for Top and Representing; laps from this device show theirs.
 
 ## Minimal ride HUD (13 December 2026, waiting for Antti's check in Safari)
 

@@ -16,7 +16,7 @@
     'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
     'chaseCam.js', 'chaseGround.js', 'chaseShore.js', 'chaseSpray.js',
     'chaseWaves.js',
-    'cloud.js', 'commentary.js', 'designer.js', 'engine.js', 'globe.js',
+    'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'globe.js',
     'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js',
     'inflatedTetraBuoy.js', 'railTurn.js', 'riders.js', 'shoreGeom.js',
     'trackSchema.js'

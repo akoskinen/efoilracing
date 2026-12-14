@@ -7,9 +7,21 @@
 // overrides CLOUD_URL. With no URL the sim keeps its own laps on this device.
 ////////////////////////////////////////////////////////////
 
+import { cleanCountry } from './countries.js';
+
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
 export const SIM_BRAND = 'Lift Foils';
 export const SIM_BOARD = 'Lift X';
+
+/** Fastest recorded frame of a ghost, in km/h; 0 without speeds. */
+export function ghostTopKmh(frames) {
+  let top = 0;
+  for (const f of frames || []) {
+    const v = Number(f && f.speedKmh);
+    if (Number.isFinite(v) && v > top) top = v;
+  }
+  return top;
+}
 
 export function cloudBase() {
   let over = '';
@@ -71,6 +83,9 @@ export function normalizeLap(raw) {
     brand: String(raw.brand || SIM_BRAND).slice(0, 40),
     board: String(raw.board || SIM_BOARD).slice(0, 40),
     riderName: String(raw.riderName || raw.rider_name || ''),
+    // Older laps carry no top speed; a stored ghost still knows it.
+    topKmh: Number(raw.topKmh ?? raw.top_kmh) || ghostTopKmh(ghost),
+    country: cleanCountry(raw.country),
     ghostData: ghost,
     hasGhost: !!(raw.hasGhost || raw.has_ghost || (ghost && ghost.length > 1))
   };
