@@ -39,6 +39,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseCam.js` | Chase camera distances and the first-person pose |
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
+| `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
@@ -158,6 +159,17 @@ Antti's words: the race should be the focus, and the UI as minimal as possible. 
 - **Replay:** **R** replays your own latest lap whenever there is one, whichever ghost you race; with no lap of yours yet it replays the ghost. The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends. This is the fix for Antti's report that R replayed the leaderboard ghost he had raced instead of his own lap. While watching, a small blinking red dot at the bottom left says "Replay · your lap · R to ride"; tapping it ends the replay.
 - **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
 - **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
+
+## Milestone: wave simulation (14 December 2026, waiting for Antti's check in Safari)
+
+Antti asked for water that looks like water: the stroked wave fans and the bead line behind the hull were "not the most beautiful effects", and the whitewash should come from the middle of the tail. Three.js `Water`/`Water2` were ruled out: they replace the satellite water with their own surface, render the scene twice for the mirror, and their ripples do not react to the board. Branch `cursor/wave-sim`, stacked on `cursor/wake-start`.
+
+- **The simulation** (`chaseWaves.js`): a 512 × 512 grid of 15 cm cells (77 m a side) follows the board on the GPU, in the ground renderer's own WebGL context. Each cell holds a height, a vertical speed and foam, in half-float textures, stepped 60 times a second (at most 3 steps a frame). The wave equation at 1.5 m/s plus a spring back to level (`WAVE_OMEGA`) makes the V wake, the crests trailing it and the bow wave appear by themselves; the V narrows as speed rises. The square scrolls by whole cells as the board moves, and its last 24 cells soak waves up instead of bouncing them back.
+- **What pushes the water** (`waveInput`, `pushWaveSources` in `engine.js`): the hull while it is on the water and moving, the mast once flying, and the low rail when it is in. The ghost does the same, and a replay uses the replayed lap. Pressures and foam rates are `HULL_WAVE_PRESS`, `MAST_WAVE_PRESS`, `RAIL_WAVE_PRESS` and the `*_FOAM_PER_S` constants.
+- **Foam** is laid across the back half of the hull, from the middle of the tail, and where a wave gets steep. It spreads a little, halves every 2.5 s, and breaks into lace as it thins.
+- **Shading** (`WAVE_GLSL`, called from the ground fragment shader after the dark wash): sky reflected off each wave face minus what flat water would reflect, a sun glint, a little light on faces toward the sun, then foam. Slopes are drawn 2.2 times steeper than simulated (`WAVE_SLOPE_GAIN`) so waves a few centimetres high still read from the chase camera. Only water (height 0) is shaded, and the effect fades out over the square's outer 12%.
+- **Retired while the sim runs:** the stroked hull wake fan (`drawHullWake`), the rail ripple strokes (`drawRailRipple`) and the broad bead-line wash on the water. The 15% mast, tip and rail hairlines and the droplet rings stay. A GPU that cannot render to half or full floats gets no sim, and the old strokes come back (`wavesSimulated()`).
+- **Not done yet:** droplets landing do not ripple the sim (they still draw rings). Waves near the shore can run onto flat land that has no height. Check the frame rate on the iPhone with `?perf`: the sim is one 512² pass a frame, and every water pixel near the board reads the grid five times.
 
 ## Milestone: one camera, board at real size
 

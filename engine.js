@@ -899,8 +899,95 @@ function drawChaseGround(dim) {
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  groundRenderer.draw(cam, quads, clear, air);
+  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null);
   return air;
+}
+
+// --- The board's waves (chaseWaves.js) ---
+function wavesSimulated() {
+  return !!(groundRenderer && groundRenderer.hasWaves && geoCanvasTransform && !SKIP_WAKE);
+}
+
+// Pressure is the push on the water at the middle of a source, in m/s². The
+// spring in chaseWaves holds a still patch about press / 16 metres down.
+const HULL_WAVE_PRESS = 3;
+const HULL_FOAM_PER_S = 4;
+const MAST_WAVE_PRESS = 3;
+const MAST_FOAM_PER_S = 1;
+const RAIL_WAVE_PRESS = 2.5;
+const RAIL_FOAM_PER_S = 2;
+let waveClockMs = 0;
+
+function smooth01(lo, hi, v) {
+  const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
+// A hull on the water, the mast once flying, and the low rail when it is in.
+function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs) {
+  const foil = Math.max(0, Math.min(1, liftM / BOARD_LIFT_M));
+  const moving = smooth01(0.2, 1.5, speedMs);
+  const stance = foilStance(liftM, rollRad);
+  const hull = (1 - foil) * moving;
+  if (hull > 0.01) {
+    const mid = boardMiddle(x, y, worldHeading);
+    out.push({
+      x: mid.x, y: mid.y, heading: worldHeading,
+      halfLenM: BOARD_LENGTH_M * 0.45, halfBeamM: BOARD_BEAM_M * 0.5,
+      press: HULL_WAVE_PRESS * hull, foam: HULL_FOAM_PER_S * hull * smooth01(1, 3, speedMs)
+    });
+  }
+  const mast = foil * moving;
+  if (mast > 0.01) {
+    const cut = offsetRight(x, y, worldHeading, stance.waterSideM);
+    out.push({
+      x: cut.x, y: cut.y, heading: worldHeading,
+      halfLenM: 0.25, halfBeamM: 0.1,
+      press: MAST_WAVE_PRESS * mast, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
+    });
+  }
+  const rail = railSpraySource(stance, leanDeg || 0, liftM, x, y, worldHeading);
+  if (rail && rail.gain > 0) {
+    const g = Math.min(1, rail.gain);
+    out.push({
+      x: rail.x, y: rail.y, heading: worldHeading,
+      halfLenM: Math.max(0.2, (rail.spanM || 0.4) / 2), halfBeamM: 0.1,
+      press: RAIL_WAVE_PRESS * g, foam: RAIL_FOAM_PER_S * g
+    });
+  }
+}
+
+/** What chaseWaves needs this frame, or null when nothing is on the water. */
+function waveInput() {
+  if (SKIP_WAKE || atlas.open) return null;
+  const now = performance.now();
+  let dt = waveClockMs ? Math.min(0.1, (now - waveClockMs) / 1000) : 0;
+  waveClockMs = now;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const sources = [];
+  let cx;
+  let cy;
+  if (ghostReplay && !lapActive) {
+    const r = ghostReplaySample;
+    if (!r) return null;
+    if (!isGhostPreviewPlaying()) dt = 0;
+    cx = r.x;
+    cy = r.y;
+    pushWaveSources(sources, r.x, r.y, r.heading, r.liftM, r.roll, r.leanDeg, (r.speedKmh || 0) / 3.6);
+  } else {
+    if (gamePaused || rideSimPaused) dt = 0;
+    cx = pos.x;
+    cy = pos.y;
+    pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
+      bankAngleDeg, speed * speedConversion / 3.6);
+    const ghostShowing = showGhost && currentGhost?.frames?.length
+      && (lapActive || ghostPreviewStart || ghostUserSeeked);
+    if (ghostShowing) {
+      const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
+      if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6);
+    }
+  }
+  return { centerX: cx, centerY: cy, ppm, dt, sources };
 }
 
 // --- Audio Manager ---
@@ -6043,14 +6130,24 @@ const HULL_WASH_ALPHA = 0.4;
 function drawWake(){
   if (SKIP_WAKE) return;
   beginWakeBatch();
-  // Draw player wake
-  drawHullWake();
-  drawRailRipple();
+  // The wave sim (chaseWaves.js) draws the hull's waves, the rail's ripples
+  // and the whitewash on the water itself. These strokes are the fallback
+  // for a GPU that cannot run it.
+  const simWaves = wavesSimulated();
+  if (!simWaves) {
+    drawHullWake();
+    drawRailRipple();
+  }
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
   if (wakeTrail.length >= 2) {
     const origin = wakeOrigin();
     const wash = (p, alpha) => {
+      // With the sim the foam is the wash, so only the flying hairline stays.
+      if (simWaves) {
+        setWakeInk('255,255,255', alpha * WAKE_LINE_ALPHA * (p.foil ?? 1));
+        return MAST_WAKE_PX;
+      }
       const water = 1 - (p.foil ?? 1);
       setWakeInk('255,255,255', alpha * (WAKE_LINE_ALPHA + water * (HULL_WASH_ALPHA - WAKE_LINE_ALPHA)));
       return MAST_WAKE_PX + water * 5;
