@@ -2,13 +2,26 @@
 // cloud.js — the leaderboard and track board on Cloudflare.
 //
 // Reads are public, and so is saving a lap. Removing laps and uploading a
-// course send the token from localStorage `efoil_cloud_token`. `efoil_cloud_url`
+// course send the token from localStorage `efoil_cloud_token`.
+// The track library everyone sees is on the board too (see putTrackLibrary). `efoil_cloud_url`
 // overrides CLOUD_URL. With no URL the sim keeps its own laps on this device.
 ////////////////////////////////////////////////////////////
+
+import { cleanCountry } from './countries.js';
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
 export const SIM_BRAND = 'Lift Foils';
 export const SIM_BOARD = 'Lift X';
+
+/** Fastest recorded frame of a ghost, in km/h; 0 without speeds. */
+export function ghostTopKmh(frames) {
+  let top = 0;
+  for (const f of frames || []) {
+    const v = Number(f && f.speedKmh);
+    if (Number.isFinite(v) && v > top) top = v;
+  }
+  return top;
+}
 
 export function cloudBase() {
   let over = '';
@@ -70,6 +83,9 @@ export function normalizeLap(raw) {
     brand: String(raw.brand || SIM_BRAND).slice(0, 40),
     board: String(raw.board || SIM_BOARD).slice(0, 40),
     riderName: String(raw.riderName || raw.rider_name || ''),
+    // Older laps carry no top speed; a stored ghost still knows it.
+    topKmh: Number(raw.topKmh ?? raw.top_kmh) || ghostTopKmh(ghost),
+    country: cleanCountry(raw.country),
     ghostData: ghost,
     hasGhost: !!(raw.hasGhost || raw.has_ghost || (ghost && ghost.length > 1))
   };
@@ -150,4 +166,71 @@ export async function putTrack(key, track) {
   });
   if (!res.ok) return { ok: false, status: res.status };
   return { ok: true };
+}
+
+// The shared track library. Every course is its own row on the track board
+// (a library file is over the board's 500 KB limit for one upload), and
+// LIBRARY_KEY holds the list of ids that make up the current library. The
+// index is written last, so a reader never sees half an upload, and a
+// course left out of a new file simply drops out of the index.
+export const LIBRARY_KEY = '_library';
+const TRACK_KEY_RE = /^[A-Za-z0-9_-]{1,80}$/;
+
+/** The library from the board as { kind, tracks: [...] }, or null if it has none. */
+export async function fetchTrackLibrary() {
+  let index = null;
+  try {
+    index = await fetchTrack(LIBRARY_KEY);
+  } catch (err) {
+    if (err.status === 404) return null;
+    throw err;
+  }
+  const ids = index && Array.isArray(index.ids) ? index.ids.filter(id => TRACK_KEY_RE.test(id)) : [];
+  if (!ids.length) return null;
+  const tracks = await Promise.all(ids.map(id => fetchTrack(id)));
+  if (tracks.some(t => !t)) throw new Error('track library incomplete');
+  return {
+    kind: 'efoil-track-library',
+    schemaVersion: 1,
+    exportedAt: index.exportedAt || null,
+    uploadedAt: index.uploadedAt || null,
+    tracks
+  };
+}
+
+async function putTrackStrict(key, body) {
+  const res = await putTrack(key, body);
+  if (!res.ok) {
+    const err = new Error(res.skipped ? 'no track board' : 'track board ' + res.status);
+    err.status = res.status;
+    throw err;
+  }
+}
+
+/**
+ * Publish library entries ({ id, name, track, ... }) as the library everyone
+ * loads. Needs the write token. `onProgress(done, total)` after each course.
+ */
+export async function putTrackLibrary(entries, meta = {}, onProgress) {
+  const list = entries.filter(e => e && TRACK_KEY_RE.test(String(e.id || '')));
+  if (list.length !== entries.length) throw new Error('every course needs an id of letters, digits, - or _');
+  let done = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const entry = list[next++];
+      await putTrackStrict(entry.id, entry);
+      done += 1;
+      if (onProgress) onProgress(done, list.length);
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  await putTrackStrict(LIBRARY_KEY, {
+    name: 'Track library',
+    kind: 'efoil-track-library-index',
+    ids: list.map(e => e.id),
+    exportedAt: meta.exportedAt || null,
+    uploadedAt: new Date().toISOString()
+  });
+  return { ok: true, count: list.length };
 }

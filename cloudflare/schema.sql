@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS laps (
   brand TEXT NOT NULL,
   board TEXT NOT NULL,
   rider_name TEXT,
-  ghost_json TEXT
+  ghost_json TEXT,
+  top_kmh REAL,
+  country TEXT
 );
 
 CREATE INDEX IF NOT EXISTS laps_track_time ON laps (track_key, time_s);

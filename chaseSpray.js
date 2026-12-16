@@ -20,7 +20,14 @@ export const MAST_SHEET_FULL = 0.5;
 // A mast droplet is not on a timer. It stays until it meets the water.
 // This only stops a droplet that never falls.
 const MAST_LIFE_S = 4;
-export const SPLASH_LIFE_S = 1;
+// 25% longer than the first second: with the slim wake line off, the rings
+// carry the board's track on the water.
+export const SPLASH_LIFE_S = 1.25;
+// Rail and wing-tip drops leave rings too. Only some of them do: the rail
+// throws as many drops as the mast, and every ring is drawn each frame.
+const SIDE_RING_ODDS = 0.35;
+const MARKS_MAX = 6000;
+const MARKS_KEEP = 5000;
 
 /** How far up the water-to-board mast the sheet reaches, 0 to 0.5. */
 export function mastClimb(speedMs) {
@@ -50,7 +57,10 @@ function makeCloud() {
     mist: new Uint8Array(SPRAY_MAX),
     // 1 for a mast-sheet droplet, which lasts until it hits the water.
     mast: new Uint8Array(SPRAY_MAX),
-    // Rings where mast droplets meet the water. `{ x, y, age }`, age in seconds.
+    // 1 for a rail or wing-tip droplet that leaves a ring where it lands.
+    ring: new Uint8Array(SPRAY_MAX),
+    // Rings where droplets meet the water. `{ x, y, age, mast }`, age in
+    // seconds; `mast` is false for a rail or wing-tip drop.
     marks: [],
     // Board velocity in world px per second, for the streaks.
     boardVx: 0,
@@ -96,6 +106,7 @@ function emit(cloud, budget, f, at) {
     cloud.size[i] = (mist ? 0.04 + Math.random() * 0.06 : 0.007 + Math.random() * 0.015) * sizeK;
     cloud.mist[i] = mist ? 1 : 0;
     cloud.mast[i] = 0;
+    cloud.ring[i] = !mist && Math.random() < (at.ringOdds || 0) ? 1 : 0;
   }
   return Math.min(budget, 1);
 }
@@ -131,6 +142,7 @@ function emitMast(cloud, budget, f, at) {
     cloud.size[i] = mist ? 0.04 + Math.random() * 0.06 : 0.01 + Math.random() * 0.014;
     cloud.mist[i] = mist ? 1 : 0;
     cloud.mast[i] = 1;
+    cloud.ring[i] = 1;
   }
   return Math.min(budget, 1);
 }
@@ -138,15 +150,15 @@ function emitMast(cloud, budget, f, at) {
 function kill(cloud, i) {
   const last = --cloud.count;
   if (i === last) return;
-  for (const key of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'age', 'life', 'size', 'mist', 'mast']) {
+  for (const key of ['x', 'y', 'z', 'vx', 'vy', 'vz', 'age', 'life', 'size', 'mist', 'mast', 'ring']) {
     cloud[key][i] = cloud[key][last];
   }
 }
 
 function splash(cloud, i) {
   const marks = cloud.marks;
-  if (marks.length >= 4000) marks.splice(0, marks.length - 3200);
-  marks.push({ x: cloud.x[i], y: cloud.y[i], age: 0 });
+  if (marks.length >= MARKS_MAX) marks.splice(0, marks.length - MARKS_KEEP);
+  marks.push({ x: cloud.x[i], y: cloud.y[i], age: 0, mast: cloud.mast[i] === 1 });
 }
 
 /** How bright a droplet is. Mast droplets stay bright until the water. */
@@ -204,7 +216,7 @@ function stepCloud(cloud, dt, src) {
     cloud.y[i] += cloud.vy[i] * step;
     cloud.z[i] += cloud.vz[i] * step;
     const landed = cloud.z[i] < 0;
-    if (landed && cloud.mast[i]) splash(cloud, i);
+    if (landed && cloud.ring[i]) splash(cloud, i);
     if (landed || cloud.age[i] > cloud.life[i]) kill(cloud, i);
   }
 
@@ -222,7 +234,8 @@ function stepCloud(cloud, dt, src) {
       x: rail.x, y: rail.y,
       from: -rail.spanM / 2, span: rail.spanM,
       leftOdds: rail.side > 0 ? 0.14 : 0.86,
-      throwOut: 0.5 * gain, throwUp: 0.7
+      throwOut: 0.5 * gain, throwUp: 0.7,
+      ringOdds: SIDE_RING_ODDS
     });
   } else {
     cloud.railCarry = 0;
@@ -252,7 +265,8 @@ function stepCloud(cloud, dt, src) {
       x: tip.x, y: tip.y,
       from: -0.025, span: 0.04,
       leftOdds: tip.side < 0 ? 0.88 : 0.12,
-      throwOut: 0.55, throwUp: 0.8
+      throwOut: 0.55, throwUp: 0.8,
+      ringOdds: SIDE_RING_ODDS
     });
   } else {
     cloud.tipCarry = 0;

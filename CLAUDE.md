@@ -14,6 +14,8 @@ Open http://127.0.0.1:8081/. There is no build step. The pages start through `bo
 
 `main` is the base now. On 10 December 2026 Antti merged the whole stack (rail turn #79, globe #80, mast spray, chase camera, real-size board and gamepad camera #82) into `main` as `194dfe8`. The old `cursor/*-cb0f` branches are history. Do not commit to them.
 
+On 16 December 2026 Antti published the next stack to `main`: shared tracks, one leaderboard per layout, the minimal ride HUD, the wake changes, the wave simulation, leaderboard columns, the rail-to-rail turn, pad saves, and the commentary studio. He checked them in Safari and called them great. The branches they came on (`cursor/wake-start`, `cursor/wave-sim`, `cursor/leaderboard-columns`, `cursor/commentary-studio` and the ones under them) are history now.
+
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
 Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
@@ -23,7 +25,7 @@ Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell
 Leave this alone unless a bug in it is reported again.
 
 - Rail turn: Shift or a stick click, including a press held through upright. Rail spray, a thicker wake, and ripples. See `railTurn.js`.
-- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in about a second. They do not bounce off the board. See `chaseSpray.js`.
+- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in 1.25 s (`SPLASH_LIFE_S`). Rail and wing-tip drops leave rings too, about a third of them (`SIDE_RING_ODDS`). They do not bounce off the board. See `chaseSpray.js`. Every slim wake line (mast, wing tip, rail, and the ghost's) is a faint 15% hairline (`WAKE_LINE_ALPHA` in `engine.js`), so the droplets and rings do most of the work. The wing-tip and rail lines fade after 25 m or 3 s, whichever comes first (`TIP_WAKE_LIFE_S`), so they don't stay on the water when the rider stops. The mast line starts at the mast. Antti tried starting it where the drops land, and then no line at all, and settled on this on 13 December 2026.
 - The pink ghost uses the same spray, tinted. A replay of your own lap stays white.
 - The globe can be dragged and thrown, pinch-out zooms in, and closer zooms ask for sharper Esri tiles. Imagery stays Esri. One course on a marker flies straight in and the mesh loads when the flight lands. Several layouts on one spot open a list.
 
@@ -75,6 +77,40 @@ Details are in the roadmap under "Globe gestures".
 - Courses with land round them (no city mesh) ran at 4 to 8 fps on Apple devices. The ground shader now lets the GPU clip tiles that reach behind the eye, so `groundQuads` draws one quad per tile instead of splitting them on the CPU, and the shore bank (`liftGroundQuads`) lifts each tile once into a cached, static GPU buffer. Do not reintroduce per-frame tile splitting or height lookups. The `?perf` meter shows `tiles` and `lift` for this.
 - The city (Helsinki mesh and the OSM shore) is its own canvas layer between the ground and the game canvas, not copied into the game canvas: the copy cost 15 ms a frame on iPad. Do not draw anything into the game canvas that has to sit under the city. `?perf&shore=copy` is the old copy, for comparison. With `?perf`, script errors show in a red box at the top of the screen.
 - Antti confirmed 60 fps riding at 48 km/h on the iPhone and the iPad on 12 December 2026, after clearing Safari's website data once (Safari had kept old module files from plain `http.server`, which mixed versions: `createLiftCache` not found).
+
+## Just landed: publishing the shared tracks (waiting for Antti's check in Safari)
+
+On the World Map, Cmd-C then Cmd-E (Ctrl on other machines) opens a picker for a track library exported from the designer. After a check it replaces the courses everyone sees, on the track board in `cloud.js`, with the leaderboard's write token. Pages load that library and fall back to `efoil-tracks-2026.json`. Details are in the roadmap under "Publishing the shared tracks".
+
+## Just landed: one leaderboard per layout (waiting for Antti's check in Safari)
+
+The leaderboard shows laps from every course with the same layout (same buoys, rounding and gate in metres), wherever it is on the map, and each lap shows its place. Ghosts from another copy move onto the course being ridden. Details are in the roadmap under "One leaderboard per layout". Real laps from Piet's eFoil racing app will be matched by layout too; how to line up their GPS tracks is still open.
+
+## Just landed: one movement from rail to rail, lift-off at 15 km/h (waiting for Antti's check)
+
+Switching sides used to pause at upright: below 30° the turn radius was interpolated from 5000 m, so the board went nearly straight until about 28° of lean, and the roll slowed from the unlean rate to the rider's lean rate at 0°. Now the curvature grows in step with the lean below 30° (`getTurnRadius`; 30° and up unchanged), and a swing keeps its roll rate through upright, easing to the rider's rate over `LEAN_CARRY_S`. Laps with quick switches may be a little faster than before. The board lifts onto the foil at 15 km/h (`BOARD_LIFT_KMH`).
+
+## Just landed: pad saves laps, later HUD fade, waves to lift-off (waiting for Antti's check)
+
+- In the "Save this lap" dialog, ✕ on the pad saves under the name in the box and ○ cancels. The box starts with the last name saved (localStorage `efoil_nickname`). The game loop is paused under the dialog, so `watchPadForForm` in `highscores.js` reads the pad itself.
+- The riding HUD and the Pegasus wait 4.5 s (`HUD_IDLE_MS`) before fading. The lap list has room under the last lap so it can scroll clear of the fade.
+- Wave sources push harder with speed past the waves' own 1.5 m/s (`WAVE_SOURCE_C_MS`), so the hull keeps making waves up to lift-off. Flying, the mast's source is a long, faint streak (`MAST_WAVE_PRESS`, `MAST_WAVE_HALF_LEN_M`). The rail is unchanged.
+
+## Live: leaderboard columns
+
+The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and Time, each sortable from its header, with the header pinned on top and the rider pinned on the left so the rows scroll sideways on a phone. The save dialog asks which country the rider represents. Top speed and country are new lap fields, so the live D1 board needs `cloudflare/migrate-2026-12-14-lap-stats.sql` before the new worker is deployed; ask Antti before touching the live board. Details are in the roadmap under "Leaderboard columns".
+
+## Live: minimal ride HUD
+
+Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD".
+
+## Live: wave simulation (Antti is still testing it)
+
+The water round the board is simulated on the GPU now (`chaseWaves.js`): the hull pushes a bow wave and a V wake with crests behind it, the mast and the rail leave their own small wakes, and foam comes off the middle of the tail and breaks into lace as it fades. The ground shader lights the waves from their slopes over the satellite water. The old stroked wave fans and the bead-line wash are off while the sim runs. Details and the tuning constants are in the roadmap under "Milestone: wave simulation". Check 60 fps on the iPhone with `?perf` before building on it.
+
+## Next: commentary
+
+Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
 
 ## How to work
 

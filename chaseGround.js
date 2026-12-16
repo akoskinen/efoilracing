@@ -5,6 +5,7 @@
 
 import { viewDepth } from './chaseCam.js';
 import { AIR_GLSL } from './chaseAir.js';
+import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
 
 const VERT = `
 attribute vec2 a_delta;
@@ -21,6 +22,7 @@ uniform vec2 u_view;
 uniform vec2 u_shift;
 varying vec2 v_uv;
 varying vec2 v_delta;
+varying float v_z;
 void main() {
   vec2 dl = a_delta + u_shift;
   vec3 d = vec3(dl, a_z - u_eyeZ);
@@ -39,6 +41,7 @@ void main() {
   );
   v_uv = a_uv;
   v_delta = dl;
+  v_z = a_z;
 }
 `;
 
@@ -48,13 +51,17 @@ const FRAG = `
 precision highp float;
 varying vec2 v_uv;
 varying vec2 v_delta;
+varying float v_z;
 uniform sampler2D u_tex;
 uniform float u_ppm;
 uniform float u_dim;
 ${AIR_GLSL}
+${WAVE_GLSL}
 void main() {
   vec3 c = texture2D(u_tex, v_uv).rgb;
   c = mix(c, WASH, u_dim);
+  // The board's waves light the washed water, so they read on the dark map.
+  c = waveShade(c, v_delta, v_z);
   c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
   gl_FragColor = vec4(c, 1.0);
 }
@@ -186,6 +193,12 @@ export function createGroundRenderer(canvas) {
     gl.disableVertexAttribArray(posLoc);
   }
 
+  // The board's waves. Null when this GPU cannot render to half floats;
+  // the water then stays the flat photo.
+  let waves = null;
+  try { waves = createWaveSim(gl); }
+  catch (err) { console.warn('Waves unavailable', err); waves = null; }
+
   const buf = gl.createBuffer();
   const texOf = new Map();
   let scratch = new Float32Array(6 * 5);
@@ -271,15 +284,19 @@ export function createGroundRenderer(canvas) {
   }
 
   return {
+    /** True when the board's waves are simulated and drawn on the water. */
+    hasWaves: !!waves,
     /**
      * `air` (optional) draws the sky first and hazes and washes the ground:
      * { ppm, dim, thin, eyeM: [x, y, z] metres, time: seconds }.
+     * `wave` (optional) is chaseWaves' step input; null lets it settle.
      */
-    draw(camera, quads, clear, air) {
+    draw(camera, quads, clear, air, wave) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
       frame++;
+      if (waves) waves.step(wave || null);
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -299,6 +316,8 @@ export function createGroundRenderer(canvas) {
       gl.uniform1f(loc('u_ppm'), air ? air.ppm : 1);
       gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
       gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
+      if (waves) waves.bind(program, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
+      else gl.uniform1f(loc('u_waveOn'), 0);
       const shiftLoc = loc('u_shift');
       let shifted = false;
 

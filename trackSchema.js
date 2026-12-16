@@ -35,6 +35,8 @@
 // fits a QR code and WhatsApp. Drafts and JSON export keep the full track.
 ////////////////////////////////////////////////////////////
 
+import { fetchTrackLibrary } from './cloud.js';
+
 export const TRACK_SCHEMA_VERSION = 3;
 export const DRAFT_STORAGE_KEY = 'efoil_track_draft';
 export const LINE_CAPTURE_KEY = 'efoil_line_capture';
@@ -820,25 +822,64 @@ function asGlobalPreset(entry) {
   return preset;
 }
 
+let globalTrackSource = null;
+
+/** 'cloud' or 'bundled': where the shared courses came from. */
+export function globalTrackLibrarySource() {
+  return globalTrackSource;
+}
+
 /** Courses shipped with the sim. Empty until loadGlobalTrackLibrary resolves. */
 export function globalTrackPresets() {
   return globalTrackList;
 }
 
-/** Fetch efoil-tracks-2026.json once and keep the courses for the atlas and the designer. */
+/** Replace the shared courses with a parsed library file. Returns the presets. */
+export function setGlobalTrackLibrary(parsed) {
+  const imported = parseTrackImport(parsed);
+  globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  return globalTrackList;
+}
+
+// The cloud library wins when the board has one. Past this the bundled file
+// is used, so a slow board never keeps the World Map empty.
+const CLOUD_LIBRARY_WAIT_MS = 5000;
+
+function cloudLibrary() {
+  return Promise.race([
+    fetchTrackLibrary(),
+    new Promise(resolve => setTimeout(() => resolve(null), CLOUD_LIBRARY_WAIT_MS))
+  ]).catch(err => {
+    console.warn('Cloud track library unavailable, using the bundled file', err);
+    return null;
+  });
+}
+
+function bundledLibrary() {
+  const url = new URL('./efoil-tracks-2026.json', import.meta.url);
+  return fetch(url).then(res => {
+    if (!res.ok) throw new Error('track library ' + res.status);
+    return res.json();
+  });
+}
+
+/**
+ * Load the shared courses once, for the atlas and the designer: the library
+ * published to the track board (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E), or
+ * efoil-tracks-2026.json when the board has none or cannot be reached.
+ */
 export function loadGlobalTrackLibrary() {
   if (globalTrackLoad) return globalTrackLoad;
-  const url = new URL('./efoil-tracks-2026.json', import.meta.url);
-  globalTrackLoad = fetch(url)
-    .then(res => {
-      if (!res.ok) throw new Error('track library ' + res.status);
-      return res.json();
+  globalTrackLoad = cloudLibrary()
+    .then(lib => {
+      if (lib && lib.tracks.length) {
+        globalTrackSource = 'cloud';
+        return lib;
+      }
+      globalTrackSource = 'bundled';
+      return bundledLibrary();
     })
-    .then(parsed => {
-      const imported = parseTrackImport(parsed);
-      globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
-      return globalTrackList;
-    })
+    .then(parsed => setGlobalTrackLibrary(parsed))
     .catch(err => {
       console.error('Global tracks did not load', err);
       globalTrackLoad = null;
@@ -2139,4 +2180,62 @@ export function trackFromSessionGpx(gpxText, options = {}) {
     source: 'sessionGpx',
     note: 'Imported from session GPX'
   });
+}
+
+// ── Course layouts ──────────────────────────────────────────────────────────
+// Laps compare across every course with the same layout, wherever it sits on
+// the map: the same buoys in metres, rounded in the same order and on the same
+// sides, through the same gate. Place, rotation on the map, name, rider start
+// and racing lines do not count. Positions are taken from the start gate, so
+// a copy moved inside the designer's metre grid is still the same layout.
+
+function layoutAnchor(track) {
+  const s = track?.gate?.start;
+  if (isSegment(s)) return { x: s.x1, y: s.y1 };
+  const first = (track?.buoys || []).find(b => b && b.type !== 'marker' && Number.isFinite(b.x));
+  return first ? { x: first.x, y: first.y } : { x: 0, y: 0 };
+}
+
+/** The point layout positions are measured from; ghosts move between copies by it. */
+export function layoutOrigin(track) {
+  return layoutAnchor(track);
+}
+
+function layoutHash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * A short key shared by every course with the same layout, or null when the
+ * course has no turn buoys. Positions count to the whole metre.
+ */
+export function layoutKey(track) {
+  if (!track || !Array.isArray(track.buoys)) return null;
+  const copy = { buoys: track.buoys, visits: track.visits ? track.visits.slice() : undefined };
+  ensureVisits(copy);
+  if (!copy.visits.length) return null;
+  const o = layoutAnchor(track);
+  const m = v => Math.round(Number(v)) || 0;
+  const pt = (x, y) => `${m(x - o.x)},${m(y - o.y)}`;
+  const parts = copy.visits.map(v => {
+    const b = track.buoys[v.buoy];
+    return `${pt(b.x, b.y)}${v.side === 'left' ? 'L' : 'R'}`;
+  });
+  const g = track.gate || {};
+  const seg = s => (isSegment(s) ? `${pt(s.x1, s.y1)}>${pt(s.x2, s.y2)}` : '-');
+  const same = g.sameStartFinish !== false;
+  parts.push(`g${seg(g.start)}${same ? '' : '|' + seg(g.finish)}${g.directional ? 'd' : ''}${!same && g.directionalFinish ? 'f' : ''}`);
+  return 'L' + layoutHash(parts.join(';'));
+}
+
+/** The place part of a course name: "Race Days 2026 - Heathrow" gives "Heathrow". */
+export function coursePlaceLabel(name) {
+  const text = String(name || '').trim();
+  const cut = text.lastIndexOf(' - ');
+  return cut > 0 ? text.slice(cut + 3).trim() || text : text;
 }

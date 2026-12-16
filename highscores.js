@@ -1,9 +1,14 @@
 import { pauseGame, resumeGame } from './engine.js';
 import {
   SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
-  normalizeLap, lapMatches
+  normalizeLap, lapMatches, ghostTopKmh
 } from './cloud.js';
-import { packLeaderboardGhostFrame, sampleGhostFrames } from './trackSchema.js';
+import {
+  cleanCountry, countryFlag, countryName, countryChoices, savedCountry, rememberCountry
+} from './countries.js';
+import {
+  packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel
+} from './trackSchema.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -21,6 +26,33 @@ function formatWhen(iso) {
     : { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+// Every registered course with the same layout as `trackKey`, this one first.
+// Laps from all of them share one leaderboard.
+function layoutCourseKeys(trackKey) {
+  const configs = window.trackConfigs || {};
+  const own = configs[trackKey];
+  const key = own ? layoutKey(own) : null;
+  if (!key) return [trackKey];
+  const keys = [trackKey];
+  for (const [other, track] of Object.entries(configs)) {
+    if (other !== trackKey && layoutKey(track) === key) keys.push(other);
+  }
+  return keys;
+}
+
+function placeOf(trackKey) {
+  const track = (window.trackConfigs || {})[trackKey];
+  return track ? coursePlaceLabel(track.name) : '';
+}
+
+function ghostShift(fromKey, toKey) {
+  const configs = window.trackConfigs || {};
+  if (!fromKey || fromKey === toKey || !configs[fromKey] || !configs[toKey]) return { x: 0, y: 0 };
+  const a = layoutOrigin(configs[fromKey]);
+  const b = layoutOrigin(configs[toKey]);
+  return { x: b.x - a.x, y: b.y - a.y };
+}
+
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -28,11 +60,111 @@ function el(tag, className, text) {
   return node;
 }
 
+// The name a rider last saved a lap under, offered again next time.
+const NICKNAME_KEY = 'efoil_nickname';
+
+function lastNickname() {
+  try { return (localStorage.getItem(NICKNAME_KEY) || '').slice(0, 24); } catch { return ''; }
+}
+
+function rememberNickname(name) {
+  try { if (name) localStorage.setItem(NICKNAME_KEY, name); } catch {}
+}
+
+function padConnected() {
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const pad of list) if (pad && pad.connected) return true;
+  return false;
+}
+
+// Cross (button 0) and circle (button 1) on any connected pad.
+function padFaceButtons() {
+  const out = { cross: false, circle: false };
+  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const pad of list) {
+    if (!pad || !pad.connected) continue;
+    const on = (i) => !!(pad.buttons[i] && (pad.buttons[i].pressed || pad.buttons[i].value > 0.5));
+    out.cross = out.cross || on(0);
+    out.circle = out.circle || on(1);
+  }
+  return out;
+}
+
 const KIND_CHOICES = [
   ['all', 'All'],
   ['real', 'On water'],
   ['sim', 'Simulator']
 ];
+// Leaderboard columns. `num` columns are right-aligned. `first` is the
+// direction a column sorts in on its first tap: fastest or shortest first.
+const COLUMNS = [
+  { key: 'rider', label: 'Rider', first: 1 },
+  { key: 'brand', label: 'Brand', first: 1 },
+  { key: 'country', label: 'Representing', first: 1 },
+  { key: 'line', label: 'Line', num: true, first: 1 },
+  { key: 'avg', label: 'Avg', num: true, first: -1 },
+  { key: 'top', label: 'Top', num: true, first: -1 },
+  { key: 'time', label: 'Time', num: true, first: 1 }
+];
+
+function lapAvgKmh(lap) {
+  return lap.distance > 0 && lap.time > 0 ? lap.distance / lap.time * 3.6 : 0;
+}
+
+// What a column sorts by. An empty value ('' or 0) always sorts last.
+function sortValue(lap, key) {
+  switch (key) {
+    case 'rider': return lap.nickname.toLowerCase();
+    case 'brand': return `${lap.brand} ${lap.board}`.toLowerCase();
+    case 'country': return lap.country ? countryName(lap.country).toLowerCase() : '';
+    case 'line': return lap.distance || 0;
+    case 'avg': return lapAvgKmh(lap);
+    case 'top': return lap.topKmh || 0;
+    default: return lap.time;
+  }
+}
+
+function sortLaps(laps, sort) {
+  if (!sort || sort.key === 'time') {
+    return sort && sort.dir < 0 ? laps.slice().reverse() : laps;
+  }
+  return laps
+    .map((lap, index) => ({ lap, index, v: sortValue(lap, sort.key) }))
+    .sort((a, b) => {
+      const ea = a.v === '' || a.v === 0;
+      const eb = b.v === '' || b.v === 0;
+      if (ea !== eb) return ea ? 1 : -1;
+      const d = typeof a.v === 'string' ? a.v.localeCompare(b.v) : a.v - b.v;
+      return d * sort.dir || a.index - b.index;
+    })
+    .map(item => item.lap);
+}
+
+// One lap seen twice (the cloud copy and this device's copy) keeps every
+// field either copy has.
+function mergeLap(a, b) {
+  const out = { ...a };
+  for (const key of ['distance', 'topKmh', 'country', 'riderName']) {
+    if (!out[key] && b[key]) out[key] = b[key];
+  }
+  if (!(out.ghostData && out.ghostData.length > 1) && b.ghostData && b.ghostData.length > 1) {
+    out.ghostData = b.ghostData;
+    out.hasGhost = true;
+  }
+  return out;
+}
+
+function numberCell(value, digits, unit) {
+  const cell = el('span', 'lb-num');
+  if (!(value > 0)) {
+    cell.append(el('span', 'lb-none', '—'));
+    return cell;
+  }
+  cell.append(value.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+  cell.append(el('span', 'lb-unit', unit));
+  return cell;
+}
+
 const PERIOD_CHOICES = [
   ['today', 'Today'],
   ['week', 'Week'],
@@ -50,7 +182,9 @@ export class HighScoreManager {
     this.transitionTimer = null;
     this.gamePaused = false;
     this.filters = { kind: 'all', period: 'all', brand: 'all' };
+    this.sort = { key: 'time', dir: 1 };
     this.trackKey = null;
+    this.courseKeys = [];
     this.localLaps = [];
     this.remoteLaps = [];
     this.brands = [SIM_BRAND];
@@ -120,6 +254,34 @@ export class HighScoreManager {
         padding: 12px;
         margin: 0 0 16px;
       }
+      .highscore-input select {
+        width: 100%;
+        min-height: 46px;
+        box-sizing: border-box;
+        font: inherit;
+        font-size: 16px;
+        background: #0c1216;
+        border: 1px solid rgba(255,255,255,0.16);
+        color: #fff;
+        border-radius: 10px;
+        padding: 0 12px;
+        margin: 0 0 16px;
+      }
+      .highscore-input .lb-field-label {
+        display: block;
+        margin: 0 0 6px;
+        text-align: left;
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: rgba(255,255,255,0.5);
+      }
+      .highscore-input .lb-pad-hint {
+        margin: 12px 0 0;
+        font-size: 12px;
+        color: rgba(255,255,255,0.55);
+      }
+      .highscore-input .lb-pad-hint[hidden] { display: none; }
       .highscore-input .lb-actions { display: flex; gap: 8px; justify-content: center; }
       .highscore-input button {
         min-height: 44px;
@@ -210,31 +372,112 @@ export class HighScoreManager {
         font-size: 13px;
         color: rgba(255,255,255,0.55);
       }
-      .lb-scroll { flex: 1; overflow: auto; margin: 0 -8px; padding: 0 8px 8px; }
+      /* The table scrolls both ways inside .lb-scroll: rows sideways on a
+         phone, with the header pinned on top and the rider pinned on the left. */
+      .lb-scroll {
+        flex: 1;
+        overflow: auto;
+        padding: 0 0 8px;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior-x: contain;
+      }
+      .lb-table {
+        --lb-cols: minmax(190px, 1.7fr) minmax(120px, 1.1fr) minmax(130px, 1.1fr)
+          5.6rem 6.4rem 6.4rem 7.4rem 5.2rem;
+        --lb-bg: #0c1418;
+        --lb-row: #141c20;
+        --lb-row-picked: #222a2e;
+        width: max-content;
+        min-width: 100%;
+      }
+      .lb-header, .lb-row {
+        display: grid;
+        grid-template-columns: var(--lb-cols);
+        column-gap: 16px;
+        align-items: center;
+      }
+      .lb-header {
+        position: sticky;
+        top: 0;
+        z-index: 2;
+        padding: 0 16px 0 0;
+        background: var(--lb-bg);
+      }
+      .lb-header .lb-lead { background: var(--lb-bg); border-left-color: transparent; z-index: 3; }
+      .lb-head-cell {
+        font-size: 11px;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: rgba(255,255,255,0.42);
+        white-space: nowrap;
+      }
+      .lb-head-cell.is-num { text-align: right; }
+      .lb-sort {
+        min-height: 44px;
+        padding: 0;
+        border: none;
+        background: none;
+        color: inherit;
+        font: inherit;
+        letter-spacing: inherit;
+        text-transform: inherit;
+        cursor: pointer;
+        width: 100%;
+        text-align: inherit;
+        white-space: nowrap;
+      }
+      .lb-sort:hover { color: rgba(255,255,255,0.8); }
+      .lb-sort[aria-pressed="true"] { color: #fff; }
+      .lb-sort .lb-arrow { display: inline-block; width: 1em; text-align: center; }
       .lb-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
       .lb-row {
-        display: grid;
-        grid-template-columns: 2.4rem minmax(0, 1.4fr) auto auto auto;
-        gap: 6px 16px;
-        align-items: center;
         min-height: 64px;
-        padding: 10px 16px;
+        padding: 0 16px 0 0;
         border-radius: 12px;
-        border-left: 3px solid transparent;
-        background: rgba(255,255,255,0.035);
+        background: var(--lb-row);
       }
-      .lb-row.is-real { border-left-color: #7ec8e3; }
-      .lb-row.is-sim { border-left-color: #e0b15a; }
+      .lb-lead {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        align-self: stretch;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        min-width: 0;
+        padding: 10px 8px 10px 13px;
+        border-left: 3px solid transparent;
+        border-radius: 12px 0 0 12px;
+        background: var(--lb-row);
+      }
+      .lb-row.is-real .lb-lead { border-left-color: #7ec8e3; }
+      .lb-row.is-sim .lb-lead { border-left-color: #e0b15a; }
       .lb-rank {
+        flex: 0 0 1.8rem;
         font-variant-numeric: tabular-nums;
         font-size: 15px;
         color: rgba(255,255,255,0.55);
       }
-      .lb-who { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-      .lb-name { font-size: 16px; font-weight: 650; }
-      .lb-board, .lb-when { font-size: 13px; color: rgba(255,255,255,0.62); }
+      .lb-header .lb-rank { font-size: 11px; color: inherit; }
+      .lb-who, .lb-gear { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .lb-name { font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .lb-brand { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .lb-board, .lb-when { font-size: 13px; color: rgba(255,255,255,0.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .lb-country { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .lb-flag { margin-right: 6px; }
+      .lb-num {
+        font-variant-numeric: tabular-nums;
+        font-size: 15px;
+        text-align: right;
+        white-space: nowrap;
+      }
+      .lb-unit { margin-left: 3px; font-size: 12px; color: rgba(255,255,255,0.5); }
+      .lb-none { color: rgba(255,255,255,0.32); }
+      .lb-places { margin: 4px 0 0; font-size: 13px; color: rgba(255,255,255,0.62); }
+      .lb-places[hidden] { display: none; }
+      .lb-timecell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
       .lb-source {
-        font-size: 11px;
+        font-size: 10px;
         letter-spacing: 0.12em;
         text-transform: uppercase;
         white-space: nowrap;
@@ -247,6 +490,7 @@ export class HighScoreManager {
         font-weight: 700;
         text-align: right;
       }
+      .lb-racecell { display: flex; justify-content: flex-end; }
       .lb-race {
         min-height: 44px;
         padding: 0 16px;
@@ -260,6 +504,9 @@ export class HighScoreManager {
       }
       .lb-race:hover { background: rgba(255,255,255,0.18); }
       .lb-empty {
+        position: sticky;
+        left: 0;
+        max-width: calc(100vw - 40px);
         padding: 48px 8px;
         text-align: center;
         color: rgba(255,255,255,0.62);
@@ -292,24 +539,16 @@ export class HighScoreManager {
       .lb-edit-delete { margin-left: auto; background: #c4524a; color: #fff; font-weight: 650; }
       .lb-edit-delete:disabled { opacity: 0.4; cursor: default; }
       .lb.editing .lb-row { cursor: pointer; }
-      .lb.editing .lb-row.is-selected {
-        background: rgba(255,255,255,0.1);
-        box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28);
-      }
+      .lb.editing .lb-row.is-selected,
+      .lb.editing .lb-row.is-selected .lb-lead { background: var(--lb-row-picked); }
+      .lb.editing .lb-row.is-selected { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28); }
       @media (max-width: 720px) {
-        .lb-row {
-          grid-template-columns: 1.8rem minmax(0, 1fr) auto;
-          grid-template-areas:
-            "rank who time"
-            "rank source race";
-          gap: 4px 10px;
-          padding: 12px;
+        .lb-table {
+          --lb-cols: minmax(150px, 1.5fr) minmax(110px, 1fr) minmax(120px, 1fr)
+            5.2rem 6rem 6rem 6.6rem 4.8rem;
         }
-        .lb-rank { grid-area: rank; }
-        .lb-who { grid-area: who; }
-        .lb-source { grid-area: source; }
-        .lb-time { grid-area: time; font-size: 18px; }
-        .lb-race, .lb-norace { grid-area: race; justify-self: end; }
+        .lb-header, .lb-row { column-gap: 12px; }
+        .lb-time { font-size: 18px; }
         .lb h2 { font-size: 24px; }
       }
     `;
@@ -332,10 +571,13 @@ export class HighScoreManager {
         <h2>Save this lap</h2>
         <p class="lap-time"></p>
         <input type="text" id="nickname-input" maxlength="24" placeholder="Name" autocomplete="name">
+        <label class="lb-field-label" for="country-input">Representing</label>
+        <select id="country-input"></select>
         <div class="lb-actions">
           <button type="button" id="save-btn" onclick="window._tempSaveScore()">Save</button>
           <button type="button" id="cancel-btn" onclick="window._tempHideOverlay()">Cancel</button>
         </div>
+        <p class="lb-pad-hint" hidden>✕ Save · ○ Cancel</p>
       </div>
     `;
     return form;
@@ -349,6 +591,9 @@ export class HighScoreManager {
     const title = el('h2');
     title.className = 'track-name';
     titles.append(title);
+    const places = el('p', 'lb-places');
+    places.hidden = true;
+    titles.append(places);
     head.append(titles);
     const close = el('button', 'lb-close', 'Esc');
     close.type = 'button';
@@ -379,7 +624,28 @@ export class HighScoreManager {
     edit.append(all, remove);
     board.append(edit);
     const scroll = el('div', 'lb-scroll');
-    scroll.append(el('ol', 'lb-rows'));
+    const table = el('div', 'lb-table');
+    const header = el('div', 'lb-header');
+    header.setAttribute('role', 'row');
+    for (const col of COLUMNS) {
+      const cell = el('div', `lb-head-cell${col.num ? ' is-num' : ''}`);
+      cell.setAttribute('role', 'columnheader');
+      cell.dataset.key = col.key;
+      const btn = el('button', 'lb-sort');
+      btn.type = 'button';
+      btn.dataset.sort = col.key;
+      if (col.key === 'rider') {
+        // The rank rides in the pinned rider column, so it stays in view.
+        cell.className = 'lb-head-cell lb-lead';
+        cell.append(el('span', 'lb-rank', '#'));
+      }
+      cell.append(btn);
+      header.append(cell);
+    }
+    header.append(el('div', 'lb-head-cell'));
+    table.append(header);
+    table.append(el('ol', 'lb-rows'));
+    scroll.append(table);
     board.append(scroll);
 
     board.addEventListener('click', (e) => {
@@ -389,6 +655,13 @@ export class HighScoreManager {
         this.filters[btn.dataset.filter] = btn.dataset.value;
         this.render();
         if (cloudBase()) this.loadCloud();
+      } else if (btn.classList.contains('lb-sort')) {
+        const key = btn.dataset.sort;
+        const col = COLUMNS.find(c => c.key === key);
+        this.sort = this.sort.key === key
+          ? { key, dir: -this.sort.dir }
+          : { key, dir: col ? col.first : 1 };
+        this.render();
       } else if (btn.classList.contains('lb-close')) {
         this.hideOverlay();
       } else if (btn.classList.contains('lb-race')) {
@@ -485,9 +758,23 @@ export class HighScoreManager {
 
   deleteLocalLaps(ids) {
     const drop = new Set(ids);
-    const scores = this.getScores(this.trackKey).filter(score => score && !drop.has(score.id));
-    localStorage.setItem(`highscores_${this.trackKey}`, JSON.stringify(scores));
+    for (const key of this.courseKeys) {
+      const before = this.getScores(key);
+      const scores = before.filter(score => score && !drop.has(score.id));
+      if (scores.length !== before.length) localStorage.setItem(`highscores_${key}`, JSON.stringify(scores));
+    }
     this.localLaps = this.localLaps.filter(lap => !drop.has(lap.id));
+  }
+
+  // This device's laps on every course of the layout, each marked with its course.
+  layoutLocalLaps() {
+    const laps = [];
+    for (const key of this.courseKeys) {
+      for (const lap of this.getScores(key).map(normalizeLap).filter(Boolean)) {
+        laps.push({ ...lap, trackKey: key });
+      }
+    }
+    return laps;
   }
 
   async deleteSelected() {
@@ -539,7 +826,9 @@ export class HighScoreManager {
         kind: lap.kind,
         brand: lap.brand,
         board: lap.board,
-        riderName: lap.riderName
+        riderName: lap.riderName,
+        topKmh: lap.topKmh,
+        country: lap.country
       };
       if (entry.ghostData && Array.isArray(entry.ghostData)) {
         stored.ghostData = sampleGhostFrames(entry.ghostData).map(packLeaderboardGhostFrame);
@@ -563,7 +852,8 @@ export class HighScoreManager {
         const scores = this.getScores(trackKey);
         scores.push({
           id: lap.id, nickname: lap.nickname, time: lap.time, date: lap.date,
-          kind: lap.kind, brand: lap.brand, board: lap.board
+          kind: lap.kind, brand: lap.brand, board: lap.board,
+          topKmh: lap.topKmh, country: lap.country
         });
         localStorage.setItem(`highscores_${trackKey}`, JSON.stringify(retainLaps(scores)));
         return true;
@@ -584,7 +874,8 @@ export class HighScoreManager {
       kind: meta.kind || 'sim',
       brand: meta.brand || SIM_BRAND,
       board: meta.board || SIM_BOARD,
-      riderName: meta.riderName || ''
+      riderName: meta.riderName || '',
+      topKmh: ghostTopKmh(ghostData)
     };
     this.cancelPendingTransitions();
     setTimeout(() => {
@@ -592,11 +883,16 @@ export class HighScoreManager {
       window._tempSaveScore = function () {
         const input = document.getElementById('nickname-input');
         const nickname = input && input.value.trim() ? input.value.trim().slice(0, 24) : 'RIDER';
+        if (input && input.value.trim()) rememberNickname(nickname);
+        const picker = document.getElementById('country-input');
+        const country = cleanCountry(picker && picker.value);
+        rememberCountry(country);
         setTimeout(() => {
           const mgr = window._highScoreManager;
           if (!mgr || !mgr.pendingScore) return;
           try {
             mgr.pendingScore.nickname = nickname;
+            mgr.pendingScore.country = country;
             mgr.saveScore(window.currentTrackKey, mgr.pendingScore);
             mgr.pendingScore = null;
             mgr.hideOverlay();
@@ -612,11 +908,19 @@ export class HighScoreManager {
       this.overlay.appendChild(this.inputForm.cloneNode(true));
       this.overlay.style.display = 'flex';
       this.overlay.querySelector('.lap-time').textContent = formatLap(lapTime);
+      const picker = this.overlay.querySelector('#country-input');
+      if (picker) {
+        const chosen = savedCountry();
+        picker.append(new Option('Not set', ''));
+        for (const { code, name } of countryChoices()) {
+          picker.append(new Option(`${countryFlag(code)} ${name}`, code, false, code === chosen));
+        }
+      }
       pauseGame();
       this.gamePaused = true;
       const inputField = this.overlay.querySelector('#nickname-input');
       if (inputField) {
-        inputField.value = '';
+        inputField.value = lastNickname();
         inputField.addEventListener('keypress', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
@@ -630,7 +934,48 @@ export class HighScoreManager {
         this.overlay.classList.add('highscore-overlay-visible');
         this.overlay.querySelector('.highscore-input').classList.add('highscore-content-visible');
       }, 50);
+      this.watchPadForForm();
     }, 2000);
+  }
+
+  // On a pad, cross saves the lap under the name in the box (the last one
+  // used) and circle cancels, so the rider keeps both hands on the pad. The
+  // game loop is paused under the dialog, so the dialog reads the pad itself.
+  // A button already held when the dialog opens has to be let go first.
+  watchPadForForm() {
+    this.stopPadWatch();
+    let held = padFaceButtons();
+    const tick = () => {
+      const form = this.overlay.querySelector('.highscore-input');
+      if (!form || !this.pendingScore) {
+        this.padWatch = 0;
+        return;
+      }
+      const hint = form.querySelector('.lb-pad-hint');
+      if (hint) hint.hidden = !padConnected();
+      const now = padFaceButtons();
+      const crossRose = now.cross && !held.cross;
+      const circleRose = now.circle && !held.circle;
+      held = now;
+      if (crossRose && typeof window._tempSaveScore === 'function') {
+        this.padWatch = 0;
+        window._tempSaveScore();
+        return;
+      }
+      if (circleRose) {
+        this.padWatch = 0;
+        this.pendingScore = null;
+        this.hideOverlay();
+        return;
+      }
+      this.padWatch = requestAnimationFrame(tick);
+    };
+    this.padWatch = requestAnimationFrame(tick);
+  }
+
+  stopPadWatch() {
+    if (this.padWatch) cancelAnimationFrame(this.padWatch);
+    this.padWatch = 0;
   }
 
   calculateDistance(ghostData) {
@@ -646,6 +991,7 @@ export class HighScoreManager {
 
   showScoreList(trackKey = null) {
     this.trackKey = trackKey || window.currentTrackKey;
+    this.courseKeys = layoutCourseKeys(this.trackKey);
     const track = window.trackConfigs && window.trackConfigs[this.trackKey];
     this.cancelPendingTransitions();
     this.editing = false;
@@ -654,7 +1000,7 @@ export class HighScoreManager {
     this.board.classList.remove('editing');
     const editBar = this.board.querySelector('.lb-edit');
     if (editBar) editBar.hidden = true;
-    this.localLaps = this.getScores(this.trackKey).map(normalizeLap).filter(Boolean);
+    this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
     this.cloudNote = '';
     this.brands = brandList(this.localLaps, []);
@@ -663,6 +1009,14 @@ export class HighScoreManager {
     this.overlay.appendChild(this.board);
     this.overlay.style.display = 'flex';
     this.board.querySelector('.track-name').textContent = track ? track.name : 'This course';
+    const places = this.board.querySelector('.lb-places');
+    if (places) {
+      const shared = this.courseKeys.length > 1;
+      places.hidden = !shared;
+      places.textContent = shared
+        ? `Same layout at ${this.courseKeys.map(placeOf).filter(Boolean).join(', ')}`
+        : '';
+    }
     this.render();
     setTimeout(() => {
       this.overlay.classList.add('highscore-overlay-visible');
@@ -678,10 +1032,12 @@ export class HighScoreManager {
     const seq = ++this.loadSeq;
     const filters = { ...this.filters };
     try {
-      const data = await fetchLaps(this.trackKey, filters);
+      const results = await Promise.all(this.courseKeys.map(key =>
+        fetchLaps(key, filters).then(data => ({ key, data }))
+      ));
       if (seq !== this.loadSeq) return;
-      this.remoteLaps = data.laps;
-      this.brands = brandList(this.localLaps, data.brands);
+      this.remoteLaps = results.flatMap(({ key, data }) => data.laps.map(lap => ({ ...lap, trackKey: key })));
+      this.brands = brandList(this.localLaps, results.flatMap(({ data }) => data.brands));
       this.cloudNote = '';
     } catch {
       if (seq !== this.loadSeq) return;
@@ -696,8 +1052,7 @@ export class HighScoreManager {
     for (const lap of [...this.remoteLaps, ...this.localLaps]) {
       if (!lapMatches(lap, this.filters)) continue;
       const prev = byId.get(lap.id);
-      if (!prev) byId.set(lap.id, lap);
-      else if (!prev.ghostData && lap.ghostData) byId.set(lap.id, { ...prev, ...lap, ghostData: lap.ghostData, hasGhost: true });
+      byId.set(lap.id, prev ? mergeLap(prev, lap) : lap);
     }
     return [...byId.values()].sort((a, b) => a.time - b.time || String(a.date).localeCompare(String(b.date)));
   }
@@ -738,45 +1093,88 @@ export class HighScoreManager {
       rows.append(li);
       return;
     }
-    laps.forEach((lap, index) => {
+    for (const cell of this.board.querySelectorAll('.lb-header [data-key]')) {
+      const col = COLUMNS.find(c => c.key === cell.dataset.key);
+      const on = this.sort.key === col.key;
+      const btn = cell.querySelector('.lb-sort');
+      btn.textContent = '';
+      if (col.num) btn.append(el('span', 'lb-arrow', on ? (this.sort.dir > 0 ? '↑' : '↓') : ''));
+      btn.append(col.label);
+      if (!col.num) btn.append(el('span', 'lb-arrow', on ? (this.sort.dir > 0 ? '↑' : '↓') : ''));
+      btn.setAttribute('aria-pressed', String(on));
+      cell.setAttribute('aria-sort', on ? (this.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
+    }
+    // The place is always the lap's place by time, whichever column sorts.
+    const rank = new Map(laps.map((lap, index) => [lap.id, index + 1]));
+    for (const lap of sortLaps(laps, this.sort)) {
       const picked = this.editing && this.selected.has(lap.id);
       const li = el('li', `lb-row is-${lap.kind}${picked ? ' is-selected' : ''}`);
       li.dataset.id = lap.id;
-      li.append(el('span', 'lb-rank', picked ? '✓' : String(index + 1)));
+
+      const lead = el('div', 'lb-lead');
+      lead.append(el('span', 'lb-rank', picked ? '✓' : String(rank.get(lap.id))));
       const who = el('div', 'lb-who');
       who.append(el('span', 'lb-name', lap.nickname));
-      who.append(el('span', 'lb-board', `${lap.brand} · ${lap.board}`));
       const when = formatWhen(lap.date);
-      if (when) who.append(el('span', 'lb-when', when));
-      li.append(who);
-      li.append(el('span', 'lb-source', lap.kind === 'real' ? 'On water' : 'Simulator'));
-      li.append(el('span', 'lb-time', formatLap(lap.time)));
+      const place = this.courseKeys.length > 1 ? placeOf(lap.trackKey) : '';
+      const where = [place, when].filter(Boolean).join(' · ');
+      if (where) who.append(el('span', 'lb-when', where));
+      lead.append(who);
+      li.append(lead);
+
+      const gear = el('div', 'lb-gear');
+      gear.append(el('span', 'lb-brand', lap.brand));
+      gear.append(el('span', 'lb-board', lap.board));
+      li.append(gear);
+
+      const country = el('span', 'lb-country');
+      if (lap.country) {
+        country.append(el('span', 'lb-flag', countryFlag(lap.country)));
+        country.append(countryName(lap.country));
+        country.title = countryName(lap.country);
+      } else {
+        country.append(el('span', 'lb-none', '—'));
+      }
+      li.append(country);
+
+      li.append(numberCell(lap.distance, 0, 'm'));
+      li.append(numberCell(lapAvgKmh(lap), 1, 'km/h'));
+      li.append(numberCell(lap.topKmh, 1, 'km/h'));
+
+      const timeCell = el('div', 'lb-timecell');
+      timeCell.append(el('span', 'lb-time', formatLap(lap.time)));
+      timeCell.append(el('span', 'lb-source', lap.kind === 'real' ? 'On water' : 'Simulator'));
+      li.append(timeCell);
+
+      const raceCell = el('div', 'lb-racecell');
       if (lap.hasGhost) {
         const race = el('button', 'lb-race', 'Race');
         race.type = 'button';
         race.dataset.id = lap.id;
-        li.append(race);
-      } else {
-        li.append(el('span', 'lb-norace', ''));
+        raceCell.append(race);
       }
+      li.append(raceCell);
       rows.append(li);
-    });
+    }
   }
 
   async raceLap(id) {
     const laps = this.visibleLaps();
     let lap = laps.find(item => item.id === id);
     if (!lap) return;
+    const rank = laps.indexOf(lap) + 1;
     this.hideOverlay();
     try {
       if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
         const full = await fetchLap(id);
         if (full && full.ghostData) lap = full;
       }
+      // A lap ridden on another copy of the layout moves onto this course.
+      const shift = ghostShift(lap.trackKey, this.trackKey);
       const ghostFrames = (lap.ghostData || []).map(frame => ({
         time: frame.time || 0,
-        x: frame.x || 0,
-        y: frame.y || 0,
+        x: (frame.x || 0) + shift.x,
+        y: (frame.y || 0) + shift.y,
         heading: frame.heading || 0,
         speedKmh: frame.speedKmh,
         leanDeg: frame.leanDeg,
@@ -793,7 +1191,9 @@ export class HighScoreManager {
         distance: lap.distance,
         time: lap.time,
         frames: ghostFrames,
-        riderName: lap.nickname
+        riderName: lap.nickname,
+        // Shown under the name in the ride HUD: "#1 · Martinchel".
+        sourceNote: [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)].filter(Boolean).join(' · ')
       };
       window.ghostDataMap.set(this.trackKey, formattedGhost);
       window.currentGhost = formattedGhost;
@@ -816,6 +1216,7 @@ export class HighScoreManager {
   }
 
   hideOverlay() {
+    this.stopPadWatch();
     this.cancelPendingTransitions();
     this.editing = false;
     this.selected.clear();

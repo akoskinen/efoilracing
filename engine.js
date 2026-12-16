@@ -18,7 +18,7 @@ import {
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { drawChaseBoards } from "./chaseBoard3d.js";
-import { clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
@@ -32,7 +32,7 @@ import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } f
 import { hazeThin } from "./chaseAir.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
-import { SIM_BRAND, SIM_BOARD } from './cloud.js';
+import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
@@ -41,6 +41,7 @@ import {
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
+  setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
   countryGroupForPlace, presetGeoLatLng, LAST_RIDE_STORAGE_KEY, geoFromSavedEntry
@@ -898,8 +899,103 @@ function drawChaseGround(dim) {
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  groundRenderer.draw(cam, quads, clear, air);
+  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null);
   return air;
+}
+
+// --- The board's waves (chaseWaves.js) ---
+function wavesSimulated() {
+  return !!(groundRenderer && groundRenderer.hasWaves && geoCanvasTransform && !SKIP_WAKE);
+}
+
+// Pressure is the push on the water at the middle of a source, in m/s². The
+// spring in chaseWaves holds a still patch about press / 16 metres down.
+const HULL_WAVE_PRESS = 3;
+const HULL_FOAM_PER_S = 4;
+// The mast's wave is a long, thin streak, fainter than the hull's
+// (Antti, 14 December 2026).
+const MAST_WAVE_PRESS = 1.8;
+const MAST_WAVE_HALF_LEN_M = 0.9;
+const MAST_FOAM_PER_S = 1;
+// Water under a moving source only feels it for (length / speed), so the
+// push grows with speed past the waves' own speed (WAVE_C_MS in
+// chaseWaves.js) to keep the wave as strong up to lift-off.
+const WAVE_SOURCE_C_MS = 1.5;
+const RAIL_WAVE_PRESS = 2.5;
+const RAIL_FOAM_PER_S = 2;
+let waveClockMs = 0;
+
+function smooth01(lo, hi, v) {
+  const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+}
+
+// A hull on the water, the mast once flying, and the low rail when it is in.
+function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs) {
+  const foil = Math.max(0, Math.min(1, liftM / BOARD_LIFT_M));
+  const moving = smooth01(0.2, 1.5, speedMs);
+  const stance = foilStance(liftM, rollRad);
+  const hull = (1 - foil) * moving;
+  const pace = Math.max(1, speedMs / WAVE_SOURCE_C_MS);
+  if (hull > 0.01) {
+    const mid = boardMiddle(x, y, worldHeading);
+    out.push({
+      x: mid.x, y: mid.y, heading: worldHeading,
+      halfLenM: BOARD_LENGTH_M * 0.45, halfBeamM: BOARD_BEAM_M * 0.5,
+      press: HULL_WAVE_PRESS * hull * pace, foam: HULL_FOAM_PER_S * hull * smooth01(1, 3, speedMs)
+    });
+  }
+  const mast = foil * moving;
+  if (mast > 0.01) {
+    const cut = offsetRight(x, y, worldHeading, stance.waterSideM);
+    out.push({
+      x: cut.x, y: cut.y, heading: worldHeading,
+      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: 0.08,
+      press: MAST_WAVE_PRESS * mast * pace, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
+    });
+  }
+  const rail = railSpraySource(stance, leanDeg || 0, liftM, x, y, worldHeading);
+  if (rail && rail.gain > 0) {
+    const g = Math.min(1, rail.gain);
+    out.push({
+      x: rail.x, y: rail.y, heading: worldHeading,
+      halfLenM: Math.max(0.2, (rail.spanM || 0.4) / 2), halfBeamM: 0.1,
+      press: RAIL_WAVE_PRESS * g, foam: RAIL_FOAM_PER_S * g
+    });
+  }
+}
+
+/** What chaseWaves needs this frame, or null when nothing is on the water. */
+function waveInput() {
+  if (SKIP_WAKE || atlas.open) return null;
+  const now = performance.now();
+  let dt = waveClockMs ? Math.min(0.1, (now - waveClockMs) / 1000) : 0;
+  waveClockMs = now;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const sources = [];
+  let cx;
+  let cy;
+  if (ghostReplay && !lapActive) {
+    const r = ghostReplaySample;
+    if (!r) return null;
+    if (!isGhostPreviewPlaying()) dt = 0;
+    cx = r.x;
+    cy = r.y;
+    pushWaveSources(sources, r.x, r.y, r.heading, r.liftM, r.roll, r.leanDeg, (r.speedKmh || 0) / 3.6);
+  } else {
+    if (gamePaused || rideSimPaused) dt = 0;
+    cx = pos.x;
+    cy = pos.y;
+    pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
+      bankAngleDeg, speed * speedConversion / 3.6);
+    const ghostShowing = showGhost && currentGhost?.frames?.length
+      && (lapActive || ghostPreviewStart || ghostUserSeeked);
+    if (ghostShowing) {
+      const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
+      if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6);
+    }
+  }
+  return { centerX: cx, centerY: cy, ppm, dt, sources };
 }
 
 // --- Audio Manager ---
@@ -1216,6 +1312,8 @@ function selectTrack(key) {
   currentTrackKey = key;
   currentTrack = trackConfigs[key];
   window.currentTrackKey = key;
+  if (keepCurrentGhost && pinnedGhost?.trackKey !== key) setKeepCurrentGhost(false);
+  expandedLapNo = null;
   rememberLastRide(key);
   resetRideForNewTrack();
   computeBuoys();
@@ -1270,9 +1368,9 @@ const rideHudEls = [
   document.getElementById('rideMeter'),
   document.getElementById('lapHistory'),
   document.getElementById('ghostHud'),
+  document.getElementById('lapList'),
   document.getElementById('ghostTimeline'),
-  document.getElementById('customizeGhostBtn'),
-  document.getElementById('ghostCustomize'),
+  document.getElementById('replayBadge'),
   document.getElementById('brandMark')
 ].filter(Boolean);
 const ATLAS_DOT_R = 9;
@@ -1507,7 +1605,7 @@ function atlasPinsInteractive() {
 }
 
 function atlasChromeTarget(el) {
-  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace'));
+  return !!(el && el.closest && el.closest('#atlasCard, #atlasLayouts, #atlasLayoutsBtn, #atlasEmpty, #atlasConfirm, #atlasRace, #atlasPublish'));
 }
 
 function resetAtlasPointers() {
@@ -2782,9 +2880,31 @@ bindChromeTap(document.getElementById('customizeGhostBtn'), () => {
   const panel = document.getElementById('ghostCustomize');
   setGhostCustomizeOpen(!panel?.classList.contains('open'));
 });
-bindChromeTap(document.getElementById('keepGhostBtn'), () => {
-  toggleKeepCurrentGhost();
-});
+bindChromeTap(document.getElementById('zoomBtn'), () => cycleZoomStop(1));
+bindChromeTap(document.getElementById('replayBadge'), () => setGhostReplay(false));
+(function bindGhostChoices() {
+  const host = document.getElementById('ghostChoices');
+  if (host) {
+    bindChromeTap(host, e => {
+      const btn = e.target?.closest?.('[data-ghost]');
+      if (!btn || btn.disabled) return;
+      chooseGhost(btn.dataset.ghost);
+      setGhostCustomizeOpen(false);
+    });
+  }
+  const laps = document.getElementById('lapList');
+  if (laps) {
+    // A tap opens one lap's details. Scrolling the list must still work, so
+    // this listens for click rather than pointerdown.
+    laps.addEventListener('click', e => {
+      const row = e.target?.closest?.('[data-lap]');
+      if (!row) return;
+      const no = Number(row.dataset.lap);
+      expandedLapNo = expandedLapNo === no ? null : no;
+      renderLapList(true);
+    });
+  }
+})();
 
 function ghostTimeFromPointer(e, trackEl) {
   const r = trackEl.getBoundingClientRect();
@@ -2941,6 +3061,167 @@ bindChromeTap(document.getElementById('atlasRaceNo'), () => {
   hideAtlasRace();
 });
 
+// Publishing the shared track library from the World Map. Cmd or Ctrl-C, then
+// Cmd or Ctrl-E within 2 seconds (the leaderboard's edit chord) opens a file
+// picker for a library exported from the designer. After a check it replaces
+// the courses everyone sees, on the track board in cloud.js.
+const atlasPublish = {
+  el: document.getElementById('atlasPublish'),
+  text: document.getElementById('atlasPublishText'),
+  yes: document.getElementById('atlasPublishYes'),
+  no: document.getElementById('atlasPublishNo'),
+  arm: 0,
+  parsed: null,
+  entries: null,
+  busy: false,
+  input: null
+};
+
+function atlasPublishOpen() {
+  return !!atlasPublish.el && atlasPublish.el.classList.contains('open');
+}
+
+function showAtlasPublish(message, ask, yesLabel = 'Publish', noLabel = 'Cancel') {
+  if (!atlasPublish.el) return;
+  atlasPublish.text.textContent = message;
+  atlasPublish.yes.textContent = yesLabel;
+  atlasPublish.no.textContent = noLabel;
+  atlasPublish.yes.hidden = !ask;
+  atlasPublish.el.classList.toggle('ask', true);
+  atlasPublish.el.classList.add('open');
+}
+
+function hideAtlasPublish() {
+  if (atlasPublish.busy || !atlasPublish.el) return;
+  atlasPublish.el.classList.remove('open', 'ask');
+  atlasPublish.parsed = null;
+  atlasPublish.entries = null;
+}
+
+function pickTrackLibraryFile() {
+  if (!atlasPublish.input) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.style.display = 'none';
+    input.addEventListener('change', () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (file) readTrackLibraryFile(file);
+    });
+    document.body.appendChild(input);
+    atlasPublish.input = input;
+  }
+  atlasPublish.input.click();
+}
+
+function startTrackLibraryUpload() {
+  if (atlasPublish.busy) return;
+  atlasPublish.parsed = null;
+  atlasPublish.entries = null;
+  // Safari can refuse a picker opened from a key press; the button opens it too.
+  showAtlasPublish('Choose a track library (.json) to publish for everyone.', true, 'Choose file');
+  pickTrackLibraryFile();
+}
+
+async function readTrackLibraryFile(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch {
+    showAtlasPublish(`${file.name} is not valid JSON.`, true, 'Choose file');
+    return;
+  }
+  const imported = parseTrackImport(parsed);
+  const entries = imported.type === 'library'
+    ? imported.entries
+    : (imported.type === 'track' ? [imported.entry] : []);
+  const good = [];
+  const bad = [];
+  for (const entry of entries) {
+    const name = entry.name || entry.track?.name || 'Unnamed';
+    if (!entry.id || !/^[A-Za-z0-9_-]{1,80}$/.test(String(entry.id))) bad.push(`${name} (no id)`);
+    else if (validateTrack(entry.track).errors.length) bad.push(name);
+    else good.push(entry);
+  }
+  if (!good.length) {
+    showAtlasPublish(`${file.name} has no courses to publish.`
+      + (bad.length ? `\nNot valid: ${bad.join(', ')}` : ''), true, 'Choose file');
+    return;
+  }
+  atlasPublish.parsed = { kind: 'efoil-track-library', schemaVersion: 1, exportedAt: parsed.exportedAt || null, tracks: good };
+  atlasPublish.entries = good;
+  const now = globalTrackPresets().length;
+  const newIds = new Set(good.map(e => e.id));
+  const dropped = globalTrackPresets().filter(p => !newIds.has(p.id)).length;
+  let msg = `Publish ${good.length} course${good.length === 1 ? '' : 's'} from ${file.name} for everyone?`;
+  msg += `\nThis replaces the ${now} shared course${now === 1 ? '' : 's'} on the World Map`;
+  msg += dropped ? `, and ${dropped} of them will be gone.` : '.';
+  if (bad.length) msg += `\nSkipped, not valid: ${bad.join(', ')}`;
+  showAtlasPublish(msg, true, 'Publish');
+}
+
+function cloudWriteToken() {
+  try { return localStorage.getItem('efoil_cloud_token') || ''; } catch { return ''; }
+}
+
+async function publishTrackLibrary() {
+  const entries = atlasPublish.entries;
+  if (!entries || atlasPublish.busy) return;
+  if (!cloudWriteToken()) {
+    const token = (window.prompt('Write token for the track board. This browser keeps it, like the leaderboard edit.') || '').trim();
+    if (!token) return;
+    try { localStorage.setItem('efoil_cloud_token', token); } catch {}
+  }
+  atlasPublish.busy = true;
+  atlasPublish.el.classList.remove('ask');
+  atlasPublish.text.textContent = `Publishing 0 of ${entries.length}…`;
+  try {
+    await putTrackLibrary(entries, atlasPublish.parsed, (done, total) => {
+      atlasPublish.text.textContent = `Publishing ${done} of ${total}…`;
+    });
+  } catch (err) {
+    atlasPublish.busy = false;
+    if (err.status === 401) {
+      try { localStorage.removeItem('efoil_cloud_token'); } catch {}
+      showAtlasPublish('The track board did not accept the write token. Nothing changed for other riders. Try again to enter it.', true, 'Try again');
+    } else {
+      showAtlasPublish(`The track board could not take the whole library (${err.message}). The World Map keeps its old list of courses until a publish finishes.`, true, 'Try again');
+    }
+    return;
+  }
+  atlasPublish.busy = false;
+  setGlobalTrackLibrary(atlasPublish.parsed);
+  globalTrackPresets().forEach(p => registerCustomTrack(savedTrackKey(p.id), trackFromPreset(p)));
+  refreshAtlasChrome();
+  const n = entries.length;
+  atlasPublish.entries = null;
+  showAtlasPublish(`Published. Everyone who opens the World Map now gets these ${n} course${n === 1 ? '' : 's'}.`, false, 'Publish', 'Close');
+}
+
+bindChromeTap(atlasPublish.yes, () => {
+  if (atlasPublish.entries) publishTrackLibrary();
+  else pickTrackLibraryFile();
+});
+bindChromeTap(atlasPublish.no, () => hideAtlasPublish());
+
+// Returns true when the key press was part of the chord and is used up.
+function onAtlasPublishChord(e) {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return false;
+  const key = e.key.toLowerCase();
+  if (key === 'c') {
+    atlasPublish.arm = performance.now();
+    return false;
+  }
+  if (key !== 'e') return false;
+  const armed = atlasPublish.arm && performance.now() - atlasPublish.arm < 2000;
+  atlasPublish.arm = 0;
+  if (!armed) return false;
+  e.preventDefault();
+  startTrackLibraryUpload();
+  return true;
+}
+
 if (atlasEls.hud) {
   const opts = { passive: false };
   atlasEls.hud.addEventListener('pointerdown', onAtlasPointerDown, opts);
@@ -3018,24 +3299,151 @@ function setShowRacingLines(on) {
   updatePathButtonState();
 }
 
+// The ghost for the next lap. 'latest' follows your newest clean lap on
+// this course, 'best' your fastest this session, and 'pinned' holds one
+// chosen ghost (a leaderboard lap, a loaded file or a racing line) until you
+// pick another. keepCurrentGhost stays the flag the rest of the code reads:
+// it is true exactly when a ghost is pinned.
+let ghostFollow = 'latest';
+let pinnedGhost = null;
+const bestLapGhostMap = new Map();
+
+function ownLapGhost(kind) {
+  if (kind === 'best') return bestLapGhostMap.get(currentTrackKey) || null;
+  return lastValidGhost && lastValidGhost.trackKey === currentTrackKey ? lastValidGhost : null;
+}
+
+function isOwnLapGhost(ghost) {
+  return !!ghost && (ghost === ownLapGhost('latest') || ghost === ownLapGhost('best'));
+}
+
 function setKeepCurrentGhost(on) {
   keepCurrentGhost = !!on;
   window.keepCurrentGhost = keepCurrentGhost;
-  updateKeepGhostButton();
+  if (keepCurrentGhost) {
+    ghostFollow = 'pinned';
+    if (currentGhost) pinnedGhost = currentGhost;
+  } else if (ghostFollow === 'pinned') {
+    ghostFollow = 'latest';
+  }
+  renderGhostMenu();
+}
+
+function ghostChoices() {
+  const out = [];
+  if (pinnedGhost && pinnedGhost.trackKey === currentTrackKey && !pinnedGhost.trackLineId) {
+    out.push({ id: 'pinned', label: ghostNameText(pinnedGhost) || 'Loaded ghost', time: ghostLapTime(pinnedGhost) });
+  }
+  (currentTrack?.racingLines || []).forEach(line => {
+    if (!line.ghost?.frames?.length) return;
+    const ghost = currentGhost?.trackLineId === line.id ? currentGhost : null;
+    out.push({ id: `line:${line.id}`, label: line.name || 'Racing line', time: ghost ? ghostLapTime(ghost) : line.ghost.lapTime });
+  });
+  const latest = ownLapGhost('latest');
+  const best = ownLapGhost('best');
+  out.push({ id: 'latest', label: 'My latest lap', time: ghostLapTime(latest), disabled: !latest });
+  out.push({ id: 'best', label: 'My best lap', time: ghostLapTime(best), disabled: !best });
+  return out;
+}
+
+function activeGhostChoiceId() {
+  if (!currentGhost || !showGhost) return '';
+  if (currentGhost.trackLineId) return `line:${currentGhost.trackLineId}`;
+  if (keepCurrentGhost) return 'pinned';
+  if (currentGhost === ownLapGhost('best') && ghostFollow === 'best') return 'best';
+  if (currentGhost === ownLapGhost('latest')) return 'latest';
+  return ghostFollow;
+}
+
+function chooseGhost(id) {
+  if (ghostReplay) setGhostReplay(false);
+  let ghost = null;
+  if (id === 'pinned') {
+    ghost = pinnedGhost;
+  } else if (id.startsWith('line:')) {
+    const line = currentTrack?.racingLines?.find(l => `line:${l.id}` === id);
+    ghost = line ? ghostFromRacingLine(line) : null;
+    if (ghost) {
+      ghost.trackKey = currentTrackKey;
+      activeChaseLineId = line.id;
+    }
+  } else {
+    ghost = ownLapGhost(id);
+  }
+  if (!ghost?.frames?.length) return;
+  currentGhost = ghost;
+  showGhost = true;
+  if (id === 'latest' || id === 'best') {
+    ghostFollow = id;
+    keepCurrentGhost = false;
+    window.keepCurrentGhost = false;
+    ghostDataMap.set(currentTrackKey, ghost);
+  } else {
+    setKeepCurrentGhost(true);
+  }
+  resetGhostTimeline();
+  clearGhostTrails();
+  updateGhostStats();
+}
+
+// The pad's d-pad down steps through the same choices as the menu.
+function cycleGhostChoice() {
+  const list = ghostChoices().filter(c => !c.disabled);
+  if (!list.length) return;
+  const at = list.findIndex(c => c.id === activeGhostChoiceId());
+  chooseGhost(list[(at + 1) % list.length].id);
 }
 
 function toggleKeepCurrentGhost() {
-  if (keepCurrentGhost) restorePreviousLapGhost();
-  else setKeepCurrentGhost(true);
+  cycleGhostChoice();
 }
 
-function updateKeepGhostButton() {
-  const btn = document.getElementById('keepGhostBtn');
-  if (!btn) return;
-  btn.textContent = keepCurrentGhost ? 'G Use previous lap' : 'G Keep current ghost';
-  btn.title = keepCurrentGhost
-    ? 'Race your previous lap again (G)'
-    : 'Hold this ghost instead of using your previous lap (G)';
+function formatLapShort(sec) {
+  const t = Math.max(0, Number(sec) || 0);
+  if (t < 60) return t.toFixed(2);
+  const m = Math.floor(t / 60);
+  return `${m}:${(t - m * 60).toFixed(2).padStart(5, '0')}`;
+}
+
+function ghostLapTime(ghost) {
+  if (!ghost) return 0;
+  const last = ghost.frames?.[ghost.frames.length - 1];
+  return Number(last?.finalLapTime ?? ghost.time ?? last?.time) || 0;
+}
+
+let ghostMenuSig = '';
+function renderGhostMenu() {
+  const host = document.getElementById('ghostChoices');
+  const btn = document.getElementById('customizeGhostBtn');
+  if (!host || !btn) return;
+  const list = ghostChoices();
+  const active = activeGhostChoiceId();
+  const sig = active + '|' + list.map(c => `${c.id}:${c.label}:${c.time}:${c.disabled ? 1 : 0}`).join(';');
+  if (sig === ghostMenuSig) return;
+  ghostMenuSig = sig;
+  host.textContent = '';
+  list.forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ghostChoice' + (c.id === active ? ' on' : '');
+    b.dataset.ghost = c.id;
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', c.id === active ? 'true' : 'false');
+    b.disabled = !!c.disabled;
+    b.append(c.label);
+    if (c.time > 0) {
+      const t = document.createElement('span');
+      t.className = 'ghostTime';
+      t.textContent = ` · ${formatLapShort(c.time)}`;
+      b.append(t);
+    } else if (c.disabled) {
+      b.append(' · none yet');
+    }
+    host.append(b);
+  });
+  const shown = list.find(c => c.id === active);
+  btn.textContent = `G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`;
+  btn.title = 'Choose who the pink board is on your next lap (G)';
 }
 
 function setGhostCustomizeOpen(on) {
@@ -3087,39 +3495,8 @@ function applyChaseGhostFromTrack(track) {
 }
 
 function updateLineGhostSelector(track) {
-  let sel = document.getElementById('lineGhostSelect');
-  const linesWithGhost = (track?.racingLines || []).filter(l => l.ghost?.frames?.length);
-  if (linesWithGhost.length <= 1) {
-    if (sel) sel.remove();
-    return;
-  }
-  const host = document.getElementById('ghostCustomize') || document.getElementById('ghostInfo');
-  if (!host) return;
-  if (!sel) {
-    sel = document.createElement('select');
-    sel.id = 'lineGhostSelect';
-    sel.style.cssText = 'display:block; margin:6px 0; font-size:14px; min-height:44px; width:100%; background:#1d242b; color:#fff; border:1px solid rgba(255,255,255,0.2); border-radius:8px;';
-    host.insertBefore(sel, host.firstChild);
-    sel.addEventListener('change', () => {
-      const line = currentTrack.racingLines.find(l => l.id === sel.value);
-      if (!line) return;
-      const ghost = ghostFromRacingLine(line);
-      if (!ghost) return;
-      ghost.trackKey = currentTrackKey;
-      currentGhost = ghost;
-      activeChaseLineId = line.id;
-      showGhost = true;
-      updateGhostStats();
-    });
-  }
-  sel.innerHTML = '';
-  linesWithGhost.forEach(line => {
-    const opt = document.createElement('option');
-    opt.value = line.id;
-    opt.textContent = line.name || line.id;
-    if (line.id === activeChaseLineId) opt.selected = true;
-    sel.appendChild(opt);
-  });
+  ghostMenuSig = '';
+  renderGhostMenu();
 }
 
 function showRecordLineBanner() {
@@ -3337,11 +3714,11 @@ function advancePositionBySpeed(speedKmh, dt) {
 
 const BANK_ANGLE_MAX = RIDER_BANK_MAX;
 let bankAngleDeg     = 0;
-// Foil height shown in chase. Above 10 km/h HUD speed the board lifts to
+// Foil height shown in chase. Above 15 km/h HUD speed the board lifts to
 // 50 cm, easing in and out over BOARD_TAKEOFF_S; below it settles back onto
 // the water over BOARD_TOUCHDOWN_S.
 const BOARD_LIFT_M = 0.5;
-const BOARD_LIFT_KMH = 10;
+const BOARD_LIFT_KMH = 15;
 const BOARD_TAKEOFF_S = 1.8;
 const BOARD_TOUCHDOWN_S = 1.2;
 let shownBoardLiftM = 0;
@@ -3381,7 +3758,22 @@ function swingThroughFlat(dt) {
     return -1;
   }
   bankAngleDeg = 0;
+  leanCarryDps = UNLEAN_MAX_DPS;
   return dt - need;
+}
+
+// A swing from one side to the other keeps its roll rate through upright
+// and eases down to the rider's lean rate over LEAN_CARRY_S, so the board
+// rolls across in one movement instead of slowing at 0°.
+const LEAN_CARRY_S = 0.18;
+let leanCarryDps = 0;
+
+function leanRateNow(mag, dt) {
+  const rate = mag < 30 ? activeRider.lean0 : activeRider.lean30;
+  const carry = leanCarryDps;
+  leanCarryDps *= Math.exp(-dt / LEAN_CARRY_S);
+  if (leanCarryDps < 1) leanCarryDps = 0;
+  return Math.max(rate, carry);
 }
 
 // DualShock and other standard gamepads. The left stick's sideways axis
@@ -3618,7 +4010,7 @@ function approachBank(dt, target) {
   const gap = capped - bankAngleDeg;
   const increasing = Math.abs(capped) > Math.abs(bankAngleDeg) + 0.05;
   if (increasing && gap !== 0) {
-    const rate = Math.abs(bankAngleDeg) < 30 ? activeRider.lean0 : activeRider.lean30;
+    const rate = leanRateNow(Math.abs(bankAngleDeg), dt);
     bankAngleDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
   } else {
     unleanToward(dt, capped);
@@ -3653,6 +4045,7 @@ function updateBankAngle(dt, stick, railDown) {
     // Letting the lean fall through upright keeps a held press as the
     // commitment for the next turn, even if it went down on the old side.
     noteRailSideChange(railState);
+    leanCarryDps = 0;
     if (Math.abs(bankAngleDeg) < 0.5) {
       bankAngleDeg = 0;
     } else {
@@ -3691,7 +4084,7 @@ function updateBankAngle(dt, stick, railDown) {
     unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
     return;
   }
-  const rate = currentMag < 30 ? activeRider.lean0 : activeRider.lean30;
+  const rate = leanRateNow(currentMag, dt);
   currentMag += rate * dt;
   if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
   bankAngleDeg = cmd.sign * currentMag;
@@ -3727,9 +4120,12 @@ function getTurnRadius(speedKmh, angleDeg) {
   const radiusAt50= base30 * factorMax;
   
   if (ang < 30) {
-    const frac = ang / 30;
-    const bigVal = 5000;
-    return bigVal + frac * (base30 - bigVal);
+    // The curvature (1/radius) grows in step with the lean up to 30°, so the
+    // turn eases through upright instead of stalling. Interpolating the
+    // radius itself from 5000 m held the board almost straight below about
+    // 28° and made a rail-to-rail switch pause in the middle
+    // (Antti, 14 December 2026).
+    return ang > 0 ? base30 * 30 / ang : Infinity;
   } else if (ang <= 50) {
     const frac = (ang - 30) / 20;
     return base30 + frac * (radiusAt50 - base30);
@@ -3775,6 +4171,16 @@ let rideOdoLast = null;
 // Spray from a wing tip breaking the surface: { x, y, atM, run }, where atM
 // is the odometer when it was laid and run groups one breach.
 const TIP_WAKE_FADE_M = 25;
+// The tip and rail lines also fade with time, so they don't stay on the
+// water after the rider slows down or stops (Antti, 14 December 2026).
+// At racing speed the 25 m runs out first.
+const TIP_WAKE_LIFE_S = 3;
+
+function tipWakeFade(p) {
+  const byDistance = 1 - (rideOdoM - p.atM) / TIP_WAKE_FADE_M;
+  const byTime = 1 - (rideClockS - (p.t ?? rideClockS)) / TIP_WAKE_LIFE_S;
+  return Math.min(byDistance, byTime);
+}
 // Flying, the mast's line is this many screen pixels. The tip and the rail
 // are thicknesses of that line.
 const MAST_WAKE_PX = 2;
@@ -4342,14 +4748,12 @@ function drawZoomHint() {
   ctx.save();
   ctx.textAlign = 'center';
   ctx.font = '13px sans-serif';
+  // The next stop is a link in the top-right corner now (#zoomBtn). Only
+  // the name of the stop you just reached flashes here.
   if (now < zoomHintUntil) {
     ctx.globalAlpha *= Math.min(1, (zoomHintUntil - now) / 400);
     ctx.fillStyle = '#fff';
-    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 168);
-  } else {
-    ctx.globalAlpha *= 0.45;
-    ctx.fillStyle = '#fff';
-    ctx.fillText(nextZoomHint(), canvas.width / 2, 155);
+    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 196);
   }
   ctx.restore();
 }
@@ -4535,9 +4939,46 @@ function refreshGhostReplaySample() {
   return world;
 }
 
+// R replays your own newest lap when there is one, whichever ghost you race.
+// The race ghost waits here and comes back when the replay ends.
+let replayHeldGhost = null;
+let replaySwapped = false;
+
+function replayTargetGhost() {
+  const own = ownLapGhost('latest');
+  if (own?.frames?.length) return own;
+  return showGhost && currentGhost?.frames?.length ? currentGhost : null;
+}
+
+function restoreReplayGhost() {
+  if (!replaySwapped) return;
+  replaySwapped = false;
+  currentGhost = replayHeldGhost;
+  replayHeldGhost = null;
+  ghostPreviewStart = 0;
+  ghostClockOrigin = 0;
+  ghostSeekSec = 0;
+  ghostUserSeeked = false;
+  clearGhostTrails();
+}
+
 function setGhostReplay(on) {
   if (on) {
-    if (ghostReplay || lapActive || !showGhost || !currentGhost?.frames?.length) return;
+    if (ghostReplay || lapActive) return;
+    const target = replayTargetGhost();
+    if (!target) return;
+    if (target !== currentGhost) {
+      replayHeldGhost = currentGhost;
+      replaySwapped = true;
+      currentGhost = target;
+      ghostPreviewStart = 0;
+      ghostClockOrigin = 0;
+      ghostSeekSec = 0;
+      ghostUserSeeked = false;
+      ghostPlaying = true;
+      clearGhostTrails();
+    }
+    showGhost = true;
     if (!isChaseZoom()) {
       replayZoomIndex = zoomStopIndex;
       zoomStopIndex = 0;
@@ -4553,9 +4994,11 @@ function setGhostReplay(on) {
     clearGhostSpray();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
+    restoreReplayGhost();
     if (!lapActive) setGhostPreviewPlaying(false);
   }
   syncGhostTimelineUi();
+  updateGhostStats();
 }
 
 function toggleGhostReplay() {
@@ -4585,6 +5028,7 @@ function resetGhostTimeline() {
   ghostReplay = false;
   ghostReplaySample = null;
   replayZoomIndex = null;
+  restoreReplayGhost();
 }
 
 function ghostPlaybackTimeSec() {
@@ -4727,7 +5171,7 @@ function ghostFrameWorld(frame) {
   }
   const speedKmh = Number(frame.speedKmh);
   const recordedLift = Number(frame.liftM);
-  const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > 10 ? BOARD_LIFT_M : 0);
+  const liftM = Number.isFinite(recordedLift) ? recordedLift : (speedKmh > BOARD_LIFT_KMH ? BOARD_LIFT_M : 0);
   const leanDeg = Number(frame.leanDeg);
   const power = Number(frame.power);
   return {
@@ -4862,6 +5306,7 @@ function startLap(){
     ghostReplaySample = null;
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
+    restoreReplayGhost();
   }
   const playhead = (ghostPreviewStart || ghostUserSeeked)
     ? ghostPlaybackTimeSec()
@@ -4960,7 +5405,10 @@ function completeLap() {
     const trackLaps = lapsMap.get(currentTrackKey);
     
     // Store lap data for telemetry with collision status
+    const lapNo = (lapCountMap.get(currentTrackKey) || 0) + 1;
+    lapCountMap.set(currentTrackKey, lapNo);
     trackLaps.unshift({
+        lapNo,
         finalTime: currentLapTime,
         distance: distanceTraveled,
         topSpeed: topSpeedKmh,
@@ -4968,7 +5416,8 @@ function completeLap() {
         avgSpeed: avgSpeedKmh,
         collided: collidedThisLap
     });
-    if (trackLaps.length > 4) trackLaps.pop(); // Keep only last 4 laps
+    if (trackLaps.length > MAX_LAPS_KEPT) trackLaps.pop();
+    renderLapList();
     
     // Update display with penalty if applicable
     updateLapTimeDisplay();
@@ -5038,10 +5487,14 @@ function completeLap() {
         // Store as last valid ghost
         lastValidGhost = newGhostData;
         
-        // If we're not keeping the current ghost, update it for this track
+        const best = bestLapGhostMap.get(currentTrackKey);
+        if (!best || newGhostData.time < best.time) bestLapGhostMap.set(currentTrackKey, newGhostData);
+
+        // Unless a ghost is pinned, the next lap races your latest or your
+        // best lap, whichever you chose.
         if (!keepCurrentGhost) {
-            currentGhost = lastValidGhost;
-            ghostDataMap.set(currentTrackKey, lastValidGhost);
+            currentGhost = ghostFollow === 'best' ? bestLapGhostMap.get(currentTrackKey) : lastValidGhost;
+            ghostDataMap.set(currentTrackKey, currentGhost);
             resetGhostTimeline();
         }
         
@@ -5086,6 +5539,10 @@ document.addEventListener('keydown', function(e) {
   if (gamePaused || typing) {
     return;
   }
+  if (atlas.open && onAtlasPublishChord(e)) return;
+  // Cmd and Ctrl shortcuts belong to the browser (and the edit chords): Cmd-C
+  // must not open the board rack, Cmd-F must not go full screen.
+  if (e.ctrlKey || e.metaKey) return;
   if (handleProKey(e)) return;
   if (e.target && e.target.closest && e.target.closest('#proRack')) return;
 
@@ -5101,6 +5558,13 @@ document.addEventListener('keydown', function(e) {
   }
 
   if (atlas.open) {
+    if (atlasPublishOpen()) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        hideAtlasPublish();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (atlas.selectedKey) closeAtlasCards();
@@ -5151,9 +5615,16 @@ document.addEventListener('keydown', function(e) {
     toggleRacingPath();
   }
 
-  // Toggle 'G' to keep the current ghost, or restore the previous lap
-  if (e.key === 'g' || e.key === 'G') {
-    toggleKeepCurrentGhost();
+  // G opens the menu that picks the ghost for the next lap.
+  if ((e.key === 'g' || e.key === 'G') && !e.repeat) {
+    const menu = document.getElementById('ghostCustomize');
+    setGhostCustomizeOpen(!menu?.classList.contains('open'));
+    wakeHud();
+  }
+
+  if (e.key === 'Escape') {
+    const menu = document.getElementById('ghostCustomize');
+    if (menu?.classList.contains('open')) setGhostCustomizeOpen(false);
   }
 
   if ((e.key === 'r' || e.key === 'R') && !e.repeat) {
@@ -5685,18 +6156,37 @@ function strokeWakeRing(x, y, r) {
   b.ly = NaN;
 }
 
+// Every slim wake line (the mast line, the wing tip, the rail, and the
+// ghost's) is a faint 15% hairline (Antti, 13 December 2026): the droplets
+// and their rings do most of the work, the line only gives some structure.
+// The mast line starts at the mast and fades out at the tail. Down on the
+// hull the same trail is the broad wash, at its old strength.
+const WAKE_LINE_ALPHA = 0.15;
+const HULL_WASH_ALPHA = 0.4;
+
 function drawWake(){
   if (SKIP_WAKE) return;
   beginWakeBatch();
-  // Draw player wake
-  drawHullWake();
-  drawRailRipple();
+  // The wave sim (chaseWaves.js) draws the hull's waves, the rail's ripples
+  // and the whitewash on the water itself. These strokes are the fallback
+  // for a GPU that cannot run it.
+  const simWaves = wavesSimulated();
+  if (!simWaves) {
+    drawHullWake();
+    drawRailRipple();
+  }
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
   if (wakeTrail.length >= 2) {
+    const origin = wakeOrigin();
     const wash = (p, alpha) => {
+      // With the sim the foam is the wash, so only the flying hairline stays.
+      if (simWaves) {
+        setWakeInk('255,255,255', alpha * WAKE_LINE_ALPHA * (p.foil ?? 1));
+        return MAST_WAKE_PX;
+      }
       const water = 1 - (p.foil ?? 1);
-      setWakeInk('255,255,255', alpha * (1 - water * 0.6));
+      setWakeInk('255,255,255', alpha * (WAKE_LINE_ALPHA + water * (HULL_WASH_ALPHA - WAKE_LINE_ALPHA)));
       return MAST_WAKE_PX + water * 5;
     };
     for (let i = 1; i < wakeTrail.length; i++){
@@ -5707,7 +6197,6 @@ function drawWake(){
     // The trail is sampled before the move, so join it to where the mast
     // meets the water now.
     const last = wakeTrail[wakeTrail.length - 1];
-    const origin = wakeOrigin();
     const width = wash(last, 1);
     strokeSlimWake(last.x, last.y, origin.x, origin.y, width);
   }
@@ -5719,7 +6208,7 @@ function drawWake(){
   if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
-      const alpha = t;
+      const alpha = WAKE_LINE_ALPHA * t;
       // Replay is the lap itself, so the trail is the rider's white wash.
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
       setWakeInk(wash, alpha);
@@ -5734,7 +6223,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      setWakeInk(wash, 0.9 * fade);
+      setWakeInk(wash, WAKE_LINE_ALPHA * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
     }
     for (let i = 1; i < ghostRailWake.length; i++) {
@@ -5744,7 +6233,7 @@ function drawWake(){
       const fade = 1 - (ghostOdoM - b.atM) / TIP_WAKE_FADE_M;
       if (fade <= 0) continue;
       const wash = ghostReplay ? '255,255,255' : '255,136,255';
-      setWakeInk(wash, 0.9 * fade);
+      setWakeInk(wash, WAKE_LINE_ALPHA * fade);
       strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
     }
   }
@@ -5753,7 +6242,8 @@ function drawWake(){
   flushWakeBatch();
 }
 
-// A mast droplet lands as a small ring on the water. It fades out over a second.
+// A mast droplet lands as a small ring on the water. It fades out over
+// SPLASH_LIFE_S.
 function drawSprayMarks(cloud, rgb) {
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
@@ -5762,7 +6252,7 @@ function drawSprayMarks(cloud, rgb) {
   if (own) beginWakeBatch();
   for (let i = 0; i < marks.length; i++) {
     const m = marks[i];
-    const fade = 1 - m.age;
+    const fade = 1 - m.age / SPLASH_LIFE_S;
     if (fade <= 0) continue;
     const p = projectWorld(m.x, m.y);
     if (!p) continue;
@@ -5978,48 +6468,58 @@ function drawTrack(intro) {
   drawTimingLines();
 }
 
-function telemetryTopY() {
-  const btn = document.getElementById('customizeGhostBtn');
-  const link = document.getElementById('editTrackLink') || document.getElementById('designerLink');
-  const btnVisible = btn && getComputedStyle(btn).display !== 'none';
-  const el = btnVisible ? btn : link;
-  if (!el) return 88;
-  return el.getBoundingClientRect().bottom + 22;
-}
-
+// The lap list is DOM now (renderLapList). This keeps the per-frame ghost
+// HUD update on the old draw call.
 function drawTelemetry() {
   if (document.body.classList.contains('pro-open')) return;
   updateGhostStats();
-  ctx.save();
-  ctx.font = '14px monospace';
-  ctx.fillStyle = '#fff';
-  let x = 20, y = telemetryTopY();
+}
 
-  const trackLaps = lapsMap.get(currentTrackKey) || [];
-  if (trackLaps.length === 0) {
-    ctx.fillText('No laps recorded', x, y);
-  } else {
-    trackLaps.forEach((lap, idx) => {
-      const lapNumber = trackLaps.length - idx;
-      ctx.fillText(`Lap ${lapNumber}:`, x, y);
-      y += 18;
-      if (lap.collided) {
-        ctx.fillText(`  Time:   ${lap.finalTime.toFixed(2)} s  (+${penaltySeconds}s penalty!)`, x, y);
-      } else {
-        ctx.fillText(`  Time:   ${lap.finalTime.toFixed(2)} s`, x, y);
-      }
-      y += 18;
-      ctx.fillText(`  Dist:   ${lap.distance.toFixed(1)} m`, x, y);
-      y += 18;
-      ctx.fillText(`  TopSpd: ${lap.topSpeed.toFixed(1)} km/h`, x, y);
-      y += 18;
-      ctx.fillText(`  MinSpd: ${lap.minSpeed.toFixed(1)} km/h`, x, y);
-      y += 18;
-      ctx.fillText(`  AvgSpd: ${lap.avgSpeed.toFixed(1)} km/h`, x, y);
-      y += 24;
-    });
-  }
-  ctx.restore();
+const MAX_LAPS_KEPT = 30;
+const lapCountMap = new Map();
+let expandedLapNo = null;
+let lapListSig = '';
+
+function renderLapList(force) {
+  const host = document.getElementById('lapList');
+  if (!host) return;
+  const laps = lapsMap.get(currentTrackKey) || [];
+  const sig = `${currentTrackKey}|${laps.length}|${laps[0]?.lapNo}|${expandedLapNo}`;
+  if (!force && sig === lapListSig) return;
+  lapListSig = sig;
+  host.hidden = !laps.length;
+  host.textContent = '';
+  if (!laps.length) return;
+  const head = document.createElement('div');
+  head.className = 'lapHead';
+  head.textContent = 'Your laps';
+  host.append(head);
+  const width = String(laps[0].lapNo || laps.length).length;
+  laps.forEach((lap, idx) => {
+    const no = lap.lapNo || laps.length - idx;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'lapRow' + (lap.collided ? ' penalty' : '');
+    row.dataset.lap = String(no);
+    row.style.opacity = String([1, 0.62, 0.42][idx] ?? 0.28);
+    row.setAttribute('aria-expanded', expandedLapNo === no ? 'true' : 'false');
+    const open = expandedLapNo === no ? ' \u25B4' : '';
+    row.textContent = `${String(no).padStart(width)} `;
+    const time = document.createElement('span');
+    time.className = 'lapTime';
+    time.textContent = formatLapShort(lap.finalTime).padStart(7);
+    row.append(time, open);
+    host.append(row);
+    if (expandedLapNo === no) {
+      const d = document.createElement('div');
+      d.className = 'lapDetail';
+      d.style.opacity = row.style.opacity;
+      const min = lap.minSpeed > 0 ? ` · min ${lap.minSpeed.toFixed(0)}` : '';
+      d.textContent = `${Math.round(lap.distance)} m · top ${lap.topSpeed.toFixed(0)}${min} · avg ${lap.avgSpeed.toFixed(1)}`
+        + (lap.collided ? '\nbuoy hit' : '');
+      host.append(d);
+    }
+  });
 }
 
 // The foil in real metres. Every view draws the craft at real size.
@@ -6241,7 +6741,7 @@ function stepGhostSpray(dt) {
 }
 
 // Lay spray where the high wing tip is out of the water, and drop it once
-// the rider has gone TIP_WAKE_FADE_M past it.
+// the rider has gone TIP_WAKE_FADE_M past it or TIP_WAKE_LIFE_S has passed.
 function stepTipWake(stance, ppm) {
   if (stance.tipBreachM > 0) {
     if (!tipWakeOn) tipWakeRun++;
@@ -6250,14 +6750,14 @@ function stepTipWake(stance, ppm) {
     const prev = tipWake[tipWake.length - 1];
     if (!prev || prev.run !== tipWakeRun || Math.hypot(tip.x - prev.x, tip.y - prev.y) / ppm > 0.25) {
       tipWake.push({
-        x: tip.x, y: tip.y, atM: rideOdoM, run: tipWakeRun,
+        x: tip.x, y: tip.y, atM: rideOdoM, t: rideClockS, run: tipWakeRun,
         px: MAST_WAKE_PX * tipWakeScale(Math.abs(bankAngleDeg))
       });
     }
   } else {
     tipWakeOn = false;
   }
-  while (tipWake.length && rideOdoM - tipWake[0].atM > TIP_WAKE_FADE_M) tipWake.shift();
+  while (tipWake.length && tipWakeFade(tipWake[0]) <= 0) tipWake.shift();
 }
 
 // The low rail, while it is on the water, leaves a line twice the mast's.
@@ -6270,14 +6770,14 @@ function stepRailWake(stance, ppm) {
     const prev = railWake[railWake.length - 1];
     if (!prev || prev.run !== railWakeRun || Math.hypot(at.x - prev.x, at.y - prev.y) / ppm > 0.25) {
       railWake.push({
-        x: at.x, y: at.y, atM: rideOdoM, run: railWakeRun,
+        x: at.x, y: at.y, atM: rideOdoM, t: rideClockS, run: railWakeRun,
         px: MAST_WAKE_PX * RAIL_WAKE_SCALE
       });
     }
   } else {
     railWakeOn = false;
   }
-  while (railWake.length && rideOdoM - railWake[0].atM > TIP_WAKE_FADE_M) railWake.shift();
+  while (railWake.length && tipWakeFade(railWake[0]) <= 0) railWake.shift();
 }
 
 // Little crests from the rail's contact, on the low side only. They fade the
@@ -6327,9 +6827,9 @@ function drawTipWake() {
     const a = tipWake[i - 1];
     const b = tipWake[i];
     if (a.run !== b.run) continue;
-    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    const fade = tipWakeFade(b);
     if (fade <= 0) continue;
-    setWakeInk('255,255,255', 0.9 * fade);
+    setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * 0.5);
   }
 }
@@ -6339,9 +6839,9 @@ function drawRailWake() {
     const a = railWake[i - 1];
     const b = railWake[i];
     if (a.run !== b.run) continue;
-    const fade = 1 - (rideOdoM - b.atM) / TIP_WAKE_FADE_M;
+    const fade = tipWakeFade(b);
     if (fade <= 0) continue;
-    setWakeInk('255,255,255', 0.95 * fade);
+    setWakeInk('255,255,255', WAKE_LINE_ALPHA * fade);
     strokeSlimWake(a.x, a.y, b.x, b.y, b.px || MAST_WAKE_PX * RAIL_WAKE_SCALE);
   }
 }
@@ -7029,6 +7529,11 @@ function perfShow() {
 function gameLoop(timestamp) {
   perfFrameStart();
   promoteFreshTiles();
+  // The ride step that hides the menu does not run while paused or on the
+  // globe, so bring the menu back here.
+  if ((gamePaused || rideSimPaused || atlas.open) && document.body.classList.contains('hud-riding')) {
+    document.body.classList.remove('hud-riding');
+  }
   if (gamePaused) {
     requestAnimationFrame(gameLoop);
     return;
@@ -7319,27 +7824,10 @@ function syncGhostTimelineUi() {
   if (durEl) durEl.textContent = formatLapClock(dur);
   if (playBtn) {
     const playing = lapActive || isGhostPreviewPlaying();
-    const label = playing ? 'Pause' : 'Play';
-    if (playBtn.textContent !== label) {
-      playBtn.textContent = label;
+    if (playBtn.classList.contains('playing') !== playing) {
+      playBtn.classList.toggle('playing', playing);
       playBtn.setAttribute('aria-label', playing ? 'Pause ghost' : 'Play ghost');
     }
-  }
-  const replayBtn = document.getElementById('ghostReplayBtn');
-  if (replayBtn) {
-    replayBtn.classList.toggle('is-on', ghostReplay);
-    replayBtn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
-    replayBtn.disabled = !!lapActive;
-    replayBtn.setAttribute('aria-label', ghostReplay
-      ? 'Leave replay and return to your board'
-      : 'Replay this lap with the chase camera');
-  }
-  const hint = document.getElementById('ghostTimelineHint');
-  if (hint) {
-    const text = ghostReplay
-      ? 'Replay again to ride your own board.'
-      : 'Drag to choose where your lap starts.';
-    if (hint.textContent !== text) hint.textContent = text;
   }
   if (track) {
     track.setAttribute('aria-valuemin', '0');
@@ -7368,40 +7856,168 @@ function ghostHudCompact(ghost) {
   return parts.join(' · ');
 }
 
-function ghostHudLines() {
-  if (!currentGhost) {
-    return { title: 'Ghost —', body: '', delta: '', deltaKind: '' };
-  }
-  const delta = formatGhostDelta(ghostTimeDeltaSec());
-  return {
-    title: `Ghost · ${ghostHudWho()}`,
-    body: ghostHudCompact(currentGhost),
-    delta: delta.text,
-    deltaKind: delta.kind
-  };
+// Who the pink board is, in words: "Handle", "My latest lap", "Line B".
+function ghostWhoLabel(ghost) {
+  if (!ghost) return '';
+  if (ghost === ownLapGhost('latest') && !(ghostFollow === 'best' && ghost === ownLapGhost('best'))) return 'My latest lap';
+  if (ghost === ownLapGhost('best')) return 'My best lap';
+  return ghostNameText(ghost) || (ghost.trackLineId ? 'Racing line' : 'Ghost');
 }
 
+function ghostHudLines() {
+  if (!currentGhost || !showGhost) return { title: '', sub: '' };
+  const sub = [];
+  const t = ghostLapTime(currentGhost);
+  if (t > 0) sub.push(formatLapShort(t));
+  if (currentGhost.sourceNote) sub.push(currentGhost.sourceNote);
+  else if (currentGhost.trackLineId) sub.push('racing line');
+  return { title: `vs ${ghostWhoLabel(currentGhost)}`, sub: sub.join(' \u00b7 ') };
+}
+
+function setTextIfChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+let ghostHudSig = '';
 function updateGhostStats() {
     const lines = ghostHudLines();
     const titleEl = document.getElementById('ghostHudTitle');
-    const bodyEl = document.getElementById('ghostHudBody');
-    const deltaEl = document.getElementById('ghostHudDelta');
-    if (titleEl) titleEl.textContent = lines.title;
-    if (bodyEl) bodyEl.textContent = lines.body;
-    if (deltaEl) {
-      deltaEl.textContent = lines.delta;
-      deltaEl.style.display = lines.delta ? '' : 'none';
-      deltaEl.classList.toggle('ahead', lines.deltaKind === 'ahead');
-      deltaEl.classList.toggle('behind', lines.deltaKind === 'behind');
+    const sig = `${lines.title}|${lines.sub}`;
+    if (titleEl && sig !== ghostHudSig) {
+      ghostHudSig = sig;
+      titleEl.textContent = lines.title;
+      if (lines.sub) {
+        const sub = document.createElement('span');
+        sub.className = 'ghostSub';
+        sub.textContent = lines.sub;
+        titleEl.append(sub);
+      }
     }
-    const statsElement = document.getElementById('ghostStats');
-    if (statsElement) {
-      statsElement.textContent = [lines.title, lines.body, lines.delta]
-        .filter(Boolean)
-        .join(' ');
-    }
-    updateKeepGhostButton();
+    setTextIfChanged(document.getElementById('ghostStats'), [lines.title, lines.sub].filter(Boolean).join(' '));
+    renderGhostMenu();
+    renderLapList();
+    syncReplayUi();
     syncGhostTimelineUi();
+}
+
+function syncReplayUi() {
+  const btn = document.getElementById('ghostReplayBtn');
+  const target = ghostReplay ? currentGhost : replayTargetGhost();
+  if (btn) {
+    btn.hidden = !target;
+    btn.disabled = !!lapActive;
+    btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
+    const own = isOwnLapGhost(target) || replaySwapped;
+    const text = ghostReplay
+      ? 'R Back to riding'
+      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`;
+    setTextIfChanged(btn, text);
+  }
+  const badge = document.getElementById('replayBadge');
+  if (badge) {
+    badge.hidden = !ghostReplay;
+    if (ghostReplay) {
+      const own = replaySwapped || isOwnLapGhost(currentGhost);
+      setTextIfChanged(document.getElementById('replayBadgeWho'),
+        own ? 'your lap' : ghostWhoLabel(currentGhost));
+    }
+  }
+}
+
+// Beside the lap time: your best lap on the left, the ghost on the right
+// (its lap time, or how far you are behind or ahead during a lap).
+function updateMeterSides() {
+  const bestEl = document.getElementById('meterBest');
+  const ghostEl = document.getElementById('meterGhost');
+  const laps = lapsMap.get(currentTrackKey) || [];
+  let best = Infinity;
+  for (const lap of laps) if (lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
+  if (bestEl) {
+    const show = Number.isFinite(best) && !ghostReplay;
+    bestEl.hidden = !show;
+    if (show) {
+      const html = `Best<b>${formatLapShort(best)}</b>`;
+      if (bestEl.innerHTML !== html) bestEl.innerHTML = html;
+    }
+  }
+  if (ghostEl) {
+    const show = !!(showGhost && currentGhost?.frames?.length) && !ghostReplay;
+    ghostEl.hidden = !show;
+    if (!show) return;
+    let value = formatLapShort(ghostLapTime(currentGhost));
+    let kind = '';
+    if (lapActive) {
+      const d = ghostTimeDeltaSec();
+      if (Number.isFinite(d)) {
+        kind = d > 0.005 ? 'behind' : 'ahead';
+        value = `${d > 0.005 ? '+' : '\u2212'}${Math.abs(d).toFixed(2)}`;
+      }
+    }
+    const label = ghostWhoLabel(currentGhost)
+      .replace(/^My latest lap$/, 'Latest').replace(/^My best lap$/, 'Best lap');
+    const sig = `${label}|${value}|${kind}`;
+    if (ghostEl.dataset.sig !== sig) {
+      ghostEl.dataset.sig = sig;
+      ghostEl.textContent = label;
+      const b = document.createElement('b');
+      if (kind) b.className = kind;
+      b.textContent = value;
+      ghostEl.append(b);
+    }
+  }
+}
+
+// The zoom link names the stop Z goes to next.
+function updateZoomButton() {
+  const btn = document.getElementById('zoomBtn');
+  if (!btn) return;
+  const next = zoomStop((zoomStopIndex + 1) % ZOOM_STOPS.length);
+  const name = next.id === 'race' ? 'Race zoom'
+    : next.id === 'chase' ? 'Chase view'
+      : next.meters >= 1000 ? `${next.meters / 1000} km overview` : next.title;
+  setTextIfChanged(btn, `Z ${name}`);
+}
+
+// Riding hides everything but the meter. The menu comes back when the mouse
+// moves, a menu or panel is open, or the board slows to a stop. Touches on
+// the course steer, so on a phone stopping is what brings it back.
+const HUD_IDLE_MS = 4500;
+const HUD_RIDING_KMH = 4;
+let hudWakeAt = performance.now();
+let hudPointerX = null;
+let hudPointerY = null;
+
+function wakeHud() {
+  hudWakeAt = performance.now();
+  if (document.body.classList.contains('hud-riding')) document.body.classList.remove('hud-riding');
+}
+
+window.addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch') return;
+  if (hudPointerX !== null && Math.abs(e.clientX - hudPointerX) + Math.abs(e.clientY - hudPointerY) < 3) return;
+  hudPointerX = e.clientX;
+  hudPointerY = e.clientY;
+  wakeHud();
+}, { passive: true });
+window.addEventListener('wheel', wakeHud, { passive: true });
+window.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' && e.target === canvas) return;
+  wakeHud();
+}, { capture: true, passive: true });
+
+function hudIsBusy() {
+  const body = document.body;
+  return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
+    !!camFlight || body.classList.contains('pro-open') ||
+    !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
+    document.getElementById('cameraPanel')?.hidden === false;
+}
+
+function updateHudRiding(kmh) {
+  const riding = !hudIsBusy() && kmh > HUD_RIDING_KMH && performance.now() - hudWakeAt > HUD_IDLE_MS;
+  if (document.body.classList.contains('hud-riding') !== riding) {
+    document.body.classList.toggle('hud-riding', riding);
+  }
 }
 
 function applyImportedGhost(ghost, message) {
@@ -7537,25 +8153,6 @@ if (chooseFileBtn && importGhostFile) {
   });
 }
 
-function restorePreviousLapGhost() {
-  if (ghostReplay) setGhostReplay(false);
-  setKeepCurrentGhost(false);
-  resetGhostTimeline();
-  clearGhostTrails();
-  if (lastValidGhost) {
-    currentGhost = lastValidGhost;
-    ghostDataMap.set(currentTrackKey, lastValidGhost);
-    showGhost = true;
-  } else if (currentTrack?.racingLines?.some(l => l.ghost?.frames?.length)) {
-    applyChaseGhostFromTrack(currentTrack);
-  } else {
-    currentGhost = null;
-    showGhost = false;
-    const showGhostCheckbox = document.getElementById('showGhost');
-    if (showGhostCheckbox) showGhostCheckbox.checked = false;
-  }
-  updateGhostStats();
-}
 
 function applyDefaultSavedTrack() {
   const params = new URLSearchParams(window.location.search);
@@ -8148,6 +8745,9 @@ function updateRideMeter(speedKmh) {
       fill.style.backgroundSize = `${bar.clientWidth}px 100%`;
     }
     updateLapTimeDisplay();
+    updateMeterSides();
+    updateZoomButton();
+    updateHudRiding(ghostReplay ? 0 : speedKmh);
 }
 
 function updateLapTimeDisplay() {
@@ -8564,6 +9164,7 @@ window.startLap = startLap; // Expose startLap function
 
 // Add a helper function to enable ghost racing for debugging
 window.enableGhostRacing = function() {
+  if (ghostReplay) setGhostReplay(false);
   const ghost = ghostDataMap.get(currentTrackKey);
   if (ghost) {
     currentGhost = ghost;

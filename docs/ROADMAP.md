@@ -39,8 +39,12 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseCam.js` | Chase camera distances and the first-person pose |
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
+| `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
+| `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
+| `countries.js` | Country codes, flags and names for the Representing column |
+| `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
 
@@ -125,6 +129,61 @@ To measure on a device, add `?perf` to the address. A small meter at the bottom 
 
 - Tile requests step up with zoom: a z=2 shell of 16 tiles stays on, and two finer levels are added around the view, capped so a frame does not ask for a huge set. Esri World Imagery, `z/y/x`.
 
+## Publishing the shared tracks (12 December 2026, waiting for Antti's check)
+
+The courses everyone sees on the World Map are a track library on the track board, so Antti can change them without a push to Pages.
+
+- **How:** design and test courses locally, export them from the designer (Export → all saved tracks). Then, on the World Map, press Cmd-C then Cmd-E (Ctrl on other machines), the same chord as the leaderboard edit. A file picker opens (Safari may refuse it from a key press; the panel's **Choose file** button opens it too).
+- **Check before publishing:** the panel says how many courses the file has, how many shared courses it replaces, how many of those will be gone, and which courses are skipped as invalid or without an id. Nothing is sent until **Publish**.
+- **Token:** publishing needs the board's `WRITE_TOKEN`. The first publish asks for it and keeps it in `localStorage` `efoil_cloud_token`, the same key the leaderboard edit uses. A rejected token is forgotten, so the next try asks again.
+- **On the board:** each course is its own row under its id (`PUT /tracks/:id`), because the worker takes at most 500 KB a request and the whole library is about 1.5 MB. The row `_library` holds the list of ids and is written last, so a half-finished upload never changes what riders load, and a course left out of the new file drops off the map. The worker did not change.
+- **Loading:** `loadGlobalTrackLibrary` in `trackSchema.js` asks the board for `_library` and its courses (at most 5 s), and uses the bundled `efoil-tracks-2026.json` when the board has no library or cannot be reached. Until the first publish, every page gets a 404 for `_library` in the console; that is expected. Saved tracks on a device still sit on top of the shared ones, as before.
+- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open Custom boards and Cmd-F does not go full screen.
+
+## One leaderboard per layout (13 December 2026, waiting for Antti's check)
+
+A lap time compares across every course with the same layout, wherever it was ridden. Antti's call: the dimensions of a course matter, its place does not.
+
+- **Layout:** `layoutKey(track)` in `trackSchema.js`. The buoys in the order they are rounded, the side of each rounding, and the start and finish gates, measured in whole metres from the start gate. Place, map rotation, name, rider start and racing lines do not count. The default rounding equals the same rounding written out. In the bundled library: Race Days Heathrow, Martinchel and Template share one layout, and Speedtrack Valkenburgse meer, Tuorinniemi and Empuria Brava Lake share another. Speedtrack Martinchel rounds five buoys and stays apart.
+- **Leaderboard:** `highscores.js` gathers this device's laps and the cloud laps of every registered course with the layout (one `/laps?track=` request per course, so the worker did not change). A lap is still saved under the course it was ridden on.
+- **Place:** when a layout has more than one course, the board says "Same layout at …" under the title, and each lap shows its place before the date: the part of the course name after the last " - " (`coursePlaceLabel`).
+- **Ghosts:** a lap from another copy moves onto the course being ridden by the difference of their start gates (`layoutOrigin`). Copies are not rotated against each other in metres; the map rotation is separate.
+- **Real laps:** laps from Piet's eFoil racing app should come in the same way, matched to a layout by its dimensions. How the GPS track is lined up with the layout is still open: Antti is asking Piet whether he sends the gate and buoy GPS positions of each session, or the track already in metres from the start gate.
+
+## Leaderboard columns (14 December 2026, waiting for Antti's check in Safari)
+
+Antti asked for column headers and columns for the name, brand, the country a rider represents, the line distance round the course, average speed and top speed, with the rows scrolling sideways on a phone.
+
+- **Columns:** # and Rider (with the place and date under the name), Brand (board under it), Representing (flag and country name), Line (metres), Avg (km/h), Top (km/h), Time (with On water or Simulator under it), Race. Every header except # sorts on tap; a second tap reverses it. Avg and Top sort fastest first on the first tap, the rest smallest or A to Z first. A lap with no value sorts last either way. The # is always the lap's place by time.
+- **Layout:** `.lb-table` is a grid sized to its columns inside `.lb-scroll`, which scrolls both ways. The header row sticks to the top and the rank and rider cell (`.lb-lead`) sticks to the left, so a phone scrolls the numbers under the name. The source colour is the left edge of `.lb-lead`.
+- **Line** is the lap's stored `distance`: the length of the recorded ghost in track metres (`calculateDistance`). **Avg** is that distance over the lap time, so it can differ a little from the in-ride average, which is a mean of frame speeds.
+- **Top** is a new `topKmh` field: the fastest ghost frame when the lap is saved (`ghostTopKmh` in `cloud.js`). A lap saved before this, with a ghost on this device, gets it from the ghost.
+- **Representing** is a new `country` field, an ISO alpha-2 code (`countries.js`). The save dialog has a picker under the name. The choice is kept in localStorage `efoil_country`; the first guess is the browser's region.
+- **Worker:** `cloudflare/worker.js` stores and returns `top_kmh` and `country`. The live D1 table needs `cloudflare/migrate-2026-12-14-lap-stats.sql` first (two columns, and a backfill of top speed from stored ghosts), then `npx wrangler deploy`. Deploying the worker before the migration breaks saving and reading laps. Until both are done, cloud laps show Line and Avg but — for Top and Representing; laps from this device show theirs.
+
+## Minimal ride HUD (13 December 2026, waiting for Antti's check in Safari)
+
+Antti's words: the race should be the focus, and the UI as minimal as possible. He chose this from mockups after two busier designs (big "Racing against" headline, coloured pills, a big red R) were too large and too colourful. Keep it small and mostly white and blue.
+
+- **Riding mode:** while the board moves (over 4 km/h) and the mouse has been still for 2.5 s, `body.hud-riding` fades out the top-left group, the top-right links and the scrubber. Only the meter, the Pegasus, the board's name tag and the canvas stay. The Pegasus shrinks to 65% toward the top of the screen, its top edge fixed (`transform-origin: 50% 0`), and grows back when the menu returns. Moving the mouse, a scroll, a click off the course, an open menu or panel, a pause, the globe, a replay or slowing down brings everything back (`updateHudRiding`, `hudIsBusy`, `wakeHud`). Touches on the course steer, so on a phone stopping is what brings the menu back.
+- **Beside the lap time:** your best lap this session on the left, and on the right the ghost's name with its lap time, or during a lap how far behind (yellow, +) or ahead (green, −) you are (`updateMeterSides`).
+- **Top right:** every link, in the same blue monospace: C, N, T, F, then P Show Path · V Camera · Z next stop, then Design a track · Edit track. **Z** is a link now (`#zoomBtn`, `updateZoomButton`); the faint "Z · race zoom" text under the Pegasus is gone. The name of the stop you reach still flashes there for a moment after a press.
+- **Top left:** "vs Handle 58.91 · #1 Martinchel", then **G Next lap: Handle ▾**. G or a tap opens the choice: a pinned ghost (leaderboard lap or loaded file), each racing line with a ghost, My latest lap, My best lap, then Load file… · Export. `ghostFollow` is `latest`, `best` or `pinned`; `keepCurrentGhost` is still the flag the rest of the code reads and is true exactly when a ghost is pinned. My best lap is this session's fastest clean lap on the course (`bestLapGhostMap`); it is not saved. The leaderboard's Race passes `sourceNote` ("#1 · Martinchel") for the line under the name. Pad d-pad down steps through the same choices.
+- **Replay:** **R** replays your own latest lap whenever there is one, whichever ghost you race; with no lap of yours yet it replays the ghost. The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends. This is the fix for Antti's report that R replayed the leaderboard ghost he had raced instead of his own lap. While watching, a small blinking red dot at the bottom left says "Replay · your lap · R to ride"; tapping it ends the replay.
+- **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
+- **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
+
+## Milestone: wave simulation (14 December 2026, waiting for Antti's check in Safari)
+
+Antti asked for water that looks like water: the stroked wave fans and the bead line behind the hull were "not the most beautiful effects", and the whitewash should come from the middle of the tail. Three.js `Water`/`Water2` were ruled out: they replace the satellite water with their own surface, render the scene twice for the mirror, and their ripples do not react to the board. Branch `cursor/wave-sim`, stacked on `cursor/wake-start`.
+
+- **The simulation** (`chaseWaves.js`): a 512 × 512 grid of 15 cm cells (77 m a side) follows the board on the GPU, in the ground renderer's own WebGL context. Each cell holds a height, a vertical speed and foam, in half-float textures, stepped 60 times a second (at most 3 steps a frame). The wave equation at 1.5 m/s plus a spring back to level (`WAVE_OMEGA`) makes the V wake, the crests trailing it and the bow wave appear by themselves; the V narrows as speed rises. The square scrolls by whole cells as the board moves, and its last 24 cells soak waves up instead of bouncing them back.
+- **What pushes the water** (`waveInput`, `pushWaveSources` in `engine.js`): the hull while it is on the water and moving, the mast once flying, and the low rail when it is in. The ghost does the same, and a replay uses the replayed lap. Pressures and foam rates are `HULL_WAVE_PRESS`, `MAST_WAVE_PRESS`, `RAIL_WAVE_PRESS` and the `*_FOAM_PER_S` constants.
+- **Foam** is laid across the back half of the hull, from the middle of the tail, and where a wave gets steep. It spreads a little, halves every 2.5 s, and breaks into lace as it thins.
+- **Shading** (`WAVE_GLSL`, called from the ground fragment shader after the dark wash): sky reflected off each wave face minus what flat water would reflect, a sun glint, a little light on faces toward the sun, then foam. Slopes are drawn 2.2 times steeper than simulated (`WAVE_SLOPE_GAIN`) so waves a few centimetres high still read from the chase camera. Only water (height 0) is shaded, and the effect fades out over the square's outer 12%.
+- **Retired while the sim runs:** the stroked hull wake fan (`drawHullWake`), the rail ripple strokes (`drawRailRipple`) and the broad bead-line wash on the water. The 15% mast, tip and rail hairlines and the droplet rings stay. A GPU that cannot render to half or full floats gets no sim, and the old strokes come back (`wavesSimulated()`).
+- **Not done yet:** droplets landing do not ripple the sim (they still draw rings). Waves near the shore can run onto flat land that has no height. Check the frame rate on the iPhone with `?perf`: the sim is one 512² pass a frame, and every water pixel near the board reads the grid five times.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.
@@ -147,7 +206,7 @@ The top-down views were a different drawing of the board, at a different size. C
 
 **chase view → race zoom → 1 km → 5 km → chase view.**
 
-**Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The HUD label is the *next* stop, so "Z · race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
+**Z** goes that way, **Shift+Z** the other way, and a pinch on the ride follows the same stops. The Z link in the top-right corner names the *next* stop, so "Z Race zoom" means the current view is chase. At the 5 km stop, pinching out further opens the globe.
 
 The middle stop is **1 km** (`id: 'km1'`, `meters: 1000`), and it stays 1 km. Antti confirmed that on 10 December 2026; an earlier description said 2 km by mistake.
 
@@ -219,6 +278,8 @@ The stick-click change is easy to get wrong: both clicks are the rail turn today
 
 These came up and were settled. Do not reopen them as part of the milestones above.
 
+- Every slim wake line (the mast line, the wing tip, the rail, and the ghost's) is a 15% white hairline (`WAKE_LINE_ALPHA`). The droplets and their rings do most of the work, and the line gives some structure. The mast line starts at the mast again. Antti tried a line that started where the mast drops land, and then no line at all, before settling on this (13 December 2026). Down on the hull the same trail is the broad wash at its old 40% (`HULL_WASH_ALPHA`).
+- Landing rings last 1.25 s, and about a third of the rail and wing-tip drops leave rings too, not only mast drops. Check the frame rate with `?perf` on the iPhone: there are up to about 4,600 rings a frame instead of 2,600.
 - Mast spray climbs halfway from the water to the underside of the board at full speed, not halfway along the 85 cm strut, and not up to the board. It leans with the mast and leaves from the trailing edge. Droplets stay visible until they hit the water, then a small ring fades in about a second. Droplets that would hit the board in a steep lean do **not** bounce. Rail spray and the wing tip are unchanged.
 - One marker that is a single course flies straight in, and the mesh loads when the flight lands. Several layouts on one spot that still share a marker open the list. Imagery stays Esri satellite.
 - A rail turn can be committed before the lean crosses upright. Shift or a stick click held through the middle still counts.
