@@ -44,6 +44,9 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `countries.js` | Country codes, flags and names for the Representing column |
+| `firstRide.js` | First visit to the World Map. After one idle second the camera flies to SFT Munich. Player input cancels the flight. |
+| `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
+| `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |

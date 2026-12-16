@@ -6,9 +6,15 @@
 // All Rights reserved, contact by email for any inquiries.
 ////////////////////////////////////////////////////////////
 
-import { playCommentary, resetCommentaryQueue } from "./commentary.js";
+import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
+import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
+import { firstVisit, firstRideCountdown, munichTrack } from './firstRide.js';
 import {
-  RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE,
+  stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
+  isSoundMuted, setSoundMuted, onSoundMuted
+} from "./waterSound.js";
+import {
+  RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
   riderById, riderDynamics, loadRiderState, saveRiderState, presetTune, clampTune
 } from "./riders.js";
 import {
@@ -998,11 +1004,18 @@ function waveInput() {
   return { centerX: cx, centerY: cy, ppm, dt, sources };
 }
 
+// Use the rendered eye, including transitions, gamepad overrides and top-down zoom.
+function audioHeightM() {
+  // Ignore sub-millimetre rounding at the call and music thresholds.
+  return Math.round(viewCamera().eyeZ / pixelsPerMeter() * 1000) / 1000;
+}
+
 // --- Audio Manager ---
 const AudioManager = {
     sounds: {
         wind: document.getElementById('windAudio'),
         music: document.getElementById('musicAudio'),
+        epic: document.getElementById('epicAudio'),
         boomStop: document.getElementById('boomStopAudio'),
         collision: document.getElementById('collisionAudio')
     },
@@ -1010,37 +1023,29 @@ const AudioManager = {
     init() {
         // Set up audio elements
         this.sounds.music.loop = true;
+        this.sounds.epic.loop = true;
         this.sounds.wind.loop = true;
-        
-        // Start wind sound with zero volume
-        this.sounds.wind.volume = 0;
-        this.playSound('wind').catch(err => console.warn('Failed to start wind sound:', err));
-        
+
         // Add error handlers
         Object.values(this.sounds).forEach(audio => {
             audio.addEventListener('error', (e) => {
                 console.warn('Audio error:', e);
             });
         });
-        
-        // Add ended handler for wind sound to ensure it keeps playing
-        this.sounds.wind.addEventListener('ended', () => {
-            this.playSound('wind').catch(err => console.warn('Wind sound restart failed:', err));
-        });
     },
-    
+
     ensureWindPlaying() {
         const wind = this.sounds.wind;
         // Until the page has had a click or a key press the browser refuses
         // to play sound. Asking again every frame filled the console with
         // thousands of warnings, so wait for that gesture instead.
         if (!wind.paused || this.windWaitsForGesture) return;
-        this.playSound('wind').catch(err => {
+        wind.play().catch(err => {
             if (err && err.name === 'NotAllowedError') {
                 this.waitForGesture();
                 return;
             }
-            console.warn('Failed to resume wind sound:', err);
+            if (err?.name !== 'AbortError') console.warn('Failed to resume wind sound:', err);
         });
     },
 
@@ -1056,50 +1061,17 @@ const AudioManager = {
         window.addEventListener('keydown', resume, true);
     },
     
-    playSound(soundId, options = {}) {
+    async playSound(soundId, level = 1) {
         const sound = this.sounds[soundId];
-        if (!sound) {
-            console.warn(`Sound not found: ${soundId}`);
-            return Promise.reject(new Error(`Sound not found: ${soundId}`));
-        }
-        
-        return new Promise((resolve, reject) => {
-            try {
-                // Reset the sound to beginning
-                sound.currentTime = 0;
-                
-                // Set volume if specified
-                if (typeof options.volume === 'number') {
-                    sound.volume = Math.max(0, Math.min(1, options.volume));
-                }
-                
-                // Play the sound
-                const playPromise = sound.play();
-                
-                if (playPromise !== undefined) {
-                    playPromise
-                        .then(() => resolve())
-                        .catch(error => {
-                            // Blocked until the first click or key press: expected, not worth a warning.
-                            if (!(error && error.name === 'NotAllowedError')) {
-                                console.warn(`Failed to play ${soundId}:`, error);
-                            }
-                            reject(error);
-                        });
-      } else {
-                    resolve();
-                }
-            } catch (error) {
-                console.warn(`Error playing ${soundId}:`, error);
-                reject(error);
-            }
-        });
+        claimPlayer(sound, level);
+        sound.currentTime = 0;
+        await sound.play();
     },
-    
+
     stopSound(soundId) {
         const sound = this.sounds[soundId];
-        if (!sound) return;
-        
+        if (!sound || testingPlayer(sound)) return;
+
         try {
             sound.pause();
             sound.currentTime = 0;
@@ -1108,32 +1080,51 @@ const AudioManager = {
         }
     },
     
-    fadeOutMusic(duration = 2000) {
-        const music = this.sounds.music;
-        if (!music || music.paused) return;
-        
-        let volume = music.volume;
-        const steps = 50;
-        const step = 1 / steps;
-        const interval = duration / steps;
-        
-        const fade = () => {
-            volume = Math.max(0, volume - step);
-            music.volume = volume;
-            
-            if (volume > 0) {
-                setTimeout(fade, interval);
-            } else {
-                this.stopSound('music');
-                music.volume = 1.0; // Reset volume for next play
+    musicId: 'music',
+    startMusic(startKmh) {
+        this.fadeStart = null;
+        this.stopSound(this.musicId);
+        this.musicId = lapSoundtrack(startKmh) === this.sounds.epic.getAttribute('src') ? 'epic' : 'music';
+        this.playSound(this.musicId, musicLevel(audioHeightM()))
+            .catch(err => console.warn('Failed to play music:', err));
+    },
+
+    fadeStart: null,
+    fadeOutMusic() {
+        this.fadeStart = performance.now();
+    },
+
+    step(dt, active) {
+        const replay = ghostReplay && !lapActive ? ghostReplaySample : null;
+        const mix = stepRideSound(dt, active ? {
+            kmh: replay?.speedKmh ?? speed * speedConversion,
+            maxKmh: activeRider.maxSpeed * speedConversion,
+            lift: (replay?.liftM ?? shownBoardLiftM) / BOARD_LIFT_M,
+            heightM: audioHeightM()
+        } : null);
+        const { wind } = this.sounds;
+        const music = this.sounds[this.musicId];
+        if (!testingPlayer(wind)) {
+            setStreamLevel(wind, mix.wind);
+            if (mix.wind > 0 && !isSoundMuted()) this.ensureWindPlaying();
+            else this.pauseWind();
+        }
+
+        // The finish fade and camera attenuation multiply. Starting another
+        // lap cancels the fade, so an old timer can never stop a new track.
+        let fade = 1;
+        if (this.fadeStart !== null) {
+            fade = Math.max(0, 1 - (performance.now() - this.fadeStart) / 2000);
+            if (fade === 0) {
+                this.stopSound(this.musicId);
+                this.fadeStart = null;
             }
-        };
-        
-        fade();
+        }
+        if (!testingPlayer(music) && !music.paused) setStreamLevel(music, mix.music * fade);
     },
 
     pauseMusic() {
-        const music = this.sounds.music;
+        const music = this.sounds[this.musicId];
         if (!music || music.paused) return;
         try { music.pause(); } catch (error) {
             console.warn('Error pausing music:', error);
@@ -1141,7 +1132,7 @@ const AudioManager = {
     },
 
     resumeMusic() {
-        const music = this.sounds.music;
+        const music = this.sounds[this.musicId];
         if (!music || !music.paused) return;
         music.play().catch(err => console.warn('Failed to resume music:', err));
     },
@@ -1157,6 +1148,24 @@ const AudioManager = {
 
 // Initialize audio manager
 AudioManager.init();
+
+// M (or the M Sound link) mutes everything: wind, music, the finish and
+// buoy sounds, the commentary and the water (waterSound.js remembers it).
+function toggleSound() {
+  setSoundMuted(!isSoundMuted());
+}
+onSoundMuted(muted => {
+  for (const audio of Object.values(AudioManager.sounds)) if (audio) audio.muted = muted;
+  setCommentaryMuted(muted);
+  const btn = document.getElementById('soundBtn');
+  if (btn) {
+    btn.classList.toggle('off', muted);
+    btn.setAttribute('aria-pressed', String(!muted));
+    btn.textContent = muted ? 'M Sound off' : 'M Sound';
+  }
+});
+
+installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
 
 // --- Canvas Resize ---
 function canvasLayoutSize() {
@@ -1300,11 +1309,7 @@ function resetRideForNewTrack() {
   resetGhostTimeline();
   clearGhostTrails();
   zoomStopIndex = 0;
-  const music = AudioManager.sounds.music;
-  if (music && !music.paused) {
-    music.pause();
-    music.currentTime = 0;
-  }
+  AudioManager.stopSound(AudioManager.musicId);
 }
 
 function selectTrack(key) {
@@ -1758,7 +1763,7 @@ function refreshAtlasChrome() {
   atlas.pins = pins;
   atlas.layouts = layouts;
   const empty = !pins.length && !layouts.length;
-  atlasEls.empty.classList.toggle('open', empty);
+  atlasEls.empty.classList.toggle('open', empty && libraryLoaded);
   atlasEls.layoutsBtn.classList.toggle('show', layouts.length > 0 && !empty);
   if (atlas.selectedKey === '__layouts__') {
     if (layouts.length) showAtlasLayouts();
@@ -1929,6 +1934,7 @@ function getRideIntro(now) {
 }
 
 function setAtlasOpen(on) {
+  if (!on) cancelFirstRide();
   atlas.open = on;
   document.body.classList.toggle('atlas-open', on);
   if (on) setGhostCustomizeOpen(false);
@@ -2766,6 +2772,11 @@ function onAtlasPointerDown(e) {
   if (!atlas.open) return;
   if (atlasEls.confirm.classList.contains('open')) return;
   if (atlasChromeTarget(e.target)) return;
+  // A tap can stop the introductory zoom without also closing the globe.
+  if (atlas.anim?.firstRide) {
+    atlas.anim = null;
+    atlas.ignoreClickUntil = performance.now() + 600;
+  }
   e.preventDefault();
   // The first finger of a new gesture. Anything still listed is a finger
   // whose lift was never seen (it lifted on a card, or while a flight ran),
@@ -2873,6 +2884,7 @@ function bindChromeTap(el, fn) {
 
 bindChromeTap(atlasEls.hint, () => requestAtlas());
 bindChromeTap(document.getElementById('fullscreenBtn'), () => toggleFullScreen());
+bindChromeTap(document.getElementById('soundBtn'), () => toggleSound());
 bindChromeTap(document.getElementById('pathBtn'), () => {
   toggleRacingPath();
 });
@@ -3246,7 +3258,7 @@ canvas.addEventListener('wheel', (e) => {
   // A trackpad keeps sending wheel events for a moment after the fingers
   // lift. Those must not cancel a flight the click just started; a wheel
   // after that is the rider taking over.
-  if (atlas.anim && performance.now() - atlas.anim.t0 < ATLAS_WHEEL_GRACE_MS) return;
+  if (atlas.anim && !atlas.anim.firstRide && performance.now() - atlas.anim.t0 < ATLAS_WHEEL_GRACE_MS) return;
   atlas.anim = null;
   atlas.spin = null;
   let dy = e.deltaY;
@@ -3718,7 +3730,6 @@ let bankAngleDeg     = 0;
 // 50 cm, easing in and out over BOARD_TAKEOFF_S; below it settles back onto
 // the water over BOARD_TOUCHDOWN_S.
 const BOARD_LIFT_M = 0.5;
-const BOARD_LIFT_KMH = 15;
 const BOARD_TAKEOFF_S = 1.8;
 const BOARD_TOUCHDOWN_S = 1.2;
 let shownBoardLiftM = 0;
@@ -5359,12 +5370,9 @@ function startLap(){
   initTurnStates();
   resetCommentaryQueue();
   
-  // Start music
-  AudioManager.playSound('music')
-    .catch(err => console.warn('Failed to play music:', err));
-  
-  // Play appropriate commentary based on starting speed
+  // Choose once at the gate. Commentary keeps its own speed thresholds.
   const speedKmh = speed * speedConversion;
+  AudioManager.startMusic(speedKmh);
   let startKey = "start_under30";
   if (speedKmh > 50) startKey = "start_over50";
   else if (speedKmh > 30) startKey = "start_30_50";
@@ -5554,6 +5562,12 @@ document.addEventListener('keydown', function(e) {
   if (e.key === 'f' || e.key === 'F') {
     e.preventDefault();
     toggleFullScreen();
+    return;
+  }
+
+  if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
+    e.preventDefault();
+    toggleSound();
     return;
   }
 
@@ -5938,11 +5952,6 @@ function update(dt){
     updateFollowCamera(dt);
     const replay = ghostReplaySample;
     const kmh = replay ? replay.speedKmh : 0;
-    AudioManager.ensureWindPlaying();
-    if (AudioManager.sounds.wind) {
-      const maxKmh = activeRider.maxSpeed * speedConversion || 1;
-      AudioManager.sounds.wind.volume = Math.max(0, Math.min(1, kmh / maxKmh));
-    }
     updateRideMeter(kmh);
     if (currentGhost && showGhost) updateGhostStats();
     return;
@@ -5986,10 +5995,6 @@ function update(dt){
   advancePositionBySpeed(speedKmh, dt);
   updateFollowCamera(dt);
 
-  // Update wind volume based on speed and ensure it's playing
-  AudioManager.ensureWindPlaying();
-  AudioManager.sounds.wind.volume = speed / activeRider.maxSpeed;
-  
   updateRideMeter(speedKmh);
 
   // Update ghost stats with the correct average speed
@@ -7535,6 +7540,7 @@ function gameLoop(timestamp) {
     document.body.classList.remove('hud-riding');
   }
   if (gamePaused) {
+    AudioManager.step(1 / 60, false);
     requestAnimationFrame(gameLoop);
     return;
   }
@@ -7557,7 +7563,9 @@ function gameLoop(timestamp) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     stepAtlas(timestamp);
     if (atlas.open) {
+      AudioManager.step(dt, false);
       drawAtlas();
+      if (firstRide) stepFirstRide();
       requestAnimationFrame(gameLoop);
       return;
     }
@@ -7586,6 +7594,7 @@ function gameLoop(timestamp) {
   } else if (rideIntroFrame) {
     updateFollowCamera(dt);
   }
+  AudioManager.step(dt, !atlas.open && !rideSimPaused);
   syncCameraPanel();
   perfMark('sim');
   if (atlas.open) {
@@ -8168,6 +8177,60 @@ function applyDefaultSavedTrack() {
   if (pick) selectTrack(savedTrackKey(pick.id));
 }
 
+// First visit only. Listen during loading as well as during the idle second.
+// The sound dialog has its own gesture, which doesn't navigate the map.
+let libraryLoaded = false;
+let firstRide = null;
+const soundDialog = document.getElementById('soundCheck');
+
+function cancelFirstRide() {
+  if (!firstRide) return;
+  firstRide.cancel();
+  firstRide = null;
+}
+
+function watchFirstRide() {
+  firstRide = firstRideCountdown();
+  const options = { capture: true, passive: true, signal: firstRide.signal };
+  const input = e => {
+    if (soundDialog.open || soundDialog.contains(e.target)) return;
+    if (e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+    cancelFirstRide();
+  };
+  for (const type of ['pointerdown', 'pointermove', 'touchstart', 'wheel', 'keydown', 'click']) {
+    window.addEventListener(type, input, options);
+  }
+  document.addEventListener('visibilitychange', firstRide.reset, options);
+}
+
+function stepFirstRide() {
+  if (atlas.anim || atlas.selectedKey || atlas.pointers.size) return cancelFirstRide();
+  for (const pad of navigator.getGamepads?.() || []) {
+    if (pad?.connected && (pad.buttons.some(b => b.pressed) || pad.axes.some(x => Math.abs(x) > 0.25))) {
+      return cancelFirstRide();
+    }
+  }
+  // At initial world view the tile cache contains only the opening map.
+  // Failed imagery must not strand the player on the fallback map.
+  let ready = libraryLoaded && document.readyState === 'complete' &&
+    !document.hidden && !soundDialog.open;
+  if (ready) {
+    for (const tile of geoTileCache.values()) {
+      if (tile.status === 'queued' || tile.status === 'loading') {
+        ready = false;
+        break;
+      }
+    }
+  }
+  if (!firstRide.step(performance.now(), ready)) return;
+  firstRide = null;
+  const munich = munichTrack(globalTrackPresets());
+  if (munich) {
+    diveToPreset(munich);
+    if (atlas.anim) atlas.anim.firstRide = true;
+  }
+}
+
 // --- Initialization ---
 hydrateSavedTracks();
 resizeCanvas({ force: true, snapCamera: true });
@@ -8181,11 +8244,14 @@ placePlayerAtStart();
 updateGhostStats();
 
 const bootParams = new URLSearchParams(window.location.search);
-if (!loadUserTrackPresets().length && !bootParams.has('data') && !bootParams.has('track')) {
+const hasSavedTracks = loadUserTrackPresets().length > 0;
+if (firstVisit(localStorage, bootParams, hasSavedTracks)) watchFirstRide();
+if (!hasSavedTracks && !bootParams.has('data') && !bootParams.has('track')) {
   openAtlas({ immediate: true });
 }
 
 loadGlobalTrackLibrary().then(() => {
+  libraryLoaded = true;
   globalTrackPresets().forEach(p => {
     const key = savedTrackKey(p.id);
     if (!trackConfigs[key]) registerCustomTrack(key, trackFromPreset(p));
@@ -8207,9 +8273,6 @@ loadGlobalTrackLibrary().then(() => {
   }
   if (restored && atlas.open) setAtlasOpen(false);
   else if (atlas.open) refreshAtlasChrome();
-  else if (!bootParams.has('data') && !bootParams.has('track') && currentTrackKey === 'official' && !loadUserTrackPresets().length) {
-    openAtlas({ immediate: true });
-  }
 });
 
 // Add drag and drop event handlers
