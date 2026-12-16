@@ -44,6 +44,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `countries.js` | Country codes, flags and names for the Representing column |
+| `waterSound.js` | Calm water sound made in Web Audio while the board sits still; M mutes all sound |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |

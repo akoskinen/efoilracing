@@ -19,7 +19,7 @@
     'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'globe.js',
     'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js',
     'inflatedTetraBuoy.js', 'railTurn.js', 'riders.js', 'shoreGeom.js',
-    'trackSchema.js'
+    'trackSchema.js', 'waterSound.js'
   ];
   // Past this, start without versions rather than keep the player waiting.
   var WAIT_MS = 2500;

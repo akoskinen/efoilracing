@@ -108,6 +108,10 @@ Antti wants the race to be the focus and the UI as small as possible: mostly whi
 
 The water round the board is simulated on the GPU now (`chaseWaves.js`): the hull pushes a bow wave and a V wake with crests behind it, the mast and the rail leave their own small wakes, and foam comes off the middle of the tail and breaks into lace as it fades. The ground shader lights the waves from their slopes over the satellite water. The old stroked wave fans and the bead-line wash are off while the sim runs. Details and the tuning constants are in the roadmap under "Milestone: wave simulation". Check 60 fps on the iPhone with `?perf` before building on it.
 
+## Just landed: calm water sound (waiting for Antti's check in Safari)
+
+While the board sits still, `waterSound.js` makes the water in Web Audio, with nothing to download: soft lapping swells (brown noise through a lowpass that opens with each swell), a faint trickle, drips and plips (sine chirps that rise in pitch), and the odd slosh. It fades out by 12 km/h (`STILL_FADE_KMH`). After stopping from speed the wash rolls in for a few seconds: bigger swells and more sloshes (`washAmount`). It is quiet on the globe and under dialogs, rests the audio thread after 2 s of silence, and starts on the first tap or key, because Safari won't play sound before one. **M** (or the **M Sound** link) mutes everything (wind, music, the finish and buoy sounds, commentary and the water) and is remembered in localStorage `efoil_sound`. Recorded hull slaps could be layered on later if the generated sloshes feel thin. Branch `cursor/water-ambience`.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

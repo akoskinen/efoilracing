@@ -123,6 +123,10 @@ export function playCommentary(eventKey, options = {}) {
   startClip(resolved.key, resolved.clips);
 }
 
+export function setCommentaryMuted(muted) {
+  voice.muted = !!muted;
+}
+
 export function resetCommentaryQueue() {
   pendingKey = null;
 }

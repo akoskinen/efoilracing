@@ -6,7 +6,8 @@
 // All Rights reserved, contact by email for any inquiries.
 ////////////////////////////////////////////////////////////
 
-import { playCommentary, resetCommentaryQueue } from "./commentary.js";
+import { playCommentary, resetCommentaryQueue, setCommentaryMuted } from "./commentary.js";
+import { stepWaterSound, isSoundMuted, setSoundMuted, onSoundMuted } from "./waterSound.js";
 import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE,
   riderById, riderDynamics, loadRiderState, saveRiderState, presetTune, clampTune
@@ -1157,6 +1158,22 @@ const AudioManager = {
 
 // Initialize audio manager
 AudioManager.init();
+
+// M (or the M Sound link) mutes everything: wind, music, the finish and
+// buoy sounds, the commentary and the water (waterSound.js remembers it).
+function toggleSound() {
+  setSoundMuted(!isSoundMuted());
+}
+onSoundMuted(muted => {
+  for (const audio of Object.values(AudioManager.sounds)) if (audio) audio.muted = muted;
+  setCommentaryMuted(muted);
+  const btn = document.getElementById('soundBtn');
+  if (btn) {
+    btn.classList.toggle('off', muted);
+    btn.setAttribute('aria-pressed', String(!muted));
+    btn.textContent = muted ? 'M Sound off' : 'M Sound';
+  }
+});
 
 // --- Canvas Resize ---
 function canvasLayoutSize() {
@@ -2873,6 +2890,7 @@ function bindChromeTap(el, fn) {
 
 bindChromeTap(atlasEls.hint, () => requestAtlas());
 bindChromeTap(document.getElementById('fullscreenBtn'), () => toggleFullScreen());
+bindChromeTap(document.getElementById('soundBtn'), () => toggleSound());
 bindChromeTap(document.getElementById('pathBtn'), () => {
   toggleRacingPath();
 });
@@ -5557,6 +5575,12 @@ document.addEventListener('keydown', function(e) {
     return;
   }
 
+  if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
+    e.preventDefault();
+    toggleSound();
+    return;
+  }
+
   if (atlas.open) {
     if (atlasPublishOpen()) {
       if (e.key === 'Escape') {
@@ -7535,6 +7559,7 @@ function gameLoop(timestamp) {
     document.body.classList.remove('hud-riding');
   }
   if (gamePaused) {
+    stepWaterSound(1 / 60, speed * speedConversion, false);
     requestAnimationFrame(gameLoop);
     return;
   }
@@ -7543,6 +7568,8 @@ function gameLoop(timestamp) {
   let dt = (timestamp - lastTimestamp) / 1000;
   lastTimestamp = timestamp;
   if (dt > 0.1) dt = 0.1;
+  // Calm water while the board sits still; quiet on the globe.
+  stepWaterSound(dt, speed * speedConversion, !atlas.open);
   pollPadButtons(dt);
   stepPadCamera(dt);
 
