@@ -1,14 +1,16 @@
 // waterSound.js
 //
 // Calm water round the board, made in Web Audio, nothing to download:
-//   - lapping: soft swells of brown noise through a lowpass that opens and
-//     closes with each swell, plus a faint bubbly trickle above it;
-//   - drips and plips: short sine chirps that rise in pitch, as a small air
-//     bubble does when a drop lands;
-//   - the odd slosh: a short burst of filtered noise.
+//   - lapping: every second or three a ripple meets the board, a short wet
+//     slap and a cluster of low bubbles (sine chirps that rise in pitch, as
+//     a closing air bubble does);
+//   - drips and plips: single, higher bubbles now and then;
+//   - a very light breeze under it all, faint and nearly steady.
+// Long swells of noise sounded like gusting wind, so the water is made only
+// of short bubbles and slaps.
 // It plays while the board sits still or idles, and fades out by about
 // 12 km/h (STILL_FADE_KMH). Stopping from speed lets the wash catch up for a
-// few seconds: bigger swells and more sloshes (`washAmount`).
+// few seconds: more laps, with more and lower bubbles (`washAmount`).
 //
 // `createWaterSound(ctx, out)` only builds the graph and schedules events, so
 // it runs the same in an OfflineAudioContext (used to check the levels).
@@ -19,7 +21,9 @@ export const STILL_FADE_KMH = 12;
 // How fast the remembered top speed falls back after stopping (km/h a second).
 // Stopping from 30 km/h gives about 8 s of wash.
 const PEAK_DECAY_KMH_S = 3.5;
-const MASTER_LEVEL = 0.55;
+const MASTER_LEVEL = 0.8;
+// The breeze under the water, kept faint (before MASTER_LEVEL).
+const BREEZE_LEVEL = 0.024;
 const MUTE_KEY = 'efoil_sound';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -72,101 +76,109 @@ export function createWaterSound(ctx, out) {
   master.gain.value = 0;
   master.connect(out);
 
-  // Lapping bed: brown noise, lowpass that breathes with each swell.
+  // Water is bubbles: every chirp goes through one soft lowpass so none of
+  // them click or glint.
+  const waterBus = ctx.createBiquadFilter();
+  waterBus.type = 'lowpass';
+  waterBus.frequency.value = 3200;
+  waterBus.Q.value = 0.5;
+  waterBus.connect(master);
+
+  // A very light breeze: brown noise kept low and dull, drifting only a
+  // little in level over many seconds. Not part of the lapping.
   const brown = ctx.createBufferSource();
-  brown.buffer = noiseBuffer(ctx, 6.3, true);
+  brown.buffer = noiseBuffer(ctx, 9.7, true);
   brown.loop = true;
-  const lapFilter = ctx.createBiquadFilter();
-  lapFilter.type = 'lowpass';
-  lapFilter.frequency.value = 300;
-  lapFilter.Q.value = 0.9;
-  const lapGain = ctx.createGain();
-  lapGain.gain.value = 0.15;
-  brown.connect(lapFilter).connect(lapGain).connect(master);
-
-  // Trickle: quiet band of white noise with a quick random flutter.
-  const white = ctx.createBufferSource();
-  white.buffer = noiseBuffer(ctx, 4.7, false);
-  white.loop = true;
-  const trickleFilter = ctx.createBiquadFilter();
-  trickleFilter.type = 'bandpass';
-  trickleFilter.frequency.value = 2100;
-  trickleFilter.Q.value = 1.2;
-  const trickleGain = ctx.createGain();
-  trickleGain.gain.value = 0;
-  white.connect(trickleFilter).connect(trickleGain).connect(master);
-
-  const shortNoise = noiseBuffer(ctx, 1.5, false);
-
+  const breezeLow = ctx.createBiquadFilter();
+  breezeLow.type = 'highpass';
+  breezeLow.frequency.value = 110;
+  const breezeHigh = ctx.createBiquadFilter();
+  breezeHigh.type = 'lowpass';
+  breezeHigh.frequency.value = 520;
+  breezeHigh.Q.value = 0.4;
+  const breezeGain = ctx.createGain();
+  breezeGain.gain.value = BREEZE_LEVEL;
+  brown.connect(breezeLow).connect(breezeHigh).connect(breezeGain).connect(master);
   brown.start();
-  white.start();
+
+  const slapNoise = noiseBuffer(ctx, 1.2, false);
 
   let mix = { bed: 0, wash: 0 };
   let setBed = 0;
-  let nextLap = ctx.currentTime;
-  let nextFlutter = ctx.currentTime;
+  let nextLap = ctx.currentTime + rand(0.2, 0.8);
   let nextDrip = ctx.currentTime + rand(0.6, 1.6);
-  let nextSlosh = ctx.currentTime + rand(3, 7);
+  let nextBreeze = ctx.currentTime;
 
-  function lap(t) {
-    const w = mix.wash;
-    const rise = rand(0.35, 0.8) * (1 - 0.3 * w);
-    const fall = rand(0.9, 1.9);
-    const peak = rand(0.45, 1) * (0.75 + 0.9 * w);
-    lapGain.gain.setTargetAtTime(peak, t, rise / 3);
-    lapGain.gain.setTargetAtTime(0.12 + 0.1 * w, t + rise, fall / 3);
-    lapFilter.frequency.setTargetAtTime(rand(550, 950) + 500 * w, t, rise / 3);
-    lapFilter.frequency.setTargetAtTime(rand(220, 320), t + rise, fall / 3);
-    return t + rise + fall * rand(0.45, 0.95) * (1 - 0.35 * w);
+  function out1(node, pan) {
+    const p = panner(ctx, pan);
+    (p ? node.connect(p) : node).connect(waterBus);
   }
 
-  function flutter(t) {
-    trickleGain.gain.setTargetAtTime(rand(0, 0.11) * (0.5 + 0.5 * mix.wash), t, 0.03);
-    return t + rand(0.05, 0.16);
+  // One bubble: a sine whose pitch rises as it closes. Bigger bubbles are
+  // lower and last longer.
+  function bubble(t, f0, level, pan, rise = rand(1.3, 2.1)) {
+    const len = Math.min(0.09, Math.max(0.012, 16 / f0));
+    const decay = len * rand(1.6, 2.6);
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f0, t);
+    osc.frequency.exponentialRampToValueAtTime(f0 * rise, t + len);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    osc.connect(g);
+    out1(g, pan);
+    osc.start(t);
+    osc.stop(t + decay + 0.02);
+  }
+
+  // The short wet slap of a ripple against the hull: a few tens of
+  // milliseconds of noise through a narrow band, nothing long enough to hiss.
+  function slap(t, level, pan) {
+    const src = ctx.createBufferSource();
+    src.buffer = slapNoise;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = rand(420, 900);
+    f.Q.value = rand(2, 4);
+    const g = ctx.createGain();
+    const dur = rand(0.035, 0.08);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0003, t + dur);
+    src.connect(f).connect(g);
+    out1(g, pan);
+    src.start(t, rand(0, 1));
+    src.stop(t + dur + 0.02);
+  }
+
+  // One lap of a ripple against the board: a small slap and a cluster of
+  // low bubbles, bunched at the front. The wash after stopping makes the
+  // laps come more often, with more and lower bubbles.
+  function lap(t) {
+    const w = mix.wash;
+    const pan = rand(-0.5, 0.5);
+    const count = Math.round(rand(3, 8) + w * rand(3, 8));
+    const spread = rand(0.12, 0.35) + w * 0.15;
+    if (Math.random() < 0.55 + 0.35 * w) slap(t, rand(0.025, 0.06) * (1 + 0.8 * w), pan);
+    for (let i = 0; i < count; i++) {
+      const at = t + spread * Math.pow(Math.random(), 1.8);
+      const f0 = rand(170, 620) * (1 - 0.25 * w * Math.random());
+      bubble(at, f0, rand(0.025, 0.065) * (1 + 0.5 * w), pan + rand(-0.15, 0.15));
+    }
+    return t + rand(1.1, 3.4) * (1 - 0.45 * w);
   }
 
   function drip(t, big) {
     const f0 = big ? rand(260, 520) : rand(650, 1900);
-    const len = big ? rand(0.06, 0.12) : rand(0.025, 0.07);
-    const decay = big ? rand(0.12, 0.22) : rand(0.05, 0.13);
-    const level = big ? rand(0.10, 0.18) : rand(0.04, 0.11);
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(f0, t);
-    osc.frequency.exponentialRampToValueAtTime(f0 * rand(1.5, 2.6), t + len);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(level, t + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    const p = panner(ctx, rand(-0.7, 0.7));
-    osc.connect(g);
-    (p ? g.connect(p) : g).connect(master);
-    osc.start(t);
-    osc.stop(t + decay + 0.03);
+    bubble(t, f0, big ? rand(0.07, 0.12) : rand(0.03, 0.08), rand(-0.7, 0.7), rand(1.5, 2.6));
   }
 
-  function slosh(t) {
-    const src = ctx.createBufferSource();
-    src.buffer = shortNoise;
-    const f = ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.Q.value = 2.5;
-    const top = rand(700, 1300);
-    f.frequency.setValueAtTime(top * 0.5, t);
-    f.frequency.linearRampToValueAtTime(top, t + 0.06);
-    f.frequency.exponentialRampToValueAtTime(240, t + 0.45);
-    const g = ctx.createGain();
-    const level = rand(0.18, 0.34) * (0.8 + 0.6 * mix.wash);
-    const attack = rand(0.02, 0.07);
-    const dur = rand(0.3, 0.6);
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(level, t + attack);
-    g.gain.exponentialRampToValueAtTime(0.0005, t + attack + dur);
-    const p = panner(ctx, rand(-0.5, 0.5));
-    src.connect(f).connect(g);
-    (p ? g.connect(p) : g).connect(master);
-    src.start(t, rand(0, 0.8));
-    src.stop(t + attack + dur + 0.05);
+  function drift(t) {
+    // ±15% over many seconds: a calm summer day, not gusts.
+    breezeGain.gain.setTargetAtTime(BREEZE_LEVEL * rand(0.85, 1.15), t, 3);
+    return t + rand(5, 11);
   }
 
   return {
@@ -179,30 +191,24 @@ export function createWaterSound(ctx, out) {
       setBed = next.bed;
       master.gain.setTargetAtTime(next.bed * MASTER_LEVEL, at, tau);
     },
-    /** Schedule swells, drips and sloshes up to `until` (context seconds). */
+    /** Schedule laps, drips and the breeze drift up to `until` (context seconds). */
     schedule(until) {
       const now = ctx.currentTime;
       // After a pause or a silent stretch, don't fire a backlog all at once.
-      if (nextLap < now) nextLap = now;
-      if (nextFlutter < now) nextFlutter = now;
+      if (nextLap < now) nextLap = now + rand(0.1, 0.6);
       if (nextDrip < now) nextDrip = now + rand(0.2, 1);
-      if (nextSlosh < now) nextSlosh = now + rand(1, 4);
+      if (nextBreeze < now) nextBreeze = now;
       if (mix.bed < 0.01) return;
       while (nextLap < until) nextLap = lap(nextLap);
-      while (nextFlutter < until) nextFlutter = flutter(nextFlutter);
+      while (nextBreeze < until) nextBreeze = drift(nextBreeze);
       while (nextDrip < until) {
-        const big = Math.random() < 0.18;
-        drip(nextDrip, big);
+        drip(nextDrip, Math.random() < 0.18);
         // Drops come in small clusters now and then.
-        nextDrip += Math.random() < 0.25 ? rand(0.07, 0.25) : rand(0.7, 3.2) * (1 - 0.4 * mix.wash);
-      }
-      while (nextSlosh < until) {
-        slosh(nextSlosh);
-        nextSlosh += rand(5, 13) * (1 - 0.7 * mix.wash);
+        nextDrip += Math.random() < 0.25 ? rand(0.07, 0.25) : rand(0.9, 3.5) * (1 - 0.4 * mix.wash);
       }
     },
     stop() {
-      try { brown.stop(); white.stop(); } catch (_) { /* already stopped */ }
+      try { brown.stop(); } catch (_) { /* already stopped */ }
       master.disconnect();
     }
   };
