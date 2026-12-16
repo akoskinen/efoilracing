@@ -1,16 +1,17 @@
 // waterSound.js
 //
 // Calm water round the board, made in Web Audio, nothing to download:
-//   - lapping: every second or three a ripple meets the board, a short wet
-//     slap and a cluster of low bubbles (sine chirps that rise in pitch, as
-//     a closing air bubble does);
-//   - drips and plips: single, higher bubbles now and then;
+//   - lapping: every second or so a small ripple meets the board: a wet
+//     plap, now and then a hollow knock from the board, a short wash along
+//     the side and a sprinkle of droplets falling back, often in pairs;
+//   - tiny splashes here and there on the water between the laps;
 //   - a very light breeze under it all, faint and nearly steady.
-// Long swells of noise sounded like gusting wind, so the water is made only
-// of short bubbles and slaps.
+// Everything wet is made of short grains of filtered noise. Long swells of
+// noise sounded like gusting wind, and sine chirps like bubbles; Antti
+// wanted neither.
 // It plays while the board sits still or idles, and fades out by about
 // 12 km/h (STILL_FADE_KMH). Stopping from speed lets the wash catch up for a
-// few seconds: more laps, with more and lower bubbles (`washAmount`).
+// few seconds: bigger, more frequent laps (`washAmount`).
 //
 // `createWaterSound(ctx, out)` only builds the graph and schedules events, so
 // it runs the same in an OfflineAudioContext (used to check the levels).
@@ -24,6 +25,8 @@ const PEAK_DECAY_KMH_S = 3.5;
 const MASTER_LEVEL = 0.8;
 // The breeze under the water, kept faint (before MASTER_LEVEL).
 const BREEZE_LEVEL = 0.024;
+// The splashes, relative to the breeze (before MASTER_LEVEL).
+const WATER_LEVEL = 8;
 const MUTE_KEY = 'efoil_sound';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -76,16 +79,18 @@ export function createWaterSound(ctx, out) {
   master.gain.value = 0;
   master.connect(out);
 
-  // Water is bubbles: every chirp goes through one soft lowpass so none of
-  // them click or glint.
+  // Everything wet goes through one gentle lowpass so no grain is harsh.
   const waterBus = ctx.createBiquadFilter();
   waterBus.type = 'lowpass';
-  waterBus.frequency.value = 3200;
+  waterBus.frequency.value = 7000;
   waterBus.Q.value = 0.5;
-  waterBus.connect(master);
+  // Narrow grains of noise carry little energy, so the water gets its own lift.
+  const waterGain = ctx.createGain();
+  waterGain.gain.value = WATER_LEVEL;
+  waterBus.connect(waterGain).connect(master);
 
   // A very light breeze: brown noise kept low and dull, drifting only a
-  // little in level over many seconds. Not part of the lapping.
+  // little in level over many seconds. Not part of the water.
   const brown = ctx.createBufferSource();
   brown.buffer = noiseBuffer(ctx, 9.7, true);
   brown.loop = true;
@@ -101,78 +106,73 @@ export function createWaterSound(ctx, out) {
   brown.connect(breezeLow).connect(breezeHigh).connect(breezeGain).connect(master);
   brown.start();
 
-  const slapNoise = noiseBuffer(ctx, 1.2, false);
+  const grainNoise = noiseBuffer(ctx, 2, false);
 
   let mix = { bed: 0, wash: 0 };
   let setBed = 0;
   let nextLap = ctx.currentTime + rand(0.2, 0.8);
-  let nextDrip = ctx.currentTime + rand(0.6, 1.6);
+  let nextSplash = ctx.currentTime + rand(0.6, 1.6);
   let nextBreeze = ctx.currentTime;
 
-  function out1(node, pan) {
-    const p = panner(ctx, pan);
-    (p ? node.connect(p) : node).connect(waterBus);
-  }
-
-  // One bubble: a sine whose pitch rises as it closes. Bigger bubbles are
-  // lower and last longer.
-  function bubble(t, f0, level, pan, rise = rand(1.3, 2.1)) {
-    const len = Math.min(0.09, Math.max(0.012, 16 / f0));
-    const decay = len * rand(1.6, 2.6);
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(f0, t);
-    osc.frequency.exponentialRampToValueAtTime(f0 * rise, t + len);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(level, t + 0.003);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    osc.connect(g);
-    out1(g, pan);
-    osc.start(t);
-    osc.stop(t + decay + 0.02);
-  }
-
-  // The short wet slap of a ripple against the hull: a few tens of
-  // milliseconds of noise through a narrow band, nothing long enough to hiss.
-  function slap(t, level, pan) {
+  // A grain of filtered noise: the one building block of the water. Short
+  // grains are what make it sound wet rather than windy.
+  function grain(t, { type = 'bandpass', freq, q = 1, dur, level, pan, attack = 0.002, sweepTo = 0 }) {
     const src = ctx.createBufferSource();
-    src.buffer = slapNoise;
+    src.buffer = grainNoise;
     const f = ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = rand(420, 900);
-    f.Q.value = rand(2, 4);
+    f.type = type;
+    f.Q.value = q;
+    f.frequency.setValueAtTime(freq, t);
+    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
     const g = ctx.createGain();
-    const dur = rand(0.035, 0.08);
     g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(level, t + 0.004);
-    g.gain.exponentialRampToValueAtTime(0.0003, t + dur);
+    g.gain.linearRampToValueAtTime(level, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0002, t + attack + dur);
+    const p = panner(ctx, Math.max(-1, Math.min(1, pan)));
     src.connect(f).connect(g);
-    out1(g, pan);
-    src.start(t, rand(0, 1));
-    src.stop(t + dur + 0.02);
+    (p ? g.connect(p) : g).connect(waterBus);
+    src.start(t, rand(0, 1.8));
+    src.stop(t + attack + dur + 0.02);
   }
 
-  // One lap of a ripple against the board: a small slap and a cluster of
-  // low bubbles, bunched at the front. The wash after stopping makes the
-  // laps come more often, with more and lower bubbles.
+  // Droplets falling back after a splash: a scatter of tiny, bright ticks,
+  // fading as they spread out.
+  function sprinkle(t, count, spread, level, pan) {
+    for (let i = 0; i < count; i++) {
+      const k = Math.pow(Math.random(), 1.4);
+      grain(t + 0.015 + spread * k, {
+        freq: rand(2200, 5500), q: rand(1.2, 2.5), dur: rand(0.004, 0.014),
+        level: level * (1 - 0.7 * k) * rand(0.5, 1), pan: pan + rand(-0.3, 0.3), attack: 0.001
+      });
+    }
+  }
+
+  // One small ripple meeting the board: a wet plap where it hits, now and
+  // then a hollow knock from the board, a short wash along the side, and a
+  // sprinkle of droplets falling back. Ripples often come in pairs.
+  function ripple(t, size, pan) {
+    grain(t, { freq: rand(380, 800), q: rand(0.8, 1.4), dur: rand(0.025, 0.05) * (0.8 + 0.4 * size), level: rand(0.06, 0.1) * size, pan });
+    if (Math.random() < 0.45) {
+      grain(t + 0.003, { freq: rand(150, 240), q: rand(7, 12), dur: rand(0.04, 0.07), level: rand(0.05, 0.09) * size, pan, attack: 0.003 });
+    }
+    grain(t + rand(0.01, 0.03), { type: 'lowpass', freq: rand(1600, 2600), sweepTo: rand(320, 450), q: 0.7, dur: rand(0.12, 0.26) * (0.8 + 0.5 * size), level: rand(0.018, 0.035) * size, pan, attack: 0.02 });
+    sprinkle(t, Math.round(rand(2, 6) * size), rand(0.06, 0.22) * size, 0.035 * size, pan);
+  }
+
   function lap(t) {
     const w = mix.wash;
     const pan = rand(-0.5, 0.5);
-    const count = Math.round(rand(3, 8) + w * rand(3, 8));
-    const spread = rand(0.12, 0.35) + w * 0.15;
-    if (Math.random() < 0.55 + 0.35 * w) slap(t, rand(0.025, 0.06) * (1 + 0.8 * w), pan);
-    for (let i = 0; i < count; i++) {
-      const at = t + spread * Math.pow(Math.random(), 1.8);
-      const f0 = rand(170, 620) * (1 - 0.25 * w * Math.random());
-      bubble(at, f0, rand(0.025, 0.065) * (1 + 0.5 * w), pan + rand(-0.15, 0.15));
-    }
-    return t + rand(1.1, 3.4) * (1 - 0.45 * w);
+    const size = rand(0.6, 1) * (1 + 0.7 * w);
+    ripple(t, size, pan);
+    if (Math.random() < 0.35 + 0.35 * w) ripple(t + rand(0.09, 0.22), size * rand(0.45, 0.8), pan + rand(-0.2, 0.2));
+    return t + rand(0.9, 2.8) * (1 - 0.45 * w);
   }
 
-  function drip(t, big) {
-    const f0 = big ? rand(260, 520) : rand(650, 1900);
-    bubble(t, f0, big ? rand(0.07, 0.12) : rand(0.03, 0.08), rand(-0.7, 0.7), rand(1.5, 2.6));
+  // Between the laps, tiny splashes here and there on the water round the board.
+  function tinySplash(t) {
+    const pan = rand(-0.8, 0.8);
+    grain(t, { freq: rand(900, 1900), q: rand(1, 2), dur: rand(0.012, 0.028), level: rand(0.02, 0.045), pan });
+    sprinkle(t, Math.round(rand(1, 4)), rand(0.04, 0.12), 0.02, pan);
   }
 
   function drift(t) {
@@ -191,20 +191,19 @@ export function createWaterSound(ctx, out) {
       setBed = next.bed;
       master.gain.setTargetAtTime(next.bed * MASTER_LEVEL, at, tau);
     },
-    /** Schedule laps, drips and the breeze drift up to `until` (context seconds). */
+    /** Schedule laps, small splashes and the breeze drift up to `until` (context seconds). */
     schedule(until) {
       const now = ctx.currentTime;
       // After a pause or a silent stretch, don't fire a backlog all at once.
       if (nextLap < now) nextLap = now + rand(0.1, 0.6);
-      if (nextDrip < now) nextDrip = now + rand(0.2, 1);
+      if (nextSplash < now) nextSplash = now + rand(0.2, 1);
       if (nextBreeze < now) nextBreeze = now;
       if (mix.bed < 0.01) return;
       while (nextLap < until) nextLap = lap(nextLap);
       while (nextBreeze < until) nextBreeze = drift(nextBreeze);
-      while (nextDrip < until) {
-        drip(nextDrip, Math.random() < 0.18);
-        // Drops come in small clusters now and then.
-        nextDrip += Math.random() < 0.25 ? rand(0.07, 0.25) : rand(0.9, 3.5) * (1 - 0.4 * mix.wash);
+      while (nextSplash < until) {
+        tinySplash(nextSplash);
+        nextSplash += Math.random() < 0.2 ? rand(0.08, 0.3) : rand(0.8, 3) * (1 - 0.4 * mix.wash);
       }
     },
     stop() {
