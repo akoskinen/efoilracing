@@ -14,6 +14,8 @@ Open http://127.0.0.1:8081/. There is no build step. The pages start through `bo
 
 `main` is the base now. On 10 December 2026 Antti merged the whole stack (rail turn #79, globe #80, mast spray, chase camera, real-size board and gamepad camera #82) into `main` as `194dfe8`. The old `cursor/*-cb0f` branches are history. Do not commit to them.
 
+On 16 December 2026 Antti published the next stack to `main`: shared tracks, one leaderboard per layout, the minimal ride HUD, the wake changes, the wave simulation, leaderboard columns, the rail-to-rail turn, pad saves, and the commentary studio. He checked them in Safari and called them great. The branches they came on (`cursor/wake-start`, `cursor/wave-sim`, `cursor/leaderboard-columns`, `cursor/commentary-studio` and the ones under them) are history now.
+
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
 Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
@@ -94,17 +96,21 @@ Switching sides used to pause at upright: below 30° the turn radius was interpo
 - The riding HUD and the Pegasus wait 4.5 s (`HUD_IDLE_MS`) before fading. The lap list has room under the last lap so it can scroll clear of the fade.
 - Wave sources push harder with speed past the waves' own 1.5 m/s (`WAVE_SOURCE_C_MS`), so the hull keeps making waves up to lift-off. Flying, the mast's source is a long, faint streak (`MAST_WAVE_PRESS`, `MAST_WAVE_HALF_LEN_M`). The rail is unchanged.
 
-## Just landed: leaderboard columns (waiting for Antti's check in Safari, and a worker deploy)
+## Live: leaderboard columns
 
-The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and Time, each sortable from its header, with the header pinned on top and the rider pinned on the left so the rows scroll sideways on a phone. The save dialog asks which country the rider represents. Top speed and country are new lap fields, so the live D1 board needs `cloudflare/migrate-2026-12-14-lap-stats.sql` before the new worker is deployed; ask Antti before touching the live board. Details are in the roadmap under "Leaderboard columns". Branch `cursor/leaderboard-columns`, stacked on `cursor/wave-sim`.
+The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and Time, each sortable from its header, with the header pinned on top and the rider pinned on the left so the rows scroll sideways on a phone. The save dialog asks which country the rider represents. Top speed and country are new lap fields, so the live D1 board needs `cloudflare/migrate-2026-12-14-lap-stats.sql` before the new worker is deployed; ask Antti before touching the live board. Details are in the roadmap under "Leaderboard columns".
 
-## Just landed: minimal ride HUD (waiting for Antti's check in Safari)
+## Live: minimal ride HUD
 
-Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". Branch `cursor/minimal-hud`, stacked on `cursor/layout-leaderboard`.
+Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD".
 
-## Just landed: wave simulation (waiting for Antti's check in Safari and on the iPhone)
+## Live: wave simulation (Antti is still testing it)
 
-The water round the board is simulated on the GPU now (`chaseWaves.js`): the hull pushes a bow wave and a V wake with crests behind it, the mast and the rail leave their own small wakes, and foam comes off the middle of the tail and breaks into lace as it fades. The ground shader lights the waves from their slopes over the satellite water. The old stroked wave fans and the bead-line wash are off while the sim runs. Details and the tuning constants are in the roadmap under "Milestone: wave simulation". Branch `cursor/wave-sim`, stacked on `cursor/wake-start`. Check 60 fps on the iPhone with `?perf` before building on it.
+The water round the board is simulated on the GPU now (`chaseWaves.js`): the hull pushes a bow wave and a V wake with crests behind it, the mast and the rail leave their own small wakes, and foam comes off the middle of the tail and breaks into lace as it fades. The ground shader lights the waves from their slopes over the satellite water. The old stroked wave fans and the bead-line wash are off while the sim runs. Details and the tuning constants are in the roadmap under "Milestone: wave simulation". Check 60 fps on the iPhone with `?perf` before building on it.
+
+## Next: commentary
+
+Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
 
 ## How to work
 
