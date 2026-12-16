@@ -3,6 +3,8 @@
 // One voice at a time. Overlapping `new Audio().play()` calls were saturating
 // the audio graph whenever several buoys "apexed" in the same frames.
 
+import { claimPlayer } from './soundCheck.js';
+
 const KEY_ALIASES = {
   turn_optimalspeed_tightline_good: "turn_optimalspeed_tightline_goodthrottle",
   turn_optimalspeed_tightline_late: "turn_optimalspeed_tightline_latethrottle",
@@ -48,7 +50,7 @@ export const commentaryClips = {
   ]
 };
 
-const voice = new Audio();
+export const voice = new Audio();
 voice.preload = "auto";
 
 let busy = false;
@@ -82,6 +84,7 @@ function finishPlay(gen) {
 }
 
 function startClip(key, clips) {
+  claimPlayer(voice);
   const pick = pickClip(key, clips);
   lastClipByKey[key] = pick.index;
   playGen += 1;

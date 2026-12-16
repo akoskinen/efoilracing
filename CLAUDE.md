@@ -108,9 +108,13 @@ Antti wants the race to be the focus and the UI as small as possible: mostly whi
 
 The water round the board is simulated on the GPU now (`chaseWaves.js`): the hull pushes a bow wave and a V wake with crests behind it, the mast and the rail leave their own small wakes, and foam comes off the middle of the tail and breaks into lace as it fades. The ground shader lights the waves from their slopes over the satellite water. The old stroked wave fans and the bead-line wash are off while the sim runs. Details and the tuning constants are in the roadmap under "Milestone: wave simulation". Check 60 fps on the iPhone with `?perf` before building on it.
 
-## Just landed: calm water sound (waiting for Antti's check in Safari)
+## First visit and ride audio
 
-While the board sits still, `waterSound.js` makes the water in Web Audio, with nothing to download: every second or so a small ripple meets the board (a wet plap, now and then a hollow knock from the board, a short wash along the side and a sprinkle of droplets falling back, often in pairs), tiny splashes here and there between the laps, and a very faint, nearly steady breeze under it (`BREEZE_LEVEL`, drifting ±15% over many seconds). Everything wet is short grains of filtered noise (`WATER_LEVEL`). Antti heard long noise swells as gusting wind and sine chirps as bubbles, and wants neither: no bubbles, keep the breeze calm. It fades out by 12 km/h (`STILL_FADE_KMH`). After stopping from speed the wash rolls in for a few seconds: bigger, more frequent laps (`washAmount`). It is quiet on the globe and under dialogs, rests the audio thread after 2 s of silence, and starts on the first tap or key, because Safari won't play sound before one. **M** (or the **M Sound** link) mutes everything (wind, music, the finish and buoy sounds, commentary and the water) and is remembered in localStorage `efoil_sound`. Recorded hull slaps could be layered on later if the generated laps feel thin. Branch `cursor/water-ambience`.
+On first launch the World Map waits for the course library, initial imagery and sound prompt. After one visible second with no input, the camera flies to SFT Munich. Using the map cancels the automatic flight. Opening a track link, loading a draft or returning to a saved ride skips it. The browser remembers the visit in `efoil_sim_visited`.
+
+`soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
+
+`waterSound.js` blends [lake, hull and bird recordings](assets/audio/README.md) with a faint breeze baked into the lake sample. Water is quiet at rest, builds up to 15 km/h and fades into wind with the actual board lift. The wake follows a stop. Above 60 m the camera hears songbirds, then a hawk from 80 m. The lap soundtrack fades to silence at 100 m and returns on descent. A start above 53 km/h plays `game_music_epic.mp3` for that lap. **M** (or the **M Sound** link) mutes all sound and is remembered in localStorage `efoil_sound`. Branch `cursor/water-ambience`.
 
 ## Next: commentary
 

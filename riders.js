@@ -4,6 +4,7 @@
 ////////////////////////////////////////////////////////////
 
 export const SPEED_CONVERSION = 0.6;
+export const BOARD_LIFT_KMH = 15;
 export const BANK_ANGLE_MAX = 55;
 /** Internal units per second. × 0.6 ≈ 7.4 km/h/s, shared by every rider. */
 export const DECEL_RATE = 12.333;

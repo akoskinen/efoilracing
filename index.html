@@ -206,6 +206,66 @@
 	#ghostLabelBtn.off,
 	#soundBtn.off { opacity: 0.45; }
 	#soundBtn { white-space: nowrap; }
+	#soundCheck {
+	  box-sizing: border-box;
+	  width: min(358px, calc(100vw - 32px));
+	  max-height: calc(100dvh - 24px);
+	  padding: 23px 26px 8px;
+	  color: #7fd4ff;
+	  background: rgba(7, 19, 30, .88);
+	  border: 1px solid currentColor;
+	  border-radius: 16px;
+	  box-shadow: 0 16px 56px #0006;
+	  -webkit-backdrop-filter: blur(20px);
+	  backdrop-filter: blur(20px);
+	  font: 14px/1.35 Helvetica, sans-serif;
+	  text-align: center;
+	  cursor: pointer;
+	  touch-action: manipulation;
+	  user-select: none;
+	  -webkit-user-select: none;
+	}
+	#soundCheck::backdrop { background: rgba(0, 9, 18, .32); }
+	#soundCheck button {
+	  appearance: none; background: none; color: inherit; border: 0;
+	  padding: 0; font: inherit; cursor: pointer;
+	}
+	#soundCheck button:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
+	#soundCheck #soundEnable {
+	  display: inline-flex; gap: 10px; align-items: center;
+	  font-size: 19px; font-weight: 600; letter-spacing: -.3px;
+	}
+	#soundHint { margin: 6px 0 20px; outline: none; }
+	#soundCheck.ready #soundSkip { visibility: hidden; }
+	#soundChecks {
+	  display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px;
+	  padding: 17px 0; text-align: left;
+	  border-block: 1px solid rgba(127,212,255,.2);
+	}
+	#soundChecks [role=checkbox] {
+	  display: flex; align-items: center; gap: 9px;
+	}
+	#soundChecks i {
+	  width: 15px; height: 15px; border: 1px solid currentColor;
+	  border-radius: 5px; flex: none; display: grid; place-items: center;
+	  transition: background .16s ease;
+	}
+	#soundChecks [aria-checked=true] i { background: currentColor; }
+	#soundChecks [aria-checked=true] i::before {
+	  content: ''; width: 4px; height: 8px;
+	  border: solid #081b2c; border-width: 0 2px 2px 0;
+	  transform: translateY(-1px) rotate(45deg);
+	}
+	#soundChecks [aria-invalid=true] i::before {
+	  content: '!'; font: bold 12px/1 sans-serif;
+	}
+	#soundCheck #soundSkip { font-size: 13px; min-height: 44px; opacity: .84; }
+	#soundSkip:hover { text-decoration: underline; }
+	@media (max-height: 425px), (max-width: 360px) {
+	  #soundCheck { padding: 12px 16px 0; font-size: 13px; }
+	  #soundChecks { gap: 7px 8px; padding: 10px 0; }
+	  #soundHint { margin: 4px 0 10px; }
+	}
 	body.pro-open #rideChrome { z-index: 40; }
 	body.pro-open #pickProBtn,
 	body.pro-open #ghostLabelBtn {
@@ -1033,6 +1093,7 @@
   <!-- Audio elements -->
   <audio id="windAudio" src="wind.mp3" loop preload="auto"></audio>
   <audio id="musicAudio" src="game_music.mp3" preload="auto"></audio>
+  <audio id="epicAudio" src="game_music_epic.mp3" preload="none"></audio>
   <audio id="boomStopAudio" src="boom_stop.mp3" preload="auto"></audio>
   <audio id="collisionAudio" src="collision.wav" preload="auto"></audio>
 
@@ -1167,6 +1228,18 @@
 	  <button type="button" id="atlasConfirmNo">Keep racing</button>
 	</div>
   </div>
+
+  <dialog id="soundCheck" aria-labelledby="soundTitle" aria-describedby="soundHint">
+	<button id="soundEnable" type="button">
+	  <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+		<path d="M3 9h4l5-4v14l-5-4H3zM16 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>
+	  </svg>
+	  <span id="soundTitle">Enable sound</span>
+	</button>
+	<p id="soundHint" role="status" tabindex="-1" autofocus></p>
+	<div id="soundChecks" role="group" aria-label="Sound availability"></div>
+	<button id="soundSkip" type="button">Continue muted</button>
+  </dialog>
 
   <!-- Load configuration and engine files -->
   <script>
