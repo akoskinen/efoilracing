@@ -22,25 +22,10 @@ export function munichTrack(presets) {
     mapped.find(p => /\b(munich|münchen)\b/i.test(p.name || p.track.name));
 }
 
-// Frame time keeps the countdown tied to the visible map. Losing readiness
-// restarts the full second, but player input cancels it for good.
-export function firstRideCountdown() {
-  let since = null;
-  const events = new AbortController();
-  return {
-    signal: events.signal,
-    cancel() { events.abort(); },
-    reset() { since = null; },
-    step(now, ready) {
-      if (events.signal.aborted) return false;
-      if (!ready) {
-        since = null;
-        return false;
-      }
-      since ??= now;
-      if (now - since < 1000) return false;
-      events.abort();
-      return true;
-    }
-  };
+// The same intro clock runs on both sides of the globe-to-board handoff.
+// Zero is the first frame after the player presses Let's GO!
+export function rideGuideStage(waiting, introMs, soundReady) {
+  if (!soundReady) return '';
+  if (introMs != null) return 'munich';
+  return waiting ? 'controls' : '';
 }

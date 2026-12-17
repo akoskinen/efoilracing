@@ -8,7 +8,7 @@
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
-import { firstVisit, firstRideCountdown, munichTrack } from './firstRide.js';
+import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
   isSoundMuted, setSoundMuted, onSoundMuted
@@ -1165,7 +1165,7 @@ onSoundMuted(muted => {
   }
 });
 
-installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
+const soundCheckDone = installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
 
 // --- Canvas Resize ---
 function canvasLayoutSize() {
@@ -1352,7 +1352,7 @@ const ATLAS_LAYER_TILE_MAX = 96;
 const ATLAS_ZOOM_ARRIVE = 0.62;
 const RIDE_REVEAL_MS = 500;
 const INTRO_STAGGER_MS = 100;
-const INTRO_LINE_MS = 10000;
+const INTRO_LINE_MS = 20000;
 const INTRO_LINE_CAM_TAU = 0.62;
 let rideOverlay = 1;
 let rideOverlayFrom = 1;
@@ -1552,7 +1552,7 @@ function pinOpacity(pin, index, now) {
   // A flight into a course hides the dots. Fitting a cluster keeps them.
   const fl = atlas.anim?.flight;
   if (fl) {
-    if (fl.dir === 'down') a *= 1 - Math.min(1, (now - fl.t0) / fl.dur / fl.uPan);
+    if (fl.dir === 'down') a *= 1 - Math.min(1, flightProgress(fl, now) / fl.uPan);
   } else if (atlas.anim?.onDone && atlas.anim.toZoom > atlas.anim.fromZoom + 0.2) {
     const u = Math.min(1, (now - atlas.anim.t0) / atlas.anim.dur);
     a *= 1 - atlasZoomProgress(u, atlas.anim.fromZoom, atlas.anim.toZoom);
@@ -2010,6 +2010,7 @@ const SHORE_FADE_TO_M = 3000;
 const FLIGHT_MS_PER_E = 600;
 const FLIGHT_MIN_MS = 2600;
 const FLIGHT_MAX_MS = 8000;
+const FIRST_RIDE_FLIGHT_MS = 12000;
 const EARTH_CIRCUMFERENCE_M = 40075016.686;
 // The globe asks whether to race the nearest course once its view is this
 // many metres from the middle to the nearest edge.
@@ -2046,8 +2047,13 @@ function flightEase(u) {
   return (1 - Math.cos(Math.PI * Math.max(0, Math.min(1, u)))) / 2;
 }
 
+function flightProgress(fl, now) {
+  const elapsed = fl.introMs ?? (now - fl.t0);
+  return Math.max(0, Math.min(1, elapsed / fl.dur));
+}
+
 function flightAt(fl, now) {
-  const u = Math.max(0, Math.min(1, (now - fl.t0) / fl.dur));
+  const u = flightProgress(fl, now);
   const e = flightEase(u);
   return { u, m: Math.exp(fl.lnM0 + (fl.lnM1 - fl.lnM0) * e) };
 }
@@ -2112,7 +2118,7 @@ function chaseEndMpp(select) {
 }
 
 /** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
-function startDive({ key, look, select }) {
+function startDive({ key, look, select, intro = false }) {
   resetAtlasPointers();
   closeAtlasCards();
   hideAtlasRace();
@@ -2126,6 +2132,10 @@ function startDive({ key, look, select }) {
     fromLng: atlas.view.lng,
     lnSeam: Math.log(seam)
   });
+  if (intro) {
+    fl.dur = FIRST_RIDE_FLIGHT_MS;
+    fl.introMs = 0;
+  }
   // The pan is done well before the seam, so the course is centred while
   // the zoom is still far out and the last part is straight down.
   fl.uPan = fl.lnM0 > fl.lnSeam + 0.2
@@ -2134,6 +2144,7 @@ function startDive({ key, look, select }) {
   atlas.spin = null;
   atlas.anim = {
     flight: fl,
+    firstRide: intro,
     t0: fl.t0,
     dur: fl.dur,
     fromZoom: atlas.view.zoom,
@@ -2331,7 +2342,7 @@ function requestAtlas() {
   openAtlas();
 }
 
-function diveToPreset(preset) {
+function diveToPreset(preset, { intro = false } = {}) {
   if (!preset?.track) return;
   resetAtlasPointers();
   const key = savedTrackKey(preset.id);
@@ -2344,7 +2355,7 @@ function diveToPreset(preset) {
     setAtlasOpen(false);
     return;
   }
-  startDive({ key, look, select: true });
+  startDive({ key, look, select: true, intro });
 }
 
 // --- "Race this course?" once the globe is close to one ---
@@ -2651,20 +2662,20 @@ function drawAtlas() {
   const v = atlas.view;
   ctx.fillStyle = '#0c1a22';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const drew = renderGlobe(ctx, v, (z, x, y) => {
+  const globe = renderGlobe(ctx, v, (z, x, y) => {
     requestGeoTile(z, x, y, z <= 2 ? -2 : -1);
     const e = geoTileCache.get(geoTileKey(z, x, y));
     return e?.status === 'ok' ? e.img : null;
   });
-  atlas.globe = drew;
+  atlas.globe = !!globe;
   // Below the farthest zoom the camera does not move. Keep the resting view
   // at that floor (the world view is set lower), so the first wheel or
   // pinch moves the earth instead of climbing out of a dead range.
-  if (drew && !atlas.anim) {
+  if (globe && !atlas.anim) {
     const floor = clampViewZoom(atlas.view.zoom, atlas.view.lat, canvas.height);
     if (floor !== atlas.view.zoom) atlas.view = { ...atlas.view, zoom: floor };
   }
-  if (!drew) {
+  if (!globe) {
     drawWorldTiles(v.lat, v.lng, v.zoom);
     ctx.fillStyle = 'rgba(6,14,20,0.32)';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -2686,7 +2697,7 @@ function drawAtlas() {
 
   const now = performance.now();
   const currentId = currentTrackKey.startsWith('saved_') ? currentTrackKey.slice('saved_'.length) : null;
-  if (drew) {
+  if (globe) {
     updateAtlasRaceOffer();
     atlas.clusters = atlasMarkerClusters();
     atlas.clusters.forEach((cluster, i) => {
@@ -2705,7 +2716,9 @@ function drawAtlas() {
       drawAtlasMarker(screen.x, screen.y, r, count);
       ctx.restore();
     });
-    return;
+    // The first draw can also correct the resting zoom for this screen.
+    // Wait for that view and its textures to be on the canvas.
+    return v === atlas.view && !globe.pendingUploads;
   }
 
   const currentKey = currentAtlasCountryKey();
@@ -2721,6 +2734,7 @@ function drawAtlas() {
     drawAtlasMarker(p.x, p.y, r, pin.presets.length);
     ctx.restore();
   });
+  return true;
 }
 
 function atlasPointerPos(e) {
@@ -7549,6 +7563,18 @@ function gameLoop(timestamp) {
   let dt = (timestamp - lastTimestamp) / 1000;
   lastTimestamp = timestamp;
   if (dt > 0.1) dt = 0.1;
+  // Carry the same capped frame clock through the handoff to the board.
+  // A slow frame or background tab mustn't skip a stretch of the intro.
+  const flight = atlas.anim?.flight ?? camFlight;
+  if (flight?.introMs != null && !document.hidden) flight.introMs += dt * 1000;
+  if (firstRide || flight?.introMs != null || guideStage) {
+    const stage = rideGuideStage(!!firstRide, flight?.introMs, soundCheckDone());
+    if (stage !== guideStage) {
+      guideStage = stage;
+      if (stage) rideGuide.dataset.stage = stage;
+      rideGuide.classList.toggle('open', !!stage);
+    }
+  }
   pollPadButtons(dt);
   stepPadCamera(dt);
 
@@ -7564,8 +7590,8 @@ function gameLoop(timestamp) {
     stepAtlas(timestamp);
     if (atlas.open) {
       AudioManager.step(dt, false);
-      drawAtlas();
-      if (firstRide) stepFirstRide();
+      const mapDrawn = drawAtlas();
+      if (firstRide) stepFirstRide(mapDrawn);
       requestAnimationFrame(gameLoop);
       return;
     }
@@ -8177,58 +8203,51 @@ function applyDefaultSavedTrack() {
   if (pick) selectTrack(savedTrackKey(pick.id));
 }
 
-// First visit only. Listen during loading as well as during the idle second.
-// The sound dialog has its own gesture, which doesn't navigate the map.
+// First visit only. Map gestures dismiss the invitation. Moving the pointer
+// to the button, reading the controls and using Tab must leave it in place.
 let libraryLoaded = false;
 let firstRide = null;
 const soundDialog = document.getElementById('soundCheck');
+const rideGuide = document.getElementById('rideGuide');
+const rideStart = document.getElementById('rideStart');
+let guideStage = '';
 
 function cancelFirstRide() {
   if (!firstRide) return;
-  firstRide.cancel();
+  firstRide.abort();
   firstRide = null;
+  rideStart.disabled = true;
 }
 
 function watchFirstRide() {
-  firstRide = firstRideCountdown();
+  firstRide = new AbortController();
   const options = { capture: true, passive: true, signal: firstRide.signal };
   const input = e => {
-    if (soundDialog.open || soundDialog.contains(e.target)) return;
-    if (e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+    if (soundDialog.open || soundDialog.contains(e.target) || rideGuide.contains(e.target)) return;
     cancelFirstRide();
   };
-  for (const type of ['pointerdown', 'pointermove', 'touchstart', 'wheel', 'keydown', 'click']) {
+  for (const type of ['pointerdown', 'touchstart', 'wheel', 'click']) {
     window.addEventListener(type, input, options);
   }
-  document.addEventListener('visibilitychange', firstRide.reset, options);
 }
 
-function stepFirstRide() {
+function stepFirstRide(mapDrawn) {
   if (atlas.anim || atlas.selectedKey || atlas.pointers.size) return cancelFirstRide();
-  for (const pad of navigator.getGamepads?.() || []) {
-    if (pad?.connected && (pad.buttons.some(b => b.pressed) || pad.axes.some(x => Math.abs(x) > 0.25))) {
-      return cancelFirstRide();
-    }
+  if (!rideStart.disabled || !mapDrawn || !libraryLoaded || document.readyState !== 'complete' ||
+      document.hidden || guideStage !== 'controls') return;
+  // Wait for the opening map's downloads and texture uploads. Failed tiles
+  // are already represented by the fallback map.
+  for (const tile of geoTileCache.values()) {
+    if (tile.status === 'queued' || tile.status === 'loading') return;
   }
-  // At initial world view the tile cache contains only the opening map.
-  // Failed imagery must not strand the player on the fallback map.
-  let ready = libraryLoaded && document.readyState === 'complete' &&
-    !document.hidden && !soundDialog.open;
-  if (ready) {
-    for (const tile of geoTileCache.values()) {
-      if (tile.status === 'queued' || tile.status === 'loading') {
-        ready = false;
-        break;
-      }
-    }
-  }
-  if (!firstRide.step(performance.now(), ready)) return;
-  firstRide = null;
   const munich = munichTrack(globalTrackPresets());
-  if (munich) {
-    diveToPreset(munich);
-    if (atlas.anim) atlas.anim.firstRide = true;
-  }
+  if (!munich) return cancelFirstRide();
+  rideStart.disabled = false;
+  rideStart.addEventListener('click', () => {
+    if (guideStage !== 'controls' || !atlas.open || !soundCheckDone()) return;
+    cancelFirstRide();
+    diveToPreset(munich, { intro: true });
+  }, { signal: firstRide.signal });
 }
 
 // --- Initialization ---
@@ -8567,7 +8586,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide')) return;
     e.preventDefault();
 }, { passive: false });
 

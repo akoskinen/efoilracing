@@ -178,4 +178,9 @@ export function installSoundCheck(players, voiceClip) {
       for (const player of Object.values(players)) tests.get(player)?.();
     } else check();
   });
+
+  // Autoplay can be allowed while the players are still being checked.
+  // Don't cover the prompt or strand the tour on an unavailable asset.
+  return () => !dialog.open && (finished || isSoundMuted() || !ctx ||
+    (unlocked && Object.values(status).includes('error')));
 }
