@@ -33,19 +33,32 @@ test('Munich resolves in the shipped library and after a course ID change', () =
   assert.equal(munichTrack([]), undefined);
 });
 
-test('only a full second on the visible, ready globe launches the flight', () => {
+test('only a full second after presenting the complete globe launches the flight', () => {
   const timer = firstRideCountdown();
-  assert.equal(timer.step(5000, false), false);
-  assert.equal(timer.step(6000, true), false);
-  assert.equal(timer.step(6999, true), false);
+  assert.equal(timer.step(5000, false), false); // textures still uploading
+  assert.equal(timer.step(6000, true), false); // first complete draw
+  assert.equal(timer.step(6016, true), false);
+  for (let t = 6116; t <= 6916; t += 100) assert.equal(timer.step(t, true), false);
   timer.reset(); // tab hidden, no animation frames until the user returns
   assert.equal(timer.step(20000, true), false);
-  assert.equal(timer.step(20800, false), false);
+  assert.equal(timer.step(20100, true), false);
+  assert.equal(timer.step(20200, true), false);
+  assert.equal(timer.step(20216, false), false); // map needs another draw
   assert.equal(timer.step(21000, true), false);
-  assert.equal(timer.step(21999, true), false);
-  assert.equal(timer.step(22000, true), true);
+  for (let t = 21016; t <= 21916; t += 100) assert.equal(timer.step(t, true), false);
+  assert.equal(timer.step(22015, true), false);
+  assert.equal(timer.step(22016, true), true);
   assert.equal(timer.signal.aborted, true);
   assert.equal(timer.step(24500, true), false);
+});
+
+test('a long frame during startup cannot consume the idle second', () => {
+  const timer = firstRideCountdown();
+  timer.step(0, true);
+  timer.step(1500, true);
+  assert.equal(timer.step(4000, true), false);
+  for (let t = 4100; t < 4900; t += 100) assert.equal(timer.step(t, true), false);
+  assert.equal(timer.step(4900, true), true);
 });
 
 test('taking control during loading or the idle second cancels the flight permanently', () => {

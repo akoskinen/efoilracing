@@ -22,23 +22,35 @@ export function munichTrack(presets) {
     mapped.find(p => /\b(munich|münchen)\b/i.test(p.name || p.track.name));
 }
 
-// Frame time keeps the countdown tied to the visible map. Losing readiness
-// restarts the full second, but player input cancels it for good.
+// The first complete draw still has to reach the screen. Start timing on
+// the next frame and don't count long rendering stalls as time on the map.
 export function firstRideCountdown() {
-  let since = null;
+  let drawn = false;
+  let last = null;
+  let elapsed = 0;
+  function reset() {
+    drawn = false;
+    last = null;
+    elapsed = 0;
+  }
   const events = new AbortController();
   return {
     signal: events.signal,
     cancel() { events.abort(); },
-    reset() { since = null; },
+    reset,
     step(now, ready) {
       if (events.signal.aborted) return false;
       if (!ready) {
-        since = null;
+        reset();
         return false;
       }
-      since ??= now;
-      if (now - since < 1000) return false;
+      if (!drawn) {
+        drawn = true;
+        return false;
+      }
+      if (last !== null) elapsed += Math.min(100, now - last);
+      last = now;
+      if (elapsed < 1000) return false;
       events.abort();
       return true;
     }

@@ -573,11 +573,6 @@ function tileMesh(z, x, y, image) {
   return entry;
 }
 
-/**
- * Draw the globe into the 2D canvas. `getImage(z, x, y)` returns a loaded
- * tile image or null. Returns false when WebGL cannot start, so the caller
- * can keep the flat map.
- */
 const UPLOADS_PER_FRAME = 4;
 
 // Mercator imagery stops at about 85°. Each tile closes its own pole with
@@ -676,6 +671,10 @@ function updatePoles(getImage) {
   }
 }
 
+/**
+ * Draw the globe or return false for the flat map fallback. Even after all
+ * images have loaded, several frames can be needed to draw the last tiles.
+ */
 export function renderGlobe(ctx, view, getImage) {
   const gl = setupGlobe();
   if (!gl) return false;
@@ -690,6 +689,7 @@ export function renderGlobe(ctx, view, getImage) {
   // only a few go up per frame. The coarser level under them shows until
   // they do, and the list is coarse first, so the earth fills in evenly.
   let uploads = 0;
+  let pendingUploads = false;
   for (const t of tiles) {
     const key = `${t.z}/${t.x}/${t.y}`;
     wanted.add(key);
@@ -699,6 +699,7 @@ export function renderGlobe(ctx, view, getImage) {
     if (!entry && !image) continue;
     const fresh = image && (!entry || entry.image !== image);
     if (fresh && uploads >= UPLOADS_PER_FRAME) {
+      pendingUploads = true;
       if (entry) tileMesh(t.z, t.x, t.y, entry.image);
       continue;
     }
@@ -730,5 +731,5 @@ export function renderGlobe(ctx, view, getImage) {
   gl.setSize(width, height, false);
   gl.render(scene, camera);
   ctx.drawImage(gl.domElement, 0, 0, width, height);
-  return true;
+  return { pendingUploads };
 }
