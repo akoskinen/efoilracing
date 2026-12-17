@@ -1,6 +1,10 @@
 # Brief for taking over eFoil Racing
 
-You are continuing Antti Koskinen's eFoil racing simulator. The previous session stopped after writing the handoff, not after fixing the map. Read [docs/ROADMAP.md](docs/ROADMAP.md) before you change code. It has the file map, the current control mapping, and the decisions that are already closed. This note is the assignment. The roadmap is the detail.
+Continue from `main`. Read [docs/ROADMAP.md](docs/ROADMAP.md) for the file map, current controls and earlier design decisions. The [README](README.md) describes the player experience.
+
+## Latest release · 17 December 2026
+
+[PR #87](https://github.com/akoskinen/efoilracing/pull/87) (`a4f2514`) shipped ride audio and the playback check. [PR #88](https://github.com/akoskinen/efoilracing/pull/88) (`a37b760`) shipped the current [first ride](#first-visit-and-ride-audio). Both are merged and live. **The player starts the Munich flight with Let's GO!** The original idle timer was removed. The release branches `cursor/water-ambience` and `codex/munich-world-intro` are historical.
 
 ## Start here
 
@@ -37,7 +41,7 @@ Scroll direction and the dead first zoom landed in `2f2e223` (Antti, with Claude
 
 - A plain wheel uses `atlas.view.zoom - dy * 0.0024`. On a Mac trackpad with natural scrolling, swipe up is a positive `deltaY` and zooms out. Swipe down zooms in. Pinch is unchanged (`ctrlKey`, `zoom - dy * 0.008`).
 - The world view rests at zoom 2.35, but the camera already stops pulling back around zoom 3.6 to 4.7, depending on canvas height. Zoom spent below that drew the same picture, so the first scrolls looked dead until a marker dive climbed past it. `clampViewZoom` / `farthestZoom` in `globe.js` hold the view at that floor. `drawAtlas` lifts an idle view up to the floor once the globe has drawn.
-- Wheel events in the first 450 ms of a flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not cancel the flight. A later wheel still sets `atlas.anim = null` and takes over.
+- Wheel events in the first 450 ms of a regular flight (`ATLAS_WHEEL_GRACE_MS`) are treated as trackpad momentum and do not cancel the flight. A later wheel still sets `atlas.anim = null` and takes over. The Munich introduction allows immediate interruption while the globe is visible.
 
 Antti confirmed both in Safari.
 
@@ -110,11 +114,25 @@ The water round the board is simulated on the GPU now (`chaseWaves.js`): the hul
 
 ## First visit and ride audio
 
-On first launch the World Map waits for the course library, initial imagery and sound prompt. After one visible second with no input, the camera flies to SFT Munich. Using the map cancels the automatic flight. Opening a track link, loading a draft or returning to a saved ride skips it. The browser remembers the visit in `efoil_sim_visited`.
+### Startup and camera sequence
 
-`soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
+1. [firstRide.js](firstRide.js) checks `efoil_sim_visited`, `efoil_last_ride_id`, locally saved courses and the `track` and `data` query parameters. Only a fresh visit without a course choice gets the invitation. The visit is recorded on entry, even if the player explores the globe. Without usable persistent storage the guide is skipped.
+2. [soundCheck.js](soundCheck.js) silently checks playback. A browser block opens `#soundCheck`. Allow audio with a click, tap or key press, or choose **Continue muted**. A saved mute skips checks until unmute. The controls guide is separate from the permission dialog and can appear even when autoplay works.
+3. [engine.js](engine.js) uses `watchFirstRide` and `stepFirstRide` to enable `#rideStart` inside `#rideGuide` in [index.html](index.html). The map needs its final resting zoom, completed tile requests and the last batch of GPU uploads. [globe.js](globe.js) reports `pendingUploads`. Failed tiles can fall back. The target is `SFT - Munich 2026` (`pmssg1m0q7ti4`), with a Munich or München name fallback for a republished course.
+4. Pointer movement, Tab and idle time leave the controls visible. Using the map dismisses the invitation. The native **Let's GO!** button calls `diveToPreset` with `intro: true`. The destination message replaces the controls immediately. The 12-second `FIRST_RIDE_FLIGHT_MS` clock advances by at most 100 ms per visible frame. It continues from `atlas.anim.flight` to `camFlight` at the 5 km handoff. Keep the message until the camera reaches the board.
+5. The guide fades at landing. The normal course reveal shows gates and buoys, then traces the racing line and follows it when needed. `INTRO_LINE_MS` is 20,000 on all courses with a path. Regular course selections keep their own flight timing.
 
-`waterSound.js` blends [lake, hull and bird recordings](assets/audio/README.md) with a faint breeze baked into the lake sample. Water is quiet at rest, builds up to 15 km/h and fades into wind with the actual board lift. The wake follows a stop. Above 60 m the camera hears songbirds, then a hawk from 80 m. The lap soundtrack fades to silence at 100 m and returns on descent. A start above 53 km/h plays `game_music_epic.mp3` for that lap. **M** (or the **M Sound** link) mutes all sound and is remembered in localStorage `efoil_sound`. Branch `cursor/water-ambience`.
+### Sound rules
+
+[waterSound.js](waterSound.js) blends quiet lake ambience, hull wash and wind using speed and displayed foil lift. Hull wash builds up to `BOARD_LIFT_KMH` (15 km/h) and the wake follows a stop. Songbirds play above 60 m and below 80 m. The hawk starts at 80 m. Lap music reaches zero at 100 m and resumes at its current position on descent. A start above 53 km/h selects `game_music_epic.mp3` for the whole lap. Exactly 53 km/h uses `game_music.mp3`. **M** toggles all audio and saves `efoil_sound`. See [recording credits and playback checks](assets/audio/README.md).
+
+### Recheck after changes
+
+- Run `node --test *.test.js`. The #88 release passed 59 tests. For focused checks run `node --test firstRide.test.js globe.test.js soundCheck.test.js waterSound.test.js`.
+- Open the root URL in a fresh private session. A clean local port also works, for example `python3 serve.py 8091` and [http://127.0.0.1:8091/](http://127.0.0.1:8091/). Reloading after landing keeps the track URL and skips the invitation. Leave saved rides intact.
+- Test blocked audio, allowed autoplay and **Continue muted**. Wait several seconds and move the pointer over the guide. The camera should stay put. Activate the button by click, touch or focused Enter. Check the message through the descent, its fade on landing and the path at roughly halfway after 10 seconds of tracing.
+- In separate fresh sessions, drag or zoom the map to dismiss the guide, then try a [direct Munich link](https://akoskinen.github.io/efoilracing/?track=saved_pmssg1m0q7ti4). Check that neither route starts a guided flight.
+- Chrome and native macOS WebKit covered the first-ride flow. Chrome touch emulation covered portrait and landscape. Safari remote automation was disabled. Physical iOS and PS4 checks remain useful for input changes.
 
 ## Next: commentary
 
@@ -124,5 +142,5 @@ Antti's friend Kai, a professional commentator, records the clips with the studi
 
 - One milestone at a time. The planet-to-chase flight is in and checked. One camera with the board at real size is in. The gamepad camera is in, waiting for Antti's check with a pad. The scroll direction and the zoom floor are already in. Leave them.
 - Antti's words for the goal matter more than a comment in the code when the two disagree.
-- HUD controls have to work with a finger, not only a mouse. New overlay controls need a large hit target and the same tap binding the existing chrome uses.
+- Check HUD controls with a finger and a mouse. Aim for a 44 px hit target. The regular HUD uses `bindChromeTap` in `engine.js`. Keep the native click on `#rideStart` so keyboard activation works and the sound gesture cannot start the flight.
 - Commit on a branch cut from `main` and push so he can pull. Tell him the branch name and what to try, in Safari. Do not push to `main` without his go-ahead, because `main` is the live site.
