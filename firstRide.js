@@ -22,6 +22,13 @@ export function munichTrack(presets) {
     mapped.find(p => /\b(munich|münchen)\b/i.test(p.name || p.track.name));
 }
 
+// Keep the keys in view through the first part of the descent. The flight
+// clock continues through the switch from the globe to the board camera.
+export function rideGuideStage(waiting, introMs, soundReady) {
+  if (!soundReady || (!waiting && introMs == null)) return '';
+  return introMs >= 5000 ? 'munich' : 'controls';
+}
+
 // The first complete draw still has to reach the screen. Start timing on
 // the next frame and don't count long rendering stalls as time on the map.
 export function firstRideCountdown() {

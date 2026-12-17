@@ -8,7 +8,7 @@
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
-import { firstVisit, firstRideCountdown, munichTrack } from './firstRide.js';
+import { firstVisit, firstRideCountdown, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
   isSoundMuted, setSoundMuted, onSoundMuted
@@ -1165,7 +1165,7 @@ onSoundMuted(muted => {
   }
 });
 
-installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
+const soundCheckDone = installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
 
 // --- Canvas Resize ---
 function canvasLayoutSize() {
@@ -1352,7 +1352,7 @@ const ATLAS_LAYER_TILE_MAX = 96;
 const ATLAS_ZOOM_ARRIVE = 0.62;
 const RIDE_REVEAL_MS = 500;
 const INTRO_STAGGER_MS = 100;
-const INTRO_LINE_MS = 10000;
+const INTRO_LINE_MS = 20000;
 const INTRO_LINE_CAM_TAU = 0.62;
 let rideOverlay = 1;
 let rideOverlayFrom = 1;
@@ -7567,6 +7567,14 @@ function gameLoop(timestamp) {
   // A slow frame or background tab mustn't skip a stretch of the intro.
   const flight = atlas.anim?.flight ?? camFlight;
   if (flight?.introMs != null && !document.hidden) flight.introMs += dt * 1000;
+  if (firstRide || flight?.introMs != null || guideStage) {
+    const stage = rideGuideStage(!!firstRide, flight?.introMs, soundCheckDone());
+    if (stage !== guideStage) {
+      guideStage = stage;
+      if (stage) rideGuide.dataset.stage = stage;
+      rideGuide.classList.toggle('open', !!stage);
+    }
+  }
   pollPadButtons(dt);
   stepPadCamera(dt);
 
@@ -8200,6 +8208,8 @@ function applyDefaultSavedTrack() {
 let libraryLoaded = false;
 let firstRide = null;
 const soundDialog = document.getElementById('soundCheck');
+const rideGuide = document.getElementById('rideGuide');
+let guideStage = '';
 
 function cancelFirstRide() {
   if (!firstRide) return;
@@ -8231,7 +8241,7 @@ function stepFirstRide(mapDrawn) {
   // At initial world view the tile cache contains only the opening map.
   // Failed imagery must not strand the player on the fallback map.
   let ready = mapDrawn && libraryLoaded && document.readyState === 'complete' &&
-    !document.hidden && !soundDialog.open;
+    !document.hidden && soundCheckDone();
   if (ready) {
     for (const tile of geoTileCache.values()) {
       if (tile.status === 'queued' || tile.status === 'loading') {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { firstVisit, firstRideCountdown, munichTrack } from './firstRide.js';
+import { firstVisit, firstRideCountdown, munichTrack, rideGuideStage } from './firstRide.js';
 import { LAST_RIDE_STORAGE_KEY } from './trackSchema.js';
 
 function storage() {
@@ -69,4 +69,15 @@ test('taking control during loading or the idle second cancels the flight perman
     assert.equal(timer.step(1010, true), false);
     assert.equal(timer.step(3010, true), false);
   }
+});
+
+test('the first-ride guide waits for audio and follows the camera through landing', () => {
+  assert.equal(rideGuideStage(true, undefined, false), '');
+  assert.equal(rideGuideStage(true, undefined, true), 'controls');
+  assert.equal(rideGuideStage(false, 0, true), 'controls');
+  assert.equal(rideGuideStage(false, 4999, true), 'controls');
+  assert.equal(rideGuideStage(false, 5000, true), 'munich');
+  assert.equal(rideGuideStage(false, 11999, true), 'munich');
+  // Landing, interruption, a manual dive and a returning visit all lack an intro clock.
+  assert.equal(rideGuideStage(false, undefined, true), '');
 });

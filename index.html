@@ -206,7 +206,7 @@
 	#ghostLabelBtn.off,
 	#soundBtn.off { opacity: 0.45; }
 	#soundBtn { white-space: nowrap; }
-	#soundCheck {
+	#soundCheck, #rideGuide {
 	  box-sizing: border-box;
 	  width: min(358px, calc(100vw - 32px));
 	  max-height: calc(100dvh - 24px);
@@ -220,10 +220,70 @@
 	  backdrop-filter: blur(20px);
 	  font: 14px/1.35 Helvetica, sans-serif;
 	  text-align: center;
-	  cursor: pointer;
-	  touch-action: manipulation;
 	  user-select: none;
 	  -webkit-user-select: none;
+	}
+	#soundCheck { cursor: pointer; touch-action: manipulation; }
+	#rideGuide {
+	  position: fixed;
+	  z-index: 36;
+	  inset-inline: 0;
+	  bottom: max(6dvh, calc(env(safe-area-inset-bottom) + 22px));
+	  margin: 0 auto;
+	  width: min(406px, calc(100vw - 24px));
+	  padding: 18px 22px;
+	  pointer-events: none;
+	  visibility: hidden;
+	  opacity: 0;
+	  transition: opacity .55s ease, visibility 0s linear .55s;
+	}
+	#rideGuide.open {
+	  opacity: 1;
+	  visibility: visible;
+	  transition-delay: 0s;
+	}
+	#rideGuide h2 { margin: 0 0 14px; font-size: 19px; letter-spacing: -.3px; }
+	#rideGuide p { margin: 0; text-wrap: pretty; }
+	#rideGuide .bindings {
+	  display: grid;
+	  grid-template-columns: auto auto;
+	  gap: 9px 16px;
+	  justify-content: space-between;
+	  padding-block: 14px;
+	  margin-bottom: 13px;
+	  border-block: 1px solid rgba(127,212,255,.2);
+	}
+	#rideGuide .bindings span {
+	  display: flex;
+	  align-items: center;
+	  gap: 5px;
+	  white-space: nowrap;
+	}
+	#rideGuide kbd {
+	  display: inline-grid;
+	  place-items: center;
+	  width: 25px;
+	  height: 24px;
+	  border: 1px solid #7fd4ff99;
+	  border-radius: 5px;
+	  background: #7fd4ff10;
+	  font: 600 15px/1 Helvetica, sans-serif;
+	}
+	#rideGuide kbd:last-child { margin-right: 4px; }
+	#rideGuide .destination { display: none; font-size: 16px; line-height: 1.48; }
+	#rideGuide[data-stage="munich"] .controls { display: none; }
+	#rideGuide[data-stage="munich"] .destination {
+	  display: block;
+	  animation: guideArrival .45s ease;
+	}
+	@keyframes guideArrival { from { opacity: 0; } }
+	@media (max-width: 395px), (max-height: 480px) {
+	  #rideGuide { font-size: 13px; padding: 12px; }
+	  #rideGuide .bindings { gap: 6px; padding-block: 9px; margin-bottom: 9px; }
+	  #rideGuide .bindings span { gap: 3px; }
+	  #rideGuide kbd { width: 21px; height: 21px; }
+	  #rideGuide h2 { margin-bottom: 8px; font-size: 17px; }
+	  #rideGuide .destination { font-size: 14px; }
 	}
 	#soundCheck::backdrop { background: rgba(0, 9, 18, .32); }
 	#soundCheck button {
@@ -1240,6 +1300,20 @@
 	<div id="soundChecks" role="group" aria-label="Sound availability"></div>
 	<button id="soundSkip" type="button">Continue muted</button>
   </dialog>
+
+  <aside id="rideGuide" role="status" aria-atomic="true">
+	<div class="controls">
+	  <h2>Ride controls</h2>
+	  <div class="bindings">
+		<span><kbd>←</kbd> or <kbd>J</kbd> Steer left</span>
+		<span><kbd>↑</kbd> or <kbd>I</kbd> Speed up</span>
+		<span><kbd>→</kbd> or <kbd>L</kbd> Steer right</span>
+		<span><kbd>↓</kbd> or <kbd>K</kbd> Slow down</span>
+	  </div>
+	  <p>For finer control, use a <strong>PS4 controller</strong>. Steer with the left stick and use either trigger for speed.</p>
+	</div>
+	<p class="destination">Next I will send you to <strong>Munich</strong> to ride one of the coolest locations of the 2026 SFT tour at the <strong>Olympic Regatta rowing stadium</strong>.</p>
+  </aside>
 
   <!-- Load configuration and engine files -->
   <script>
