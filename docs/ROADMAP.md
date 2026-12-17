@@ -44,7 +44,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `countries.js` | Country codes, flags and names for the Representing column |
-| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. One idle second on the fully drawn globe starts a 12-second flight to SFT Munich. Five seconds into the flight the guide introduces Munich, then fades at the board. Player input cancels the countdown. |
+| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |

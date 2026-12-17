@@ -22,44 +22,10 @@ export function munichTrack(presets) {
     mapped.find(p => /\b(munich|münchen)\b/i.test(p.name || p.track.name));
 }
 
-// Keep the keys in view through the first part of the descent. The flight
-// clock continues through the switch from the globe to the board camera.
+// The same intro clock runs on both sides of the globe-to-board handoff.
+// Zero is the first frame after the player presses Let's GO!
 export function rideGuideStage(waiting, introMs, soundReady) {
-  if (!soundReady || (!waiting && introMs == null)) return '';
-  return introMs >= 5000 ? 'munich' : 'controls';
-}
-
-// The first complete draw still has to reach the screen. Start timing on
-// the next frame and don't count long rendering stalls as time on the map.
-export function firstRideCountdown() {
-  let drawn = false;
-  let last = null;
-  let elapsed = 0;
-  function reset() {
-    drawn = false;
-    last = null;
-    elapsed = 0;
-  }
-  const events = new AbortController();
-  return {
-    signal: events.signal,
-    cancel() { events.abort(); },
-    reset,
-    step(now, ready) {
-      if (events.signal.aborted) return false;
-      if (!ready) {
-        reset();
-        return false;
-      }
-      if (!drawn) {
-        drawn = true;
-        return false;
-      }
-      if (last !== null) elapsed += Math.min(100, now - last);
-      last = now;
-      if (elapsed < 1000) return false;
-      events.abort();
-      return true;
-    }
-  };
+  if (!soundReady) return '';
+  if (introMs != null) return 'munich';
+  return waiting ? 'controls' : '';
 }

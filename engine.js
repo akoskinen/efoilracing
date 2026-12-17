@@ -8,7 +8,7 @@
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
-import { firstVisit, firstRideCountdown, munichTrack, rideGuideStage } from './firstRide.js';
+import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
   isSoundMuted, setSoundMuted, onSoundMuted
@@ -8203,57 +8203,51 @@ function applyDefaultSavedTrack() {
   if (pick) selectTrack(savedTrackKey(pick.id));
 }
 
-// First visit only. Listen during loading as well as during the idle second.
-// The sound dialog has its own gesture, which doesn't navigate the map.
+// First visit only. Map gestures dismiss the invitation. Moving the pointer
+// to the button, reading the controls and using Tab must leave it in place.
 let libraryLoaded = false;
 let firstRide = null;
 const soundDialog = document.getElementById('soundCheck');
 const rideGuide = document.getElementById('rideGuide');
+const rideStart = document.getElementById('rideStart');
 let guideStage = '';
 
 function cancelFirstRide() {
   if (!firstRide) return;
-  firstRide.cancel();
+  firstRide.abort();
   firstRide = null;
+  rideStart.disabled = true;
 }
 
 function watchFirstRide() {
-  firstRide = firstRideCountdown();
+  firstRide = new AbortController();
   const options = { capture: true, passive: true, signal: firstRide.signal };
   const input = e => {
-    if (soundDialog.open || soundDialog.contains(e.target)) return;
-    if (e.type === 'pointermove' && !e.movementX && !e.movementY) return;
+    if (soundDialog.open || soundDialog.contains(e.target) || rideGuide.contains(e.target)) return;
     cancelFirstRide();
   };
-  for (const type of ['pointerdown', 'pointermove', 'touchstart', 'wheel', 'keydown', 'click']) {
+  for (const type of ['pointerdown', 'touchstart', 'wheel', 'click']) {
     window.addEventListener(type, input, options);
   }
-  document.addEventListener('visibilitychange', firstRide.reset, options);
 }
 
 function stepFirstRide(mapDrawn) {
   if (atlas.anim || atlas.selectedKey || atlas.pointers.size) return cancelFirstRide();
-  for (const pad of navigator.getGamepads?.() || []) {
-    if (pad?.connected && (pad.buttons.some(b => b.pressed) || pad.axes.some(x => Math.abs(x) > 0.25))) {
-      return cancelFirstRide();
-    }
+  if (!rideStart.disabled || !mapDrawn || !libraryLoaded || document.readyState !== 'complete' ||
+      document.hidden || guideStage !== 'controls') return;
+  // Wait for the opening map's downloads and texture uploads. Failed tiles
+  // are already represented by the fallback map.
+  for (const tile of geoTileCache.values()) {
+    if (tile.status === 'queued' || tile.status === 'loading') return;
   }
-  // At initial world view the tile cache contains only the opening map.
-  // Failed imagery must not strand the player on the fallback map.
-  let ready = mapDrawn && libraryLoaded && document.readyState === 'complete' &&
-    !document.hidden && soundCheckDone();
-  if (ready) {
-    for (const tile of geoTileCache.values()) {
-      if (tile.status === 'queued' || tile.status === 'loading') {
-        ready = false;
-        break;
-      }
-    }
-  }
-  if (!firstRide.step(performance.now(), ready)) return;
-  firstRide = null;
   const munich = munichTrack(globalTrackPresets());
-  if (munich) diveToPreset(munich, { intro: true });
+  if (!munich) return cancelFirstRide();
+  rideStart.disabled = false;
+  rideStart.addEventListener('click', () => {
+    if (guideStage !== 'controls' || !atlas.open || !soundCheckDone()) return;
+    cancelFirstRide();
+    diveToPreset(munich, { intro: true });
+  }, { signal: firstRide.signal });
 }
 
 // --- Initialization ---
@@ -8592,7 +8586,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide')) return;
     e.preventDefault();
 }, { passive: false });
 

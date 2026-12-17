@@ -226,7 +226,7 @@
 	#soundCheck { cursor: pointer; touch-action: manipulation; }
 	#rideGuide {
 	  position: fixed;
-	  z-index: 36;
+	  z-index: 1001;
 	  inset-inline: 0;
 	  bottom: max(6dvh, calc(env(safe-area-inset-bottom) + 22px));
 	  margin: 0 auto;
@@ -242,6 +242,27 @@
 	  visibility: visible;
 	  transition-delay: 0s;
 	}
+	#rideGuide.open[data-stage="controls"] {
+	  pointer-events: auto;
+	  overflow: auto;
+	  max-height: calc(94dvh - 34px - env(safe-area-inset-bottom));
+	}
+	#rideStart {
+	  display: block;
+	  width: 100%;
+	  min-height: 44px;
+	  margin-top: 16px;
+	  border: 0;
+	  border-radius: 9px;
+	  background: #7fd4ff;
+	  color: #07131e;
+	  font: 600 16px/1.2 Helvetica, sans-serif;
+	  cursor: pointer;
+	  touch-action: manipulation;
+	}
+	#rideStart:enabled:hover { background: #a6e2ff; }
+	#rideStart:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+	#rideStart:disabled { opacity: .55; cursor: progress; }
 	#rideGuide h2 { margin: 0 0 14px; font-size: 19px; letter-spacing: -.3px; }
 	#rideGuide p { margin: 0; text-wrap: pretty; }
 	#rideGuide .bindings {
@@ -283,7 +304,12 @@
 	  #rideGuide .bindings span { gap: 3px; }
 	  #rideGuide kbd { width: 21px; height: 21px; }
 	  #rideGuide h2 { margin-bottom: 8px; font-size: 17px; }
+	  #rideStart { margin-top: 10px; }
 	  #rideGuide .destination { font-size: 14px; }
+	}
+	@media (max-height: 350px) {
+	  #rideGuide { padding-block: 8px; }
+	  #rideGuide .bindings { padding-block: 6px; margin-bottom: 6px; }
 	}
 	#soundCheck::backdrop { background: rgba(0, 9, 18, .32); }
 	#soundCheck button {
@@ -1301,7 +1327,7 @@
 	<button id="soundSkip" type="button">Continue muted</button>
   </dialog>
 
-  <aside id="rideGuide" role="status" aria-atomic="true">
+  <aside id="rideGuide" aria-label="First ride" aria-live="polite">
 	<div class="controls">
 	  <h2>Ride controls</h2>
 	  <div class="bindings">
@@ -1311,6 +1337,7 @@
 		<span><kbd>↓</kbd> or <kbd>K</kbd> Slow down</span>
 	  </div>
 	  <p>For finer control, use a <strong>PS4 controller</strong>. Steer with the left stick and use either trigger for speed.</p>
+	  <button id="rideStart" type="button" disabled>Let's GO!</button>
 	</div>
 	<p class="destination">Next I will send you to <strong>Munich</strong> to ride one of the coolest locations of the 2026 SFT tour at the <strong>Olympic Regatta rowing stadium</strong>.</p>
   </aside>
