@@ -1136,6 +1136,8 @@
 	#atlasRaceYes { background: #ffd54a; color: #1a1400; font-weight: 700; }
 	#atlasRaceNo { background: rgba(255,255,255,0.12); color: #fff; }
 	#atlasConfirmNo { background: rgba(255,255,255,0.1); color: #fff; }
+	.pad-connected :is(#atlasConfirmYes, #atlasRaceYes)::before { content: '✕  '; }
+	.pad-connected :is(#atlasConfirmNo, #atlasRaceNo)::before { content: '○  '; }
 	/* Publishing a track library (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E). */
 	#atlasPublish {
 	  pointer-events: auto;

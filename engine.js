@@ -31,8 +31,9 @@ import {
 } from "./railTurn.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
-  placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
+  nearestVisiblePlace, placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
 } from "./globe.js";
+import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './mapPad.js';
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
@@ -1403,6 +1404,7 @@ const atlas = {
   usedTouch: false,
   ignoreClickUntil: 0,
   concealing: false,
+  padTarget: null,
   raceOffer: null,
   raceDismissed: null,
   pointers: new Map(),
@@ -1936,6 +1938,8 @@ function getRideIntro(now) {
 function setAtlasOpen(on) {
   if (!on) cancelFirstRide();
   atlas.open = on;
+  atlas.padTarget = null;
+  mapMotion.reset();
   document.body.classList.toggle('atlas-open', on);
   if (on) setGhostCustomizeOpen(false);
   canvas.style.cursor = '';
@@ -2597,9 +2601,9 @@ function clusterKey(cluster) {
   return cluster.places.map(p => p.preset.id).join('|');
 }
 
-function atlasMarkerClusters() {
+function atlasMarkerClusters(places = atlasPlaces()) {
   return clusterPlaces(
-    atlasPlaces(),
+    places,
     (lat, lng) => projectLatLng(lat, lng, atlas.view, canvas.width, canvas.height),
     ATLAS_CLUSTER_PX,
     ATLAS_SAME_SPOT_M
@@ -2699,7 +2703,12 @@ function drawAtlas() {
   const currentId = currentTrackKey.startsWith('saved_') ? currentTrackKey.slice('saved_'.length) : null;
   if (globe) {
     updateAtlasRaceOffer();
-    atlas.clusters = atlasMarkerClusters();
+    const places = atlasPlaces();
+    atlas.clusters = atlasMarkerClusters(places);
+    // Keep Cross tied to the last drawn target, even while the stick moves.
+    atlas.padTarget = padConnected && !atlas.anim && !atlas.selectedKey
+      ? atlas.raceOffer || nearestVisiblePlace(places, v, canvas.width, canvas.height)?.preset
+      : null;
     atlas.clusters.forEach((cluster, i) => {
       const screen = projectLatLng(cluster.lat, cluster.lng, v, canvas.width, canvas.height);
       if (!screen.front) return;
@@ -2714,6 +2723,13 @@ function drawAtlas() {
       ctx.save();
       ctx.globalAlpha = a;
       drawAtlasMarker(screen.x, screen.y, r, count);
+      if (atlas.padTarget && cluster.places.some(p => p.preset.id === atlas.padTarget.id)) {
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y, r + 8, 0, Math.PI * 2);
+        ctx.strokeStyle = '#7fd4ff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       ctx.restore();
     });
     // The first draw can also correct the resting zoom for this screen.
@@ -3070,22 +3086,24 @@ if (atlasEls.layouts) {
     if (btn) diveToPreset(listedTrackPresets().find(p => p.id === btn.getAttribute('data-track-id')));
   });
 }
-document.getElementById('atlasConfirmYes')?.addEventListener('click', () => {
+function leaveLapForAtlas() {
   hideAtlasConfirm();
   lapActive = false;
   validCrossing = false;
   openAtlas();
-});
+}
+document.getElementById('atlasConfirmYes')?.addEventListener('click', leaveLapForAtlas);
 document.getElementById('atlasConfirmNo')?.addEventListener('click', keepRacingFromAtlasConfirm);
 bindChromeTap(document.getElementById('atlasRaceYes'), () => {
   const preset = atlas.raceOffer;
   hideAtlasRace();
   if (preset) diveToPreset(preset);
 });
-bindChromeTap(document.getElementById('atlasRaceNo'), () => {
+function dismissAtlasRace() {
   atlas.raceDismissed = atlas.raceOffer?.id || null;
   hideAtlasRace();
-});
+}
+bindChromeTap(document.getElementById('atlasRaceNo'), dismissAtlasRace);
 
 // Publishing the shared track library from the World Map. Cmd or Ctrl-C, then
 // Cmd or Ctrl-E within 2 seconds (the leaderboard's edit chord) opens a file
@@ -3851,17 +3869,22 @@ let padThrottle = 0;
 
 // Face buttons and the d-pad, on the standard layout. DualShock names:
 // Cross is the bottom button, Circle the right, Square the left, Triangle the top.
-const padDown = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
+let padDown = {};
+let padConnected = false;
 let padNudgeAt = 0;
+const triangle = triangleGesture();
+const mapMotion = globePadMotion();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) triangle(!!padDown.triangle, false, performance.now());
+});
 
-function pollPadButtons(dt) {
-  if (atlas.open) {
-    for (const key of Object.keys(padDown)) padDown[key] = false;
-    padNudgeAt = 0;
-    return;
-  }
+function pollPadButtons(dt, list) {
   const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
-  const list = navigator.getGamepads ? navigator.getGamepads() : [];
+  const connected = list.some(pad => pad?.connected);
+  if (padConnected !== connected) {
+    padConnected = connected;
+    document.body.classList.toggle('pad-connected', connected);
+  }
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
     const on = (index) => {
@@ -3880,9 +3903,39 @@ function pollPadButtons(dt) {
     now.left = now.left || on(14);
     now.right = now.right || on(15);
   }
-  const rose = (name) => now[name] && !padDown[name];
+  const previous = padDown;
+  padDown = now;
+  const rose = name => now[name] && !previous[name];
   const pro = document.body.classList.contains('pro-open');
-  if (rose('triangle')) cycleZoomStop(1);
+  const confirm = atlasEls.confirm.classList.contains('open');
+  const blocked = document.hidden || soundDialog.open || atlasPublishOpen() || camFlight;
+  const action = triangle(now.triangle,
+    connected && !blocked && !confirm && !atlas.open && !pro, performance.now());
+  if (blocked) return;
+  if (confirm) {
+    if (rose('circle')) keepRacingFromAtlasConfirm();
+    else if (rose('cross')) leaveLapForAtlas();
+    return;
+  }
+  if (atlas.open && !pro) {
+    padNudgeAt = 0;
+    // A new press returns like T. The hold that opened the map is still down.
+    if (rose('triangle')) return closeAtlas();
+    if (atlas.anim || atlas.pointers.size) return;
+    if (rose('circle')) {
+      if (atlas.raceOffer) dismissAtlasRace();
+      else closeAtlasCards();
+    } else if (rose('cross')) {
+      const preset = atlas.raceOffer || atlas.padTarget;
+      if (preset) {
+        cancelFirstRide();
+        diveToPreset(preset);
+      }
+    }
+    return;
+  }
+  if (action === 'map') return requestAtlas();
+  if (action === 'cycle') cycleZoomStop(1);
   if (rose('r3')) resetPadChase();
   if (rose('square') && !pro) setProRackOpen(true);
   if (pro && !proReverting) {
@@ -3910,7 +3963,6 @@ function pollPadButtons(dt) {
     if (rose('up')) toggleGhostLabel();
     if (rose('down')) toggleKeepCurrentGhost();
   }
-  for (const key of Object.keys(padDown)) padDown[key] = now[key];
 }
 
 // The right stick flies the chase camera. Sideways orbits it round the
@@ -3925,8 +3977,6 @@ function pollPadButtons(dt) {
 const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
 const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
 const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
-const PAD_ZOOM_RATE = 0.9;     // e-folds of distance per second, R1 or L1 held
-const PAD_EASE_S = 0.25;
 const PAD_BOARD_BELOW_DEG = 4;
 const PAD_CHASE_NEAR_M = 1.5;
 const PAD_CHASE_FAR_M = 250;
@@ -3966,22 +4016,38 @@ function padChaseFromBlend() {
   };
 }
 
-function stepPadCamera(dt) {
+function stepPadCamera(dt, list) {
   if (!(dt > 0)) return;
-  const idle = atlas.open || camFlight || document.body.classList.contains('pro-open');
+  const idle = camFlight || document.hidden || soundDialog.open ||
+    atlasEls.confirm.classList.contains('open') || document.body.classList.contains('pro-open');
+  if (idle || atlas.open) {
+    padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
+  }
+  if (idle || (atlas.open && (atlas.anim || atlas.pointers.size || atlasPublishOpen() ||
+      atlas.globe === false || !padConnected))) {
+    mapMotion.reset();
+    return;
+  }
   let x = 0;
   let y = 0;
   let z = 0;
-  if (!idle) {
-    const list = navigator.getGamepads ? navigator.getGamepads() : [];
-    for (const pad of list) {
-      if (!pad || !pad.connected) continue;
-      const px = padStick(pad.axes[2]);
-      const py = padStick(pad.axes[3]);
-      if (Math.abs(px) > Math.abs(x)) x = px;
-      if (Math.abs(py) > Math.abs(y)) y = py;
-      z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[4]) ? 1 : 0) - (padButtonDown(pad.buttons[5]) ? 1 : 0)));
+  for (const pad of list) {
+    if (!pad || !pad.connected) continue;
+    const px = padStick(pad.axes[2]);
+    const py = padStick(pad.axes[3]);
+    if (Math.abs(px) > Math.abs(x)) x = px;
+    if (Math.abs(py) > Math.abs(y)) y = py;
+    z = Math.max(-1, Math.min(1, z + (padButtonDown(pad.buttons[4]) ? 1 : 0) - (padButtonDown(pad.buttons[5]) ? 1 : 0)));
+  }
+  if (atlas.open) {
+    if (x || y || z) {
+      cancelFirstRide();
+      if (atlas.selectedKey || atlasEls.layouts.classList.contains('open')) closeAtlasCards();
+      atlas.spin = null;
+      atlas.hoverKey = null;
     }
+    atlas.view = mapMotion.step(atlas.view, x, y, -z, dt, canvas.height);
+    return;
   }
   // Pushing right swings the view right. Pushing up (negative y) lowers
   // the camera. R1 pulls in, L1 out.
@@ -7575,8 +7641,9 @@ function gameLoop(timestamp) {
       rideGuide.classList.toggle('open', !!stage);
     }
   }
-  pollPadButtons(dt);
-  stepPadCamera(dt);
+  const pads = navigator.getGamepads?.() || [];
+  pollPadButtons(dt, pads);
+  stepPadCamera(dt, pads);
 
   const settleReveal = (rideOverlayPending && rideOverlayTo > rideOverlayFrom) || rideIntroPending;
   stepRideOverlay(timestamp);
@@ -7617,7 +7684,8 @@ function gameLoop(timestamp) {
       }
     }
     update(dt);
-  } else if (rideIntroFrame) {
+  } else if (rideIntroFrame || camFlight) {
+    // Leaving a lap pauses the simulation, but the camera must still rise.
     updateFollowCamera(dt);
   }
   AudioManager.step(dt, !atlas.open && !rideSimPaused);
@@ -8854,6 +8922,7 @@ function updateLapTimeDisplay() {
 // Export these for highscores.js before constructing HighScoreManager so the
 // engine ↔ highscores circular import can resolve cleanly.
 export function pauseGame() {
+    triangle(!!padDown.triangle, false, performance.now());
     gamePaused = true;
 }
 

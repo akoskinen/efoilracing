@@ -55,6 +55,8 @@ Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws th
 
 ## Just landed: gamepad camera (waiting for Antti's Safari check with a pad)
 
+Tap Triangle to cycle cameras or hold it for 1.5 seconds to fly out to the World Map. Releasing Triangle leaves the map open. Tap Triangle again to fly back to the board in chase view, just like **T**. The right stick drags the globe, R1 zooms in and L1 zooms out. Cross picks the nearest visible course or confirms the race offer. Circle dismisses the offer. During a timed lap, Cross confirms leaving and Circle resumes the lap. See `mapPad.js` and `mapPad.test.js`.
+
 In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are in the roadmap under "Milestone: gamepad camera".
 
 - Left stick steers, and its click (button 10) is the rail turn. The right stick no longer leans.
