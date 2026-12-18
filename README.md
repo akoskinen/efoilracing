@@ -28,6 +28,8 @@ Then open http://127.0.0.1:8081/ and http://127.0.0.1:8081/designer.html
 
 Tap **Triangle** to cycle cameras. Hold it for **1.5 seconds** to fly out to the World Map. Release it once the flight starts. During a timed lap, **✕** confirms leaving and **○** keeps you racing.
 
+On the map, tap **Triangle** again to fly back to your board in chase view, just like pressing **T**. The highlighted track stays unselected.
+
 Move the **right stick** to turn the globe like dragging it with a finger. Push up to move the ground up and look farther south. Hold **R1** to zoom in or **L1** to zoom out. A blue ring marks the target. **✕** selects the visible course nearest the screen centre, or accepts the course named in the race prompt. **○** dismisses the prompt and leaves you on the map.
 
 ### Ride controls

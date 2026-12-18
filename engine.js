@@ -3919,6 +3919,8 @@ function pollPadButtons(dt, list) {
   }
   if (atlas.open && !pro) {
     padNudgeAt = 0;
+    // A new press returns like T. The hold that opened the map is still down.
+    if (rose('triangle')) return closeAtlas();
     if (atlas.anim || atlas.pointers.size) return;
     if (rose('circle')) {
       if (atlas.raceOffer) dismissAtlasRace();
