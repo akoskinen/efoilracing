@@ -135,6 +135,26 @@ export function projectLatLng(lat, lng, view, width, height) {
   return { x: width / 2 + f * vx / vz, y: height / 2 - f * vy / vz, front };
 }
 
+// Select individual courses even when several share a marker. A distant
+// point behind the horizon can project inside the viewport too.
+export function nearestVisiblePlace(places, view, width, height) {
+  const { cam } = cameraBasis(view, height);
+  let best = null;
+  let distance = Infinity;
+  for (const place of places) {
+    const p = latLngToDir(place.lat, place.lng);
+    if (cam.x * p.x + cam.y * p.y + cam.z * p.z <= 1) continue;
+    const { x, y } = projectLatLng(place.lat, place.lng, view, width, height);
+    if (x < 0 || y < 0 || x > width || y > height) continue;
+    const d = Math.hypot(x - width / 2, y - height / 2);
+    if (d < distance) {
+      best = place;
+      distance = d;
+    }
+  }
+  return best;
+}
+
 /**
  * Keep turning after a flick. `vel` is bitmap pixels per second, the same
  * sense as a drag. The motion eases off over about half a second.

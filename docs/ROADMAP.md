@@ -239,12 +239,15 @@ Landed with Claude on 10 December 2026. Tested with a simulated pad in Chrome; n
 | Right stick Y | axis 3 | Pushing up lowers the camera, pulling down raises it, like a third-person game. `PAD_CLIMB_RATE` 1.3 e-folds/s, within `CHASE_LIMITS.heightM` |
 | Right stick click | button 11 | Back to `PAD_CHASE_DEFAULT` (20 m behind, 5 m above, straight behind) and the chase stop |
 | L1, R1 | buttons 4, 5 | Held, a smooth zoom: R1 in, L1 out. In chase they glide the camera along its line to the board (`PAD_ZOOM_RATE` 0.9 e-folds/s, 1.5 m to 250 m). In race zoom and the overviews they scale that stop's view (`padViewZoom`, up to 6× either way, reset when the stop changes). In the customizer they still switch boards |
-| Triangle | button 3 | Cycles the zoom stops, like Z |
+| Triangle | button 3 | Release a short press to cycle zoom stops. Hold 1.5 seconds to invoke the World Map once. Release at any time after the flight starts |
+| Cross, Circle | buttons 0, 1 | On the map, Cross selects the highlighted course or accepts the current race offer. Circle dismisses the offer. At the leave-lap prompt Cross leaves and Circle resumes the lap |
 
 - Every move eases toward its stick or button over `PAD_EASE_S` (0.25 s), so starting and stopping a move is smooth on video. Antti asked for granular, smooth control for filmed camera runs.
 - `padChase` is null until the pad moves the camera or the right stick clicks. The first move starts from the pose the speed blend has at that moment, so nothing jumps. From then chase uses that pose at every speed (`padChaseSettings`), with the look tilt set so the board sits `PAD_BOARD_BELOW_DEG` (4°) below the middle of the screen. Editing **V Camera** sets it back to null.
 - The orbit is added to the heading the chase camera turns to, and to the flight's landing bearing. The follow lag scales with the cosine of the orbit, so from the side or the front the board stays centred instead of drifting off the screen. The horizon tilt with the lean scales the same way: full from behind, gone from the side and the front. Antti wants both lag and tilt from behind.
-- The right stick does nothing outside the chase stop, during a flight, on the globe, or in the customizer.
+- On the World Map the right stick moves the surface in the direction of the stick. R1 zooms in at the centre, L1 zooms out. Camera input pauses during flights and board setup.
+- `mapPad.js` handles Triangle timing and eased globe movement. `engine.js` reads the standard layout in `pollPadButtons` and `stepPadCamera`. Keep `requestAtlas` as the entry point so leaving a timed lap asks first. While the lap is paused the camera must still update during lift-off.
+- `nearestVisiblePlace` in `globe.js` filters offscreen points and points behind the horizon, then ranks individual courses by projected distance to the viewport centre. A blue ring marks the target's cluster. The current race offer takes priority so Cross selects exactly the course named on screen.
 
 What was there before is below.
 
@@ -266,7 +269,7 @@ Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
 | L1, R1 | buttons 4, 5 | While customizing a board, switch the board. While racing, they do nothing |
 | D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. While customizing: move between settings |
 
-Dead zone on a stick is 0.15 (`PAD_STICK_DEAD`). The face buttons are ignored while the globe is open (`pollPadButtons` returns immediately when `atlas.open`).
+The stick dead zone was 0.15 (`PAD_STICK_DEAD`). The earlier implementation ignored face buttons while the globe was open.
 
 ### What was asked
 
