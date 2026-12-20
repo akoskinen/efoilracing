@@ -23,7 +23,7 @@ import {
   CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
-import { drawChaseBoards } from "./chaseBoard3d.js";
+import { drawChaseBoards, setReflectionWaves } from "./chaseBoard3d.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
@@ -909,6 +909,9 @@ function drawChaseGround(dim) {
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null);
+  const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
+  setReflectionWaves(probe);
+  if (perf && probe) perf.refl = (perf.refl || 0) + 1;
   return air;
 }
 
@@ -1004,7 +1007,9 @@ function waveInput() {
       if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6, g.rideM);
     }
   }
-  return { centerX: cx, centerY: cy, ppm, dt, sources };
+  // The reflection ripples with the water under the board, close up only.
+  const probe = isChaseZoom() ? { x: cx, y: cy } : null;
+  return { centerX: cx, centerY: cy, ppm, dt, sources, probe };
 }
 
 // Use the rendered eye, including transitions, gamepad overrides and top-down zoom.
@@ -7778,8 +7783,11 @@ function perfShow() {
   const n = Math.max(1, perf.frames);
   const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
   const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
-  perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}\nms/frame: ${parts}`;
+  // refl: the share of frames whose board reflection rippled with the waves.
+  const refl = `  refl ${Math.round(100 * (perf.refl || 0) / n)}%`;
+  perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}${refl}\nms/frame: ${parts}`;
   perf.sec = {};
+  perf.refl = 0;
   perf.frames = 0;
   perf.worst = 0;
   perf.since = now;

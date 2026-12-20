@@ -196,6 +196,7 @@ export function createGroundRenderer(canvas) {
   // The board's waves. Null when this GPU cannot render to half floats;
   // the water then stays the flat photo.
   let waves = null;
+  let waveProbe = null;
   try { waves = createWaveSim(gl); }
   catch (err) { console.warn('Waves unavailable', err); waves = null; }
 
@@ -284,7 +285,9 @@ export function createGroundRenderer(canvas) {
   }
 
   return {
-    /** True when the board's waves are simulated and drawn on the water. */
+    /** The last slope window under the board (chaseWaves probe), or null. */
+    waveProbe() { return waveProbe; },
+        /** True when the board's waves are simulated and drawn on the water. */
     hasWaves: !!waves,
     /**
      * `air` (optional) draws the sky first and hazes and washes the ground:
@@ -297,6 +300,8 @@ export function createGroundRenderer(canvas) {
       if (!w || !h) return;
       frame++;
       if (waves) waves.step(wave || null);
+      // The slope under the board, for its reflection (chaseBoard3d.js).
+      waveProbe = waves && wave && wave.probe ? waves.probe(wave.probe.x, wave.probe.y) : null;
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
