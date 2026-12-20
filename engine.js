@@ -26,9 +26,10 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { drawChaseBoards } from "./chaseBoard3d.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
-  RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
+  RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
+import { inferGhostPose } from "./ghostPose.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   nearestVisiblePlace, placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
@@ -4890,12 +4891,49 @@ function ridePowerPct() {
   return 0;
 }
 
+// The sim's own turn rate (radians a second) at this speed and lean, the
+// same sum update() turns the rider's board by. ghostPose.js solves it
+// backwards to lean an imported ghost into its turns.
+function turnRateAt(speedKmh, leanDeg) {
+  const absBank = Math.abs(leanDeg);
+  const steerDeg = Math.min(absBank, BANK_ANGLE_MAX);
+  const radius = getTurnRadius(speedKmh, steerDeg);
+  const steerRad = steerDeg * Math.PI / 180;
+  return (steerRad * turnGain) * ((1 / radius) + lowFactor) / railRadiusScale(absBank);
+}
+
+// GPX and CSV ghosts have no lean and no ride height. Work both out once,
+// the first time a ghost plays, from its line and speed with the rider model
+// (ghostPose.js). A lap recorded in the sim already has both and is left alone.
+const posedGhostFrames = new WeakSet();
+function ensureGhostPose(frames) {
+  if (posedGhostFrames.has(frames) || !currentTrack) return;
+  posedGhostFrames.add(frames);
+  // A counter-clockwise turn in track metres is a positive lean when the
+  // map keeps its handedness on screen, and a negative one when it flips.
+  const o = trackMetersToPixel(0, 0);
+  const ex = trackMetersToPixel(1, 0);
+  const ey = trackMetersToPixel(0, 1);
+  const det = (ex.x - o.x) * (ey.y - o.y) - (ex.y - o.y) * (ey.x - o.x);
+  inferGhostPose(frames, {
+    yawRateAt: turnRateAt,
+    maxLeanDeg: RAIL_BANK_MAX,
+    rollDps: UNLEAN_MAX_DPS,
+    turnSign: det < 0 ? -1 : 1,
+    liftKmh: BOARD_LIFT_KMH,
+    liftM: BOARD_LIFT_M,
+    takeoffS: BOARD_TAKEOFF_S,
+    touchdownS: BOARD_TOUCHDOWN_S
+  });
+}
+
 function getGhostPosition(t, ghostData) {
   if (!ghostData || !ghostData.frames || !Array.isArray(ghostData.frames) || ghostData.frames.length === 0) {
     return null;
   }
   
   const frames = ghostData.frames;
+  ensureGhostPose(frames);
   
   // Handle case where time is before first frame
   if (t <= frames[0].time) {
