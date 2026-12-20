@@ -101,3 +101,44 @@ test('just off the water the foil flies lower', () => {
   const fast = ride(5, { throttle: 0.5, kmh: 40 }).out;
   assert.ok(slow.reduce((a, b) => a + b) / slow.length < fast.reduce((a, b) => a + b) / fast.length - 0.1);
 });
+
+import { boardPitchDeg, createPitch } from './rideHeight.js';
+
+test('pitch: level at 50 km/h, nose up when slow on the foil, bow up at the hump', () => {
+  assert.ok(Math.abs(boardPitchDeg({ kmh: 50, foil: 1 })) < 1e-9);
+  assert.ok(boardPitchDeg({ kmh: 60, foil: 1 }) < 0, 'a touch nose down past it');
+  const slow = boardPitchDeg({ kmh: 18, foil: 1 });
+  assert.ok(slow > 3 && slow <= 4.5, `slow ${slow}`);
+  assert.ok(boardPitchDeg({ kmh: 10, foil: 0 }) > 3.5);
+  assert.ok(Math.abs(boardPitchDeg({ kmh: 0, foil: 0 })) < 0.01);
+});
+
+test('pitch follows the climb: up a metre a second at 50 km/h is about 4°', () => {
+  const up = boardPitchDeg({ kmh: 50, vz: 1, foil: 1 });
+  const down = boardPitchDeg({ kmh: 50, vz: -1, foil: 1 });
+  assert.ok(up > 3.8 && up < 4.4, `up ${up}`);
+  assert.ok(Math.abs(up + down) < 1e-9);
+  assert.ok(boardPitchDeg({ kmh: 50, az: 3, foil: 1 }) > 0, 'leads the climb');
+});
+
+test('takeoff noses up; settling off the foil stays near flat', () => {
+  const takeoff = boardPitchDeg({ kmh: 18, vz: 0.5, foil: 0.5 });
+  assert.ok(takeoff > 6 && takeoff < 12, `takeoff ${takeoff}`);
+  const settle = boardPitchDeg({ kmh: 13, vz: -0.6, foil: 0.4 });
+  assert.ok(settle > -3 && settle < 4, `settle ${settle}`);
+});
+
+test('the pitch eases and does not jump on a sudden climb', () => {
+  const p = createPitch();
+  let z = -0.35, last = 0, maxStep = 0, peak = 0;
+  for (let i = 0; i < 120; i++) {
+    if (i >= 30 && i < 60) z += 1 / 60; // climb at 1 m/s for half a second
+    const d = p.step(1 / 60, z, 50, 1);
+    maxStep = Math.max(maxStep, Math.abs(d - last));
+    peak = Math.max(peak, d);
+    last = d;
+  }
+  assert.ok(peak > 3 && peak < 6, `peak ${peak}`);
+  assert.ok(maxStep < 0.6, `step ${maxStep}`);
+  assert.ok(Math.abs(last) < 0.5, 'level again');
+});

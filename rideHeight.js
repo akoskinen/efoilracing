@@ -183,3 +183,70 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
 
   return { state, step, reset };
 }
+
+// Board pitch. A foil climbs when its angle of attack rises and sinks when it
+// falls, so the board's pitch is the wing's flight path (climb over speed)
+// plus the angle of attack it needs: more at low speed, since lift grows with
+// speed squared, and more for a moment while the climb speeds up. On the
+// water the hull's bow rises as it pushes through the hump before planing.
+export const PITCH_TUNING = {
+  alphaRefDeg: 1.5,        // angle of attack at the reference speed
+  refKmh: 50,              // the board flies level here
+  alphaMaxDeg: 6,          // near the stall, just off the water
+  liftAlphaMaxDeg: 3,      // most extra angle a climb or a dip asks for
+  hullPeakDeg: 4,          // bow up on the water, at the hump
+  hullPeakKmh: 10,
+  hullWidthKmh: 6,
+  minKmh: 7,               // below this the flight path is not counted
+  maxDeg: 12
+};
+
+const G = 9.81;
+const DEG = 180 / Math.PI;
+
+/**
+ * Nose-up pitch in degrees from how the wing moves.
+ * kmh: speed over the water; vz: the wing's climb (m/s, up positive);
+ * az: its vertical acceleration (m/s²); foil: 0 on the water, 1 flying.
+ */
+export function boardPitchDeg({ kmh = 0, vz = 0, az = 0, foil = 1 }, tune = PITCH_TUNING) {
+  const v = Math.max(tune.minKmh, kmh) / 3.6;
+  const refV = tune.refKmh / 3.6;
+  const alpha = Math.min(tune.alphaMaxDeg, tune.alphaRefDeg * (refV / v) ** 2);
+  const trim = alpha - tune.alphaRefDeg;
+  const lean = Math.max(-tune.liftAlphaMaxDeg, Math.min(tune.liftAlphaMaxDeg, alpha * az / G));
+  let gamma = Math.atan2(vz, v) * DEG;
+  // A foil losing its lift as it slows mushes down nose-up, it does not dive.
+  if (vz < 0) gamma *= foil;
+  const ramp = Math.min(1, Math.max(0, kmh / 3));
+  const hull = tune.hullPeakDeg * ramp * Math.exp(-(((kmh - tune.hullPeakKmh) / tune.hullWidthKmh) ** 2));
+  const pitch = foil * (trim + lean) + (1 - foil) * hull + gamma;
+  return Math.max(-tune.maxDeg, Math.min(tune.maxDeg, pitch));
+}
+
+/**
+ * Follows one board's wing height every frame and eases the pitch toward
+ * boardPitchDeg, as a board with weight on it does (tauS).
+ */
+export function createPitch(tauS = 0.12, tune = PITCH_TUNING) {
+  const s = { lastZ: null, vz: 0, az: 0, deg: 0 };
+  function step(dt, wingZ, kmh, foil) {
+    if (!(dt > 0)) return s.deg;
+    if (s.lastZ == null) s.lastZ = wingZ;
+    const k = 1 - Math.exp(-dt / 0.08);
+    const vz = s.vz + ((wingZ - s.lastZ) / dt - s.vz) * k;
+    s.az += ((vz - s.vz) / dt - s.az) * k;
+    s.vz = vz;
+    s.lastZ = wingZ;
+    const target = boardPitchDeg({ kmh, vz: s.vz, az: s.az, foil }, tune);
+    s.deg += (target - s.deg) * (1 - Math.exp(-dt / tauS));
+    return s.deg;
+  }
+  function reset() {
+    s.lastZ = null;
+    s.vz = 0;
+    s.az = 0;
+    s.deg = 0;
+  }
+  return { state: s, step, reset };
+}

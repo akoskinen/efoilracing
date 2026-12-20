@@ -30,7 +30,7 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
 } from "./railTurn.js";
 import { inferGhostPose } from "./ghostPose.js";
-import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt } from "./rideHeight.js";
+import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch } from "./rideHeight.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   nearestVisiblePlace, placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
@@ -3786,8 +3786,39 @@ const RIDE_TOUCH_HOLD_S = 0.35;
 const RIDE_TOUCH_DECEL_KMHS = 26;
 const RIDE_TOUCH_BOUNCE_MS = 0.9;
 
+// The board pitches with the wing's flight path (rideHeight.js boardPitchDeg).
+const boardPitch = createPitch();
+let boardPitchRad = 0;
+
+function stepBoardPitch(dt) {
+  const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180, rideHeightM);
+  const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  boardPitchRad = boardPitch.step(dt, stance.wingZM, speed * speedConversion, foil) * Math.PI / 180;
+}
+
+// A recorded board's pitch from its wing a moment either side of `t`, so a
+// ghost and a replay pitch through their climbs and dips as the rider did.
+const GHOST_PITCH_SPAN_S = 0.15;
+function ghostPitchRad(t, ghost) {
+  const at = s => {
+    const w = ghostFrameWorld(getGhostPosition(s, ghost));
+    return w ? { w, z: foilStance(w.liftM, w.roll, w.rideM).wingZM } : null;
+  };
+  const h = GHOST_PITCH_SPAN_S;
+  const a = at(Math.max(0, t - h));
+  const b = at(t);
+  const c = at(t + h);
+  if (!a || !b || !c) return 0;
+  const vz = (c.z - a.z) / (2 * h);
+  const az = (c.z - 2 * b.z + a.z) / (h * h);
+  const foil = Math.min(1, (b.w.liftM || 0) / BOARD_LIFT_M);
+  return boardPitchDeg({ kmh: b.w.speedKmh || 0, vz, az, foil }) * Math.PI / 180;
+}
+
 function resetRideHeight() {
   rideHeight.reset();
+  boardPitch.reset();
+  boardPitchRad = 0;
   rideHeightM = RIDE_NOMINAL_M;
   rideSpeedScale = 1;
   propBreachS = 0;
@@ -5300,7 +5331,7 @@ function drawGhostFrame() {
     const ghostHeading = world.heading;
     const ghostLift = world.liftM;
     const ghostRoll = world.roll;
-    drawGhost(ghostX, ghostY, ghostHeading, ghostLift, ghostRoll, world.rideM);
+    drawGhost(ghostX, ghostY, ghostHeading, ghostLift, ghostRoll, world.rideM, ghostPitchRad(playT, currentGhost));
     drawGhostRiderLabel(ghostX, ghostY);
     if (ghostReplay) drawReplayReadout(world);
 
@@ -5380,10 +5411,10 @@ function ghostFrameWorld(frame) {
 
 // Separate function to draw the ghost racer at a given position.
 // Replay uses the solid board. A chase ghost stays the hollow one.
-function drawGhost(x, y, heading, liftM = 0, rollRad = 0, rideM = RIDE_NOMINAL_M) {
+function drawGhost(x, y, heading, liftM = 0, rollRad = 0, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   // Replay is the solid lap, so its spray stays the rider's white sheet.
   // A pink ghost throws the same sheet in its own tint.
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM);
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM, pitchRad);
 }
 
 function ghostNameText(ghost) {
@@ -6169,6 +6200,7 @@ function update(dt){
 
   updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
   stepRideHeight(dt);
+  stepBoardPitch(dt);
   speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
 
   const speedKmh = speed * speedConversion;
@@ -6770,6 +6802,7 @@ function foilStance(liftM, rollRad, rideM = BOARD_LIFT_M) {
     tipBreachM: rise > 0.98 ? Math.max(0, tipZ) : 0,
     railSideM,
     railAheadM: DECK_AHEAD_OF_MAST_M,
+    wingZM: wingZ,
     rollRad
   };
 }
@@ -7208,7 +7241,7 @@ function drawBoardLocator(x, y, ghost) {
 
 // The scanned efoil, at real size, in every view. The flat outline is only
 // the stand-in while the model loads.
-function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M) {
+function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   const stance = foilStance(liftM, rollRad, rideM);
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const cos = Math.cos(stance.rollRad);
@@ -7218,6 +7251,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     y,
     heading,
     roll: stance.rollRad,
+    pitch: pitchRad,
     wingSideM: stance.deckSideM - MAST_M * sin,
     wingZM: stance.deckM - MAST_M * cos,
     alpha: ghost ? 0.72 : 1,
@@ -7242,7 +7276,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
 }
 
 function drawRacer() {
-  drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false, !ghostReplay, rideHeightM);
+  drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false, !ghostReplay, rideHeightM, boardPitchRad);
 }
 
 // In replay the solid lap is the board the camera is on, so it paints last.

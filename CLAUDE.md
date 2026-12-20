@@ -132,6 +132,7 @@ From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5
 - Top speed moves with how much mast is in the water: −3.3% at 15 cm, +2.5% at 72 cm (`speedScaleAt`, through `mastEquivalentM` so a carve held up by the floor is not counted as riding high).
 - Over 74 cm the prop breaches: no thrust for 0.6 s and the board sinks. Under 6 cm the hull touches down: about 9 km/h scrubbed and a sheet of spray. Neither applies past 55° (the rail turn).
 - Laps record `rideM` in every frame and the ghost replays it. Older laps fly at the nominal 50 cm.
+- The board pitches about the wing with its flight path (`boardPitchDeg`, `createPitch`): the climb over the speed, plus the angle of attack the foil needs (level at 50 km/h, up to about 4.5° nose up just off the water) and a little more while a climb speeds up. On the water the bow rises about 4° at 10 km/h. Takeoff noses up about 8°; settling off the foil stays near flat. Ghosts and replays get the same from their recorded height (`ghostPitchRad`). `pose.pitch` in `chaseBoard3d.js` turns the model.
 - The mast gauge right of the speed shows the height, the breach and touchdown zones and the 50 cm mark, and a pink tick for the ghost within 40 m.
 
 ## Next: commentary

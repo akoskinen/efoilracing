@@ -509,11 +509,19 @@ function place(group, pose, ppm, mirror) {
   const rx = -sinH * cosR;
   const ry = -cosH * cosR;
   const rz = -sinR;
-  const ux = -sinH * sinR;
-  const uy = -cosH * sinR;
-  const uz = cosR;
-  const fx = cosH;
-  const fy = -sinH;
+  const ux0 = -sinH * sinR;
+  const uy0 = -cosH * sinR;
+  const uz0 = cosR;
+  // Nose-up pitch turns the nose toward the board's own up, about the wing.
+  const pitch = pose.pitch || 0;
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const ux = ux0 * cosP - cosH * sinP;
+  const uy = uy0 * cosP + sinH * sinP;
+  const uz = uz0 * cosP;
+  const fx = cosH * cosP + ux0 * sinP;
+  const fy = -sinH * cosP + uy0 * sinP;
+  const fz = uz0 * sinP;
   const side = (pose.wingSideM || 0) * ppm;
   const tx = pose.x - sinH * side;
   const ty = -(pose.y + cosH * side);
@@ -521,7 +529,7 @@ function place(group, pose, ppm, mirror) {
   group.matrix.set(
     rx * k, ux * k, fx * k, tx,
     ry * k, uy * k, fy * k, ty,
-    rz * k, uz * k, 0, tz,
+    rz * k, uz * k, fz * k, tz,
     0, 0, 0, 1
   );
   if (mirror) {
@@ -545,6 +553,14 @@ function scenePoint(pose, ppm, x, y, z) {
   x *= MODEL_M;
   y *= MODEL_M;
   z *= MODEL_M;
+  const pitch = pose.pitch || 0;
+  if (pitch) {
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const yp = y * cosP + z * sinP;
+    z = z * cosP - y * sinP;
+    y = yp;
+  }
   const xr = x * cosR + y * sinR;
   const yr = -x * sinR + y * cosR;
   const side = pose.wingSideM || 0;
@@ -642,7 +658,7 @@ function renderJob(cam, job, ppm) {
 
 /**
  * Draw scanned boards into `ctx` (screen space). Each pose is
- * `{ x, y, heading, roll, wingSideM, wingZM, alpha, ghost, spray }` with
+ * `{ x, y, heading, roll, pitch, wingSideM, wingZM, alpha, ghost, spray }` with
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
  * mast spray from chaseSpray.js with that board. Returns false until the
  * model is ready, so the caller can keep the flat board.
