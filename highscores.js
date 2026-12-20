@@ -1179,6 +1179,7 @@ export class HighScoreManager {
         speedKmh: frame.speedKmh,
         leanDeg: frame.leanDeg,
         liftM: frame.liftM,
+        rideM: frame.rideM,
         power: frame.power,
         finalLapTime: lap.time
       })).sort((a, b) => a.time - b.time);

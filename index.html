@@ -127,6 +127,56 @@
 	  border-radius: 3px;
 	  overflow: hidden;
 	}
+	/* Ride height on the mast, beside the speed. */
+	#rideHeightGauge {
+	  position: absolute;
+	  left: calc(100% + 22px);
+	  bottom: 6px;
+	  width: 4px;
+	  height: 64px;
+	  border-radius: 2px;
+	  background: rgba(255, 255, 255, 0.35);
+	  box-shadow: 0 1px 3px rgba(0,0,0,0.45);
+	  opacity: 0;
+	  transition: opacity 0.4s ease;
+	}
+	#rideHeightGauge.on { opacity: 1; }
+	#rideHeightGauge .rhZone {
+	  position: absolute;
+	  left: 0;
+	  width: 100%;
+	  background: rgba(207, 68, 45, 0.85);
+	}
+	/* Breach from 74 cm, touchdown under 6 cm, of the 85 cm mast. */
+	#rideHeightGauge .rhBreach { top: 0; height: 12.9%; border-radius: 2px 2px 0 0; }
+	#rideHeightGauge .rhTouch { bottom: 0; height: 7.1%; border-radius: 0 0 2px 2px; }
+	#rideHeightGauge .rhNominal {
+	  position: absolute;
+	  left: -3px;
+	  width: 10px;
+	  bottom: 58.8%;
+	  height: 1px;
+	  background: rgba(255, 255, 255, 0.5);
+	}
+	#rhMark, #rhGhost {
+	  position: absolute;
+	  height: 3px;
+	  border-radius: 2px;
+	  transform: translateY(50%);
+	}
+	#rhMark { left: -6px; width: 16px; background: #fff; }
+	#rhGhost { left: -12px; width: 9px; background: #ff88ff; }
+	#rhGhost[hidden] { display: none; }
+	#rhValue {
+	  position: absolute;
+	  left: 16px;
+	  transform: translateY(50%);
+	  font-size: 10px;
+	  font-weight: 600;
+	  white-space: nowrap;
+	  font-variant-numeric: tabular-nums;
+	}
+	#rideHeightGauge.breach #rhMark, #rideHeightGauge.touch #rhMark { background: #cf442d; }
 	#speedBarFill {
 	  height: 100%;
 	  width: 0%;
@@ -1201,6 +1251,14 @@
 	<div id="speedBar"><div id="speedBarFill"></div></div>
 	<div id="speedDisplay">0.0</div>
 	<div id="speedUnit">km/h</div>
+	<div id="rideHeightGauge" aria-hidden="true">
+	  <div class="rhZone rhBreach"></div>
+	  <div class="rhZone rhTouch"></div>
+	  <div class="rhNominal"></div>
+	  <div id="rhGhost" hidden></div>
+	  <div id="rhMark"></div>
+	  <div id="rhValue"></div>
+	</div>
   </div>
 
   <!-- Lap history -->

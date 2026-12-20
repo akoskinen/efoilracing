@@ -1059,7 +1059,7 @@ function roundDigits(value, digits) {
   return Math.round(Number(value) * p) / p;
 }
 
-// Lean, ride height, and trigger power. Absent on a lap recorded before these
+// Lean, lift, ride height on the foil, and trigger power. Absent on a lap recorded before these
 // existed, and left off then so an old file does not grow invented numbers.
 export function ghostControlFields(frame) {
   const out = {};
@@ -1067,6 +1067,7 @@ export function ghostControlFields(frame) {
   if (Number.isFinite(Number(frame.speedKmh))) out.speedKmh = roundDigits(frame.speedKmh, 1);
   if (Number.isFinite(Number(frame.leanDeg))) out.leanDeg = roundDigits(frame.leanDeg, 1);
   if (Number.isFinite(Number(frame.liftM))) out.liftM = roundDigits(frame.liftM, 3);
+  if (frame.rideM != null && Number.isFinite(Number(frame.rideM))) out.rideM = roundDigits(frame.rideM, 3);
   if (Number.isFinite(Number(frame.power))) out.power = Math.round(Number(frame.power));
   return out;
 }
@@ -1893,7 +1894,8 @@ export function smoothSparseGhostFrames(frames, options = {}) {
           headingSpace: a.headingSpace || b.headingSpace,
           speedKmh: lerpNum(a.speedKmh || 0, b.speedKmh || 0, t),
           leanDeg: lerpRecordedField(a.leanDeg, b.leanDeg, t),
-          liftM: lerpRecordedField(a.liftM, b.liftM, t)
+          liftM: lerpRecordedField(a.liftM, b.liftM, t),
+          rideM: lerpRecordedField(a.rideM, b.rideM, t)
         }, out[out.length - 1]);
       }
     }

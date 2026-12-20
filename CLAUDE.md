@@ -122,6 +122,18 @@ On first launch the World Map waits for the course library, initial imagery and 
 
 GPX and CSV logs have no lean or ride height, so their ghosts rode flat and snapped on and off the foil. `ghostPose.js` fills in what a ghost lacks the first time it plays (`ensureGhostPose` in `getGhostPosition`): the yaw rate measured from its positions, solved backwards through the sim's own turn rate (`turnRateAt`, the same sum `update()` turns the board by) for the lean, smoothed and limited to the rider's roll rate, centred in time; and the ride height eased with the board's own takeoff and touchdown times below 15 km/h, so the hull wake comes and goes. A log that moves but reads 0 km/h (RaceChrono's CSV keeps m/s in a `speed` column the importer doesn't read) gets its speed from its positions. Laps recorded in the sim keep their own lean and height. On a real sim lap the inferred lean matched the recorded one with correlation 0.995 and about 7° RMS. Branch `cursor/ghost-lean`.
 
+## Just landed: ride height on the foil (waiting for Antti's check in Safari)
+
+From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5 are in; the wake turbulence (6 and 7) comes after he has felt the height. `rideHeight.js` is the model, `stepRideHeight` in `engine.js` runs it, and `rideHeightM` is the deck height the stance (`foilStance(liftM, roll, rideM)`) flies at. `shownBoardLiftM` still means only on or off the foil.
+
+- A seeded wobble of about ±5 cm, half that in a full carve.
+- Adding throttle lifts the board (a full squeeze about 19 cm), easing off dips it (about 20 cm), and it settles back like a damped spring. The pad trigger and the ↑ key both count. Pumping in time builds higher.
+- The low rail stays clear: the height is pushed up to `railFloorM` at the lean (about 68 cm at 55°), so a low wobble never catches the rail early.
+- Top speed moves with how much mast is in the water: −3.3% at 15 cm, +2.5% at 72 cm (`speedScaleAt`, through `mastEquivalentM` so a carve held up by the floor is not counted as riding high).
+- Over 74 cm the prop breaches: no thrust for 0.6 s and the board sinks. Under 6 cm the hull touches down: about 9 km/h scrubbed and a sheet of spray. Neither applies past 55° (the rail turn).
+- Laps record `rideM` in every frame and the ghost replays it. Older laps fly at the nominal 50 cm.
+- The mast gauge right of the speed shows the height, the breach and touchdown zones and the 50 cm mark, and a pink tick for the ghost within 40 m.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
