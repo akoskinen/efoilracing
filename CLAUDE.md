@@ -118,6 +118,10 @@ On first launch the World Map waits for the course library, initial imagery and 
 
 `waterSound.js` blends [lake, hull and bird recordings](assets/audio/README.md) with a faint breeze baked into the lake sample. Water is quiet at rest, builds up to 15 km/h and fades into wind with the actual board lift. The wake follows a stop. Above 60 m the camera hears songbirds, then a hawk from 80 m. The lap soundtrack fades to silence at 100 m and returns on descent. A start above 53 km/h plays `game_music_epic.mp3` for that lap. **M** (or the **M Sound** link) mutes all sound and is remembered in localStorage `efoil_sound`. Branch `cursor/water-ambience`.
 
+## Just landed: imported ghosts lean and settle (waiting for Antti's check in Safari)
+
+GPX and CSV logs have no lean or ride height, so their ghosts rode flat and snapped on and off the foil. `ghostPose.js` fills in what a ghost lacks the first time it plays (`ensureGhostPose` in `getGhostPosition`): the yaw rate measured from its positions, solved backwards through the sim's own turn rate (`turnRateAt`, the same sum `update()` turns the board by) for the lean, smoothed and limited to the rider's roll rate, centred in time; and the ride height eased with the board's own takeoff and touchdown times below 15 km/h, so the hull wake comes and goes. A log that moves but reads 0 km/h (RaceChrono's CSV keeps m/s in a `speed` column the importer doesn't read) gets its speed from its positions. Laps recorded in the sim keep their own lean and height. On a real sim lap the inferred lean matched the recorded one with correlation 0.995 and about 7° RMS. Branch `cursor/ghost-lean`.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
