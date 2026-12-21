@@ -113,10 +113,12 @@ test('pitch: level at 50 km/h, nose up when slow on the foil, bow up at the hump
   assert.ok(Math.abs(boardPitchDeg({ kmh: 0, foil: 0 })) < 0.01);
 });
 
-test('pitch follows the climb: up a metre a second at 50 km/h is about 4°', () => {
+test('pitch follows the climb, calmer the faster the board goes', () => {
   const up = boardPitchDeg({ kmh: 50, vz: 1, foil: 1 });
   const down = boardPitchDeg({ kmh: 50, vz: -1, foil: 1 });
-  assert.ok(up > 3.8 && up < 4.4, `up ${up}`);
+  assert.ok(up > 2 && up < 2.8, `up ${up}`);
+  const slowUp = boardPitchDeg({ kmh: 25, vz: 1, foil: 1 }) - boardPitchDeg({ kmh: 25, foil: 1 });
+  assert.ok(slowUp > 7, `slow ${slowUp}`);
   assert.ok(Math.abs(up + down) < 1e-9);
   assert.ok(boardPitchDeg({ kmh: 50, az: 3, foil: 1 }) > 0, 'leads the climb');
 });
@@ -131,14 +133,14 @@ test('takeoff noses up; settling off the foil stays near flat', () => {
 test('the pitch eases and does not jump on a sudden climb', () => {
   const p = createPitch();
   let z = -0.35, last = 0, maxStep = 0, peak = 0;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 180; i++) {
     if (i >= 30 && i < 60) z += 1 / 60; // climb at 1 m/s for half a second
     const d = p.step(1 / 60, z, 50, 1);
     maxStep = Math.max(maxStep, Math.abs(d - last));
     peak = Math.max(peak, d);
     last = d;
   }
-  assert.ok(peak > 3 && peak < 6, `peak ${peak}`);
-  assert.ok(maxStep < 0.6, `step ${maxStep}`);
+  assert.ok(peak > 1.5 && peak < 3, `peak ${peak}`);
+  assert.ok(maxStep < 0.2, `step ${maxStep}`);
   assert.ok(Math.abs(last) < 0.5, 'level again');
 });

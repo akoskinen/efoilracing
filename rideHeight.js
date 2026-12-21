@@ -198,7 +198,16 @@ export const PITCH_TUNING = {
   hullPeakKmh: 10,
   hullWidthKmh: 6,
   minKmh: 7,               // below this the flight path is not counted
-  maxDeg: 12
+  maxDeg: 12,
+  // Fast, a small pitch is already a hard climb, so the rider's pitch
+  // moves less: the climb and dip part shrinks from calmFromKmh, to half
+  // by calmFromKmh + calmSpanKmh.
+  calmFromKmh: 25,
+  calmSpanKmh: 30,
+  // How quickly the board follows: the wing's climb is smoothed over
+  // motionTauS, and the pitch eases toward its target over tauS.
+  motionTauS: 0.15,
+  tauS: 0.28
 };
 
 const G = 9.81;
@@ -220,26 +229,27 @@ export function boardPitchDeg({ kmh = 0, vz = 0, az = 0, foil = 1 }, tune = PITC
   if (vz < 0) gamma *= foil;
   const ramp = Math.min(1, Math.max(0, kmh / 3));
   const hull = tune.hullPeakDeg * ramp * Math.exp(-(((kmh - tune.hullPeakKmh) / tune.hullWidthKmh) ** 2));
-  const pitch = foil * (trim + lean) + (1 - foil) * hull + gamma;
+  const calm = 1 / (1 + Math.max(0, kmh - tune.calmFromKmh) / tune.calmSpanKmh);
+  const pitch = foil * (trim + lean * calm) + (1 - foil) * hull + gamma * calm;
   return Math.max(-tune.maxDeg, Math.min(tune.maxDeg, pitch));
 }
 
 /**
  * Follows one board's wing height every frame and eases the pitch toward
- * boardPitchDeg, as a board with weight on it does (tauS).
+ * boardPitchDeg, as a board with weight on it does (PITCH_TUNING.tauS).
  */
-export function createPitch(tauS = 0.12, tune = PITCH_TUNING) {
+export function createPitch(tune = PITCH_TUNING) {
   const s = { lastZ: null, vz: 0, az: 0, deg: 0 };
   function step(dt, wingZ, kmh, foil) {
     if (!(dt > 0)) return s.deg;
     if (s.lastZ == null) s.lastZ = wingZ;
-    const k = 1 - Math.exp(-dt / 0.08);
+    const k = 1 - Math.exp(-dt / tune.motionTauS);
     const vz = s.vz + ((wingZ - s.lastZ) / dt - s.vz) * k;
     s.az += ((vz - s.vz) / dt - s.az) * k;
     s.vz = vz;
     s.lastZ = wingZ;
     const target = boardPitchDeg({ kmh, vz: s.vz, az: s.az, foil }, tune);
-    s.deg += (target - s.deg) * (1 - Math.exp(-dt / tauS));
+    s.deg += (target - s.deg) * (1 - Math.exp(-dt / tune.tauS));
     return s.deg;
   }
   function reset() {
