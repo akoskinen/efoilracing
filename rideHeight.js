@@ -17,13 +17,19 @@ export const RIDE_TUNING = {
   wobbleHz: 0.22,          // the middle of the three sines
   carveCalm: 0.5,          // wobble left at full carve is 1 - carveCalm
   carveDeg: 40,            // lean counted as a full carve
-  // Throttle: a full squeeze lifts the board about 19 cm and a full release
-  // drops it about 20 cm, then it settles back over a second or two. Pumping
-  // it in time can build higher still, into the breach.
-  kickUpMs: 1.0,           // m/s of climb per full throttle added
-  kickDownMs: 1.1,         // m/s of drop per full throttle taken off
-  springHz: 0.45,
+  // Throttle: a full squeeze lifts the board about 20 cm, highest after
+  // about 0.9 s, and a full release drops it about 21 cm; then it settles
+  // back over a second or two. Pumping it in time can build higher still,
+  // into the breach.
+  kickUpMs: 1.15,          // m/s of climb per full throttle added
+  kickDownMs: 1.25,        // m/s of drop per full throttle taken off
+  springHz: 0.4,
   damping: 0.5,
+  // The foil answers the trigger late and soft: the change starts to tell
+  // after throttleDelayS and builds over throttleLagS, as the motor spins up
+  // and the board pitches before it climbs.
+  throttleDelayS: 0.12,
+  throttleLagS: 0.3,
   // Height and speed: the deck height where the mast is 85% and 15% in the
   // water, and the top speed there relative to the nominal.
   lowM: 0.15,
@@ -122,6 +128,8 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     bias: 0,           // the throttle spring, metres
     biasVel: 0,
     lastThrottle: null,
+    felt: null,           // the throttle the foil has answered so far
+    queue: [],            // recent throttle, for the delay
     heightM: RIDE_NOMINAL_M,
     wobbleM: 0,
     steadyM: 0,
@@ -141,7 +149,16 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     if (!(dt > 0)) return state;
     state.clock += dt;
     const foil = Math.max(0, Math.min(1, opts.foil ?? 1));
-    const throttle = Math.max(0, Math.min(1, opts.throttle ?? 0));
+    const asked = Math.max(0, Math.min(1, opts.throttle ?? 0));
+    // Delay the trigger, then let the foil follow it over throttleLagS.
+    state.queue.push({ t: state.clock, v: asked });
+    let delayed = state.queue[0].v;
+    while (state.queue.length > 1 && state.clock - state.queue[1].t >= tune.throttleDelayS) state.queue.shift();
+    if (state.clock - state.queue[0].t >= tune.throttleDelayS) delayed = state.queue[0].v;
+    else delayed = state.felt ?? asked;
+    if (state.felt == null) state.felt = asked;
+    state.felt += (delayed - state.felt) * (1 - Math.exp(-dt / tune.throttleLagS));
+    const throttle = state.felt;
     if (state.lastThrottle != null && foil > 0.5) {
       const d = throttle - state.lastThrottle;
       state.biasVel += d * (d > 0 ? tune.kickUpMs : tune.kickDownMs);
@@ -203,6 +220,8 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     state.bias = 0;
     state.biasVel = 0;
     state.lastThrottle = null;
+    state.felt = null;
+    state.queue.length = 0;
     state.steadyM = 0;
     state.side = 0;
     state.switches.length = 0;
