@@ -8879,9 +8879,17 @@ if (atlasEls.hud && typeof PointerEvent === 'undefined') {
     }, opts);
 }
 
+// The split is for thumbs only: a phone or tablet, whose main pointer is a
+// finger, and not while a gamepad steers. `ontouchstart` alone also matches
+// desktop browsers.
+const fingerPointer = matchMedia('(pointer: coarse)');
+function ridingByTouch() {
+    return navigator.maxTouchPoints > 0 && fingerPointer.matches && !padConnected;
+}
+
 function drawTouchZones() {
     if (atlas.open) return;
-    if (!('ontouchstart' in window)) return;
+    if (!ridingByTouch()) return;
 
     const width = canvas.width;
     const height = canvas.height;
