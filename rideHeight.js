@@ -36,7 +36,18 @@ export const RIDE_TUNING = {
   // Lift-off: just off the water the foil flies lower, up to the nominal
   // by this much over the lift-off speed.
   sagKmh: 8,
-  sagM: 0.15
+  sagM: 0.15,
+  // Riding steady is easier to fly, so the board creeps higher: while the
+  // lean stays within steadyDeg and the rider has not switched sides more
+  // than steadySwitches times in steadyWindowS, it climbs steadyRateMs up to
+  // steadyMaxM; otherwise it gives that back steadyBackFactor times faster.
+  steadyDeg: 5,
+  steadySwitches: 2,
+  steadyWindowS: 1.25,
+  steadySideDeg: 1,        // a lean past this counts as a side
+  steadyRateMs: 0.01,
+  steadyMaxM: 0.15,
+  steadyBackFactor: 2
 };
 
 // A seeded random generator, so a wobble can be replayed.
@@ -113,6 +124,9 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     lastThrottle: null,
     heightM: RIDE_NOMINAL_M,
     wobbleM: 0,
+    steadyM: 0,
+    side: 0,
+    switches: [],
     floorM: 0,
     breach: false,
     touch: false
@@ -151,11 +165,24 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
       state.biasVel *= Math.pow(0.02, dt);
     }
 
-    const carve = Math.min(1, Math.abs(opts.leanDeg || 0) / tune.carveDeg);
+    // Steady riding: count side switches in the last steadyWindowS.
+    const lean = opts.leanDeg || 0;
+    if (Math.abs(lean) > tune.steadySideDeg) {
+      const side = Math.sign(lean);
+      if (state.side && side !== state.side) state.switches.push(state.clock);
+      state.side = side;
+    }
+    while (state.switches.length && state.clock - state.switches[0] > tune.steadyWindowS) state.switches.shift();
+    const steady = Math.abs(lean) <= tune.steadyDeg && state.switches.length <= tune.steadySwitches;
+    if (foil < 0.98) state.steadyM = Math.max(0, state.steadyM - tune.steadyRateMs * tune.steadyBackFactor * dt * 4);
+    else if (steady) state.steadyM = Math.min(tune.steadyMaxM, state.steadyM + tune.steadyRateMs * dt);
+    else state.steadyM = Math.max(0, state.steadyM - tune.steadyRateMs * tune.steadyBackFactor * dt);
+
+    const carve = Math.min(1, Math.abs(lean) / tune.carveDeg);
     state.wobbleM = tune.wobbleAmpM * (1 - tune.carveCalm * carve) * wobble(state.clock);
     const over = Math.max(0, (opts.kmh ?? 99) - (opts.liftKmh ?? 15));
     const sag = tune.sagM * Math.max(0, 1 - over / tune.sagKmh);
-    let height = RIDE_NOMINAL_M - sag + state.wobbleM + state.bias;
+    let height = RIDE_NOMINAL_M - sag + state.steadyM + state.wobbleM + state.bias;
 
     // Keep the low rail clear: lift the spring itself, so the board eases up
     // into the carve and stays there until the lean comes off.
@@ -176,6 +203,9 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     state.bias = 0;
     state.biasVel = 0;
     state.lastThrottle = null;
+    state.steadyM = 0;
+    state.side = 0;
+    state.switches.length = 0;
     state.heightM = RIDE_NOMINAL_M;
     state.breach = false;
     state.touch = false;

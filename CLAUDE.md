@@ -132,6 +132,7 @@ From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5
 
 - A seeded wobble of about ±5 cm, half that in a full carve.
 - Adding throttle lifts the board (a full squeeze about 19 cm), easing off dips it (about 20 cm), and it settles back like a damped spring. The pad trigger and the ↑ key both count. Pumping in time builds higher.
+- Riding steady flies higher (Antti, 21 Dec 2026): while the lean stays within 5° and the rider has not switched sides more than twice in 1.25 s, the board creeps up 1 cm/s, to at most 15 cm over the nominal. A deeper turn or quicker weaving gives it back at 2 cm/s (`steady*` in `RIDE_TUNING`). Off the foil it drops away.
 - The low rail stays clear: the height is pushed up to `railFloorM` at the lean (about 68 cm at 55°), so a low wobble never catches the rail early.
 - Top speed moves with how much mast is in the water: −3.3% at 15 cm, +2.5% at 72 cm (`speedScaleAt`, through `mastEquivalentM` so a carve held up by the floor is not counted as riding high).
 - Over 74 cm the prop breaches: no thrust for 0.6 s and the board sinks. Under 6 cm the hull touches down: about 9 km/h scrubbed and a sheet of spray. Neither applies past 55° (the rail turn).

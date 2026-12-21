@@ -3841,7 +3841,7 @@ function stepRideHeight(dt) {
   if (propBreachS > 0) push -= RIDE_BREACH_SINK_MS2 * dt;
   const st = rideHeight.step(dt, {
     throttle: ridePowerPct() / 100,
-    leanDeg: carveDeg,
+    leanDeg: Math.sign(bankAngleDeg) * carveDeg,
     kmh: speed * speedConversion,
     liftKmh: BOARD_LIFT_KMH,
     foil,

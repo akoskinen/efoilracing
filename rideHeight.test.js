@@ -33,7 +33,7 @@ test('the wobble is smooth, seeded and small', () => {
 });
 
 test('steady throttle flies near the nominal height', () => {
-  const { out } = ride(30, { throttle: 0.8 });
+  const { out } = ride(30, t => ({ throttle: 0.8, leanDeg: 20 * Math.sin(t) }));
   const lo = Math.min(...out), hi = Math.max(...out);
   assert.ok(lo > RIDE_NOMINAL_M - 0.06 && hi < RIDE_NOMINAL_M + 0.06, `${lo}..${hi}`);
 });
@@ -143,4 +143,26 @@ test('the pitch eases and does not jump on a sudden climb', () => {
   assert.ok(peak > 1.5 && peak < 3, `peak ${peak}`);
   assert.ok(maxStep < 0.2, `step ${maxStep}`);
   assert.ok(Math.abs(last) < 0.5, 'level again');
+});
+
+test('riding straight creeps higher; carving or flicking side to side gives it back twice as fast', () => {
+  const tune = { ...RIDE_TUNING, wobbleAmpM: 0 };
+  const rh = createRideHeight(1, tune);
+  const go = (s, lean) => { let st; for (let i = 0; i < s * 60; i++) st = rh.step(DT, { throttle: 0.8, kmh: 40, foil: 1, leanDeg: typeof lean === 'function' ? lean(i * DT) : lean }); return st; };
+  go(1, 0);
+  const start = rh.state.steadyM;
+  go(10, 3);
+  assert.ok(Math.abs(rh.state.steadyM - start - 0.1) < 0.005, `climbed ${rh.state.steadyM}`);
+  go(30, -2);
+  assert.equal(rh.state.steadyM, RIDE_TUNING.steadyMaxM, 'capped');
+  go(2.5, 12);
+  assert.ok(Math.abs(rh.state.steadyM - (RIDE_TUNING.steadyMaxM - 0.05)) < 0.005, 'a carve gives back 2 cm/s');
+  // Small but quick side to side: three switches inside 1.25 s.
+  const before = rh.state.steadyM;
+  go(2, t => (Math.floor(t / 0.35) % 2 ? 3 : -3));
+  assert.ok(rh.state.steadyM < before, 'wiggling gives it back');
+  // Slow, small side to side keeps climbing.
+  const slow = rh.state.steadyM;
+  go(4, t => (Math.floor(t / 1.0) % 2 ? 3 : -3));
+  assert.ok(rh.state.steadyM > slow, 'slow weaving still climbs');
 });
