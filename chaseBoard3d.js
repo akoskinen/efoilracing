@@ -7,8 +7,9 @@
 // deck, 85 cm from its underside to the wing, and a 45 cm front wing. The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
-// stay under. Triangles that face the sky are left out of that copy, so
-// the sheen is the hull rather than the deck pad.
+// stay under. It is drawn as a solid, so it shows the side a camera under
+// the water would see: the hull flying level, the deck once leaned toward a
+// low camera. It bends with the simulated waves under the board.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -138,12 +139,40 @@ const REFLECT_FADE_M = 1.6;
 const REFLECT_TINT = new THREE.Color(0xb7c6d1);
 const reflectFade = { value: REFLECT_FADE_M };
 
+// The water's slope under the board, from the wave sim (setReflectionWaves).
+const waveUniforms = {
+  uWave: { value: null },
+  uWaveRect: { value: new THREE.Vector4(0, 0, 1, 0) },
+  uWaveOn: { value: 0 },
+  uWaveMax: { value: 0.6 }
+};
+
+// A point mirrored h below a surface tilted by slope g appears 2·h·g along
+// the slope, so the reflection wobbles most where it is deepest.
+const REFLECT_PROJECT = `
+vec4 wp = modelMatrix * vec4(transformed, 1.0);
+if (uWaveOn > 0.5) {
+  vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
+  vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
+  vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
+  float d = max(0.0, -wp.z);
+  wp.x += 2.0 * d * g.x;
+  wp.y -= 2.0 * d * g.y;
+}
+vReflectZ = wp.z;
+vec4 mvPosition = viewMatrix * wp;
+gl_Position = projectionMatrix * mvPosition;
+`;
+
+function patchReflectVertex(shader) {
+  Object.assign(shader.uniforms, waveUniforms);
+  shader.vertexShader = 'varying float vReflectZ;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\n'
+    + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
+}
+
 function patchReflectShader(shader) {
   shader.uniforms.uReflectFade = reflectFade;
-  shader.vertexShader = 'varying float vReflectZ;\n' + shader.vertexShader.replace(
-    '#include <project_vertex>',
-    '#include <project_vertex>\nvReflectZ = (modelMatrix * vec4(transformed, 1.0)).z;'
-  );
+  patchReflectVertex(shader);
   shader.fragmentShader = 'varying float vReflectZ;\nuniform float uReflectFade;\n' + shader.fragmentShader.replace(
     '#include <opaque_fragment>',
     'diffuseColor.a *= smoothstep(-uReflectFade, 0.0, vReflectZ);\n#include <opaque_fragment>'
@@ -156,8 +185,9 @@ function reflectionMaterial(src, below) {
   mat.opacity = REFLECT_OPACITY;
   mat.depthWrite = false;
   mat.premultipliedAlpha = true;
-  // The deck pad is left out of the geometry. Both sides stay on so the
-  // hull, which faces the water, is still drawn after the mirror.
+  // The scan's triangles do not all wind the same way (the model is double
+  // sided), so both sides draw. The depth pass before it keeps only the
+  // nearest surface, so the far side of the board never shows through.
   mat.side = THREE.DoubleSide;
   mat.clippingPlanes = below;
   mat.color.lerp(REFLECT_TINT, 0.22);
@@ -169,38 +199,63 @@ function reflectionMaterial(src, below) {
   return mat;
 }
 
-// Drop triangles that face the sky. Those are the deck pad. What remains
-// is the hull, the rails and the mast, which is what the water mirrors.
-// The index swap puts the winding back after the mirror.
-function reflectionGeometry(geo) {
-  const copy = new THREE.BufferGeometry();
-  for (const name of Object.keys(geo.attributes)) copy.setAttribute(name, geo.attributes[name]);
-  const index = geo.getIndex();
-  const normal = geo.getAttribute('normal');
-  if (!index || !normal) return copy;
-  const src = index.array;
-  const keep = [];
-  for (let i = 0; i + 2 < src.length; i += 3) {
-    let ny = 0;
-    for (let k = 0; k < 3; k++) ny += normal.getY(src[i + k]);
-    if (ny > 0.2) continue;
-    keep.push(src[i + 1], src[i], src[i + 2]);
-  }
-  copy.setIndex(new THREE.BufferAttribute(new src.constructor(keep), 1));
-  return copy;
+// Writes only depth, bent the same way, so the faint copy after it keeps
+// just the nearest face.
+function reflectionDepthMaterial(below) {
+  const mat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  mat.side = THREE.DoubleSide;
+  // A hair farther than the faint copy, so its own surface always passes
+  // even where the two programs round the depth differently.
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = 1;
+  mat.polygonOffsetUnits = 2;
+  mat.clippingPlanes = below;
+  mat.onBeforeCompile = patchReflectVertex;
+  mat.customProgramCacheKey = () => 'board-water-reflect-depth';
+  return mat;
 }
 
-function mirrorGroup(source, geos, below) {
+function mirrorGroup(source, below) {
   const group = new THREE.Group();
   group.matrixAutoUpdate = false;
   group.visible = false;
-  source.children.forEach((child, i) => {
-    const mesh = new THREE.Mesh(geos[i], reflectionMaterial(child.material, below));
+  const depth = reflectionDepthMaterial(below);
+  source.children.forEach(child => {
+    const solid = new THREE.Mesh(child.geometry, depth);
+    solid.matrixAutoUpdate = false;
+    solid.renderOrder = 1;
+    group.add(solid);
+    const mesh = new THREE.Mesh(child.geometry, reflectionMaterial(child.material, below));
     mesh.matrixAutoUpdate = false;
-    mesh.renderOrder = 1;
+    mesh.renderOrder = 2;
     group.add(mesh);
   });
   return group;
+}
+
+/**
+ * The water's slope round the board (chaseWaves probe), or null for still
+ * water. Call once a frame before the boards are drawn.
+ */
+export function setReflectionWaves(probe) {
+  if (!probe) {
+    waveUniforms.uWaveOn.value = 0;
+    return;
+  }
+  let tex = waveUniforms.uWave.value;
+  if (!tex || tex.image.width !== probe.n) {
+    if (tex) tex.dispose();
+    tex = new THREE.DataTexture(new Uint8Array(probe.n * probe.n * 4), probe.n, probe.n, THREE.RGBAFormat);
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    waveUniforms.uWave.value = tex;
+  }
+  tex.image.data.set(probe.bytes);
+  tex.needsUpdate = true;
+  waveUniforms.uWaveRect.value.set(probe.x, probe.y, probe.sizePx, 0);
+  waveUniforms.uWaveMax.value = probe.slopeMax;
+  waveUniforms.uWaveOn.value = 1;
 }
 
 function buildMesh(json, bin, textures, water, below) {
@@ -247,9 +302,8 @@ function buildMesh(json, bin, textures, water, below) {
     mat.emissive.copy(pink).multiplyScalar(0.15);
     ghost.add(new THREE.Mesh(child.geometry, mat));
   }
-  const geos = root.children.map(child => reflectionGeometry(child.geometry));
-  const reflect = mirrorGroup(root, geos, below);
-  const ghostReflect = mirrorGroup(ghost, geos, below);
+  const reflect = mirrorGroup(root, below);
+  const ghostReflect = mirrorGroup(ghost, below);
   return { root, ghost, reflect, ghostReflect, min, max };
 }
 
@@ -509,11 +563,19 @@ function place(group, pose, ppm, mirror) {
   const rx = -sinH * cosR;
   const ry = -cosH * cosR;
   const rz = -sinR;
-  const ux = -sinH * sinR;
-  const uy = -cosH * sinR;
-  const uz = cosR;
-  const fx = cosH;
-  const fy = -sinH;
+  const ux0 = -sinH * sinR;
+  const uy0 = -cosH * sinR;
+  const uz0 = cosR;
+  // Nose-up pitch turns the nose toward the board's own up, about the wing.
+  const pitch = pose.pitch || 0;
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+  const ux = ux0 * cosP - cosH * sinP;
+  const uy = uy0 * cosP + sinH * sinP;
+  const uz = uz0 * cosP;
+  const fx = cosH * cosP + ux0 * sinP;
+  const fy = -sinH * cosP + uy0 * sinP;
+  const fz = uz0 * sinP;
   const side = (pose.wingSideM || 0) * ppm;
   const tx = pose.x - sinH * side;
   const ty = -(pose.y + cosH * side);
@@ -521,7 +583,7 @@ function place(group, pose, ppm, mirror) {
   group.matrix.set(
     rx * k, ux * k, fx * k, tx,
     ry * k, uy * k, fy * k, ty,
-    rz * k, uz * k, 0, tz,
+    rz * k, uz * k, fz * k, tz,
     0, 0, 0, 1
   );
   if (mirror) {
@@ -545,6 +607,14 @@ function scenePoint(pose, ppm, x, y, z) {
   x *= MODEL_M;
   y *= MODEL_M;
   z *= MODEL_M;
+  const pitch = pose.pitch || 0;
+  if (pitch) {
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const yp = y * cosP + z * sinP;
+    z = z * cosP - y * sinP;
+    y = yp;
+  }
   const xr = x * cosR + y * sinR;
   const yr = -x * sinR + y * cosR;
   const side = pose.wingSideM || 0;
@@ -642,7 +712,7 @@ function renderJob(cam, job, ppm) {
 
 /**
  * Draw scanned boards into `ctx` (screen space). Each pose is
- * `{ x, y, heading, roll, wingSideM, wingZM, alpha, ghost, spray }` with
+ * `{ x, y, heading, roll, pitch, wingSideM, wingZM, alpha, ghost, spray }` with
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
  * mast spray from chaseSpray.js with that board. Returns false until the
  * model is ready, so the caller can keep the flat board.

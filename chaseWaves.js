@@ -26,6 +26,13 @@ export const WAVE_CELL_M = 0.15;
 // rider, and the same for the ghost.
 export const WAVE_SOURCES = 6;
 
+// The board's reflection reads the water's slope under it from a small
+// window, PROBE_N cells a side, around the board: read back once a frame
+// as bytes, PROBE_SLOPE_MAX either way, with the same gain the lighting uses.
+export const PROBE_N = 48;
+export const PROBE_SLOPE_MAX = 0.6;
+export const WAVE_SLOPE_GAIN = 2.2;
+
 // Wave speed with no spring. A hull at 3.9 m/s (14 km/h) then leaves a V
 // about 23° each side of its track.
 const WAVE_C_MS = 1.5;
@@ -121,7 +128,7 @@ const float WAVE_DX = ${WAVE_CELL_M.toFixed(4)};
 const vec3 WAVE_SUN = vec3(0.42, -0.55, 0.72);
 // Slopes are drawn this many times steeper than simulated, so waves a few
 // centimetres high still catch the light from a chase camera.
-const float WAVE_SLOPE_GAIN = 2.2;
+const float WAVE_SLOPE_GAIN = ${WAVE_SLOPE_GAIN.toFixed(2)};
 float waveHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -171,6 +178,22 @@ vec3 waveShade(vec3 c, vec2 delta, float z) {
   float foam = smoothstep(0.3, 0.95, s.b * (0.3 + lace * 1.1)) * fade;
   c = mix(c, vec3(0.86, 0.9, 0.92), foam * 0.7);
   return max(c, vec3(0.0));
+}
+`;
+
+const PROBE_FRAG = `
+precision highp float;
+uniform sampler2D u_state;
+uniform vec2 u_corner;
+const float N = ${WAVE_N.toFixed(1)};
+const float DX = ${WAVE_CELL_M.toFixed(4)};
+void main() {
+  vec2 uv = (u_corner + floor(gl_FragCoord.xy) + 0.5) / N;
+  float t = 1.0 / N;
+  float gx = (texture2D(u_state, uv + vec2(t, 0.0)).r - texture2D(u_state, uv - vec2(t, 0.0)).r) / (2.0 * DX);
+  float gy = (texture2D(u_state, uv + vec2(0.0, t)).r - texture2D(u_state, uv - vec2(0.0, t)).r) / (2.0 * DX);
+  vec2 g = clamp(vec2(gx, gy) * ${WAVE_SLOPE_GAIN.toFixed(2)} / ${PROBE_SLOPE_MAX.toFixed(2)}, -1.0, 1.0);
+  gl_FragColor = vec4(g * 0.5 + 0.5, 0.0, 1.0);
 }
 `;
 
@@ -252,6 +275,40 @@ export function createWaveSim(gl) {
     u[name] = gl.getUniformLocation(prog, name);
   }
   const posLoc = gl.getAttribLocation(prog, 'a_pos');
+
+  // The slope window for the board's reflection: bytes the CPU reads back.
+  let probeProg = null;
+  let probeTarget = null;
+  let probeLoc = null;
+  const probeBytes = new Uint8Array(PROBE_N * PROBE_N * 4);
+  try {
+    probeProg = gl.createProgram();
+    gl.attachShader(probeProg, compile(gl, gl.VERTEX_SHADER, QUAD_VERT));
+    gl.attachShader(probeProg, compile(gl, gl.FRAGMENT_SHADER, PROBE_FRAG));
+    gl.linkProgram(probeProg);
+    if (!gl.getProgramParameter(probeProg, gl.LINK_STATUS)) throw new Error('probe link');
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, PROBE_N, PROBE_N, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!ok) throw new Error('probe target');
+    probeTarget = { tex, fb };
+    probeLoc = {
+      state: gl.getUniformLocation(probeProg, 'u_state'),
+      corner: gl.getUniformLocation(probeProg, 'u_corner'),
+      pos: gl.getAttribLocation(probeProg, 'a_pos')
+    };
+  } catch (err) {
+    probeProg = null;
+    probeTarget = null;
+  }
   const srcA = new Float32Array(WAVE_SOURCES * 4);
   const srcB = new Float32Array(WAVE_SOURCES * 4);
 
@@ -352,6 +409,42 @@ export function createWaveSim(gl) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.bindTexture(gl.TEXTURE_2D, null);
       live = true;
+    },
+
+    /**
+     * The water's slope round world px (x, y): { bytes, x, y (world px of
+     * the window's corner), sizePx, n, slopeMax }, or null. Each texel is
+     * one cell; red is the slope along world x, green along world y, both
+     * mapped from ±slopeMax to 0..255. Read back now, so call it once a
+     * frame right after step(), before anything else is queued.
+     */
+    probe(x, y) {
+      if (!probeTarget || !active || !live || !(cellPx > 0)) return null;
+      const cx = Math.round(x / cellPx) - originX - PROBE_N / 2;
+      const cy = Math.round(y / cellPx) - originY - PROBE_N / 2;
+      gl.useProgram(probeProg);
+      gl.uniform1i(probeLoc.state, 0);
+      gl.uniform2f(probeLoc.corner, cx, cy);
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+      gl.enableVertexAttribArray(probeLoc.pos);
+      gl.vertexAttribPointer(probeLoc.pos, 2, gl.FLOAT, false, 0, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, probeTarget.fb);
+      gl.viewport(0, 0, PROBE_N, PROBE_N);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, targets[cur].tex);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.readPixels(0, 0, PROBE_N, PROBE_N, gl.RGBA, gl.UNSIGNED_BYTE, probeBytes);
+      gl.disableVertexAttribArray(probeLoc.pos);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return {
+        bytes: probeBytes,
+        x: (originX + cx) * cellPx,
+        y: (originY + cy) * cellPx,
+        sizePx: PROBE_N * cellPx,
+        n: PROBE_N,
+        slopeMax: PROBE_SLOPE_MAX
+      };
     },
 
     /** Set WAVE_GLSL's uniforms on `program` (in use), texture on `unit`. */
