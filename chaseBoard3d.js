@@ -185,10 +185,10 @@ function reflectionMaterial(src, below) {
   mat.opacity = REFLECT_OPACITY;
   mat.depthWrite = false;
   mat.premultipliedAlpha = true;
-  // One side: a depth pass drawn first keeps only the nearest surface, so
-  // the far side of the board never shows through. Three turns the winding
-  // round for the mirrored matrix itself.
-  mat.side = THREE.FrontSide;
+  // The scan's triangles do not all wind the same way (the model is double
+  // sided), so both sides draw. The depth pass before it keeps only the
+  // nearest surface, so the far side of the board never shows through.
+  mat.side = THREE.DoubleSide;
   mat.clippingPlanes = below;
   mat.color.lerp(REFLECT_TINT, 0.22);
   if (mat.emissive) mat.emissive.multiplyScalar(0.35);
@@ -203,7 +203,12 @@ function reflectionMaterial(src, below) {
 // just the nearest face.
 function reflectionDepthMaterial(below) {
   const mat = new THREE.MeshBasicMaterial({ colorWrite: false });
-  mat.side = THREE.FrontSide;
+  mat.side = THREE.DoubleSide;
+  // A hair farther than the faint copy, so its own surface always passes
+  // even where the two programs round the depth differently.
+  mat.polygonOffset = true;
+  mat.polygonOffsetFactor = 1;
+  mat.polygonOffsetUnits = 2;
   mat.clippingPlanes = below;
   mat.onBeforeCompile = patchReflectVertex;
   mat.customProgramCacheKey = () => 'board-water-reflect-depth';
