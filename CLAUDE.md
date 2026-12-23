@@ -231,7 +231,7 @@ Branch `cursor/ocean-sound`, on top of `cursor/true-scale`. Details are in the r
 - Small breakers near a beach, swell where it breaks, a roar for white water and crashes as a lip lands, delayed by the speed of sound to the camera (Antti, 23 December 2026). None of it on lakes. Everything goes by the camera, never the board.
 - The crash is Antti's own recording. Close by it is loud and sharp, at full speed; far off it slows to 0.8x and stays loud enough to be felt (`lipBoom`). It grows with the wave, as Antti set it: a short, gentle slap at 1 m, slightly louder at 2 m, louder at 5 m, and from 10 m the full crash (`CRASH_DB`). The two sea loops are CC0 (`assets/audio/README.md`).
 - **It is calm between waves and behind one.** A wave blocks its own noise when its crest cuts the line from the camera to the white water (`wallBetween` in `surf.js`). Do not make the open sea noisy again.
-- After the first crash the lip keeps crashing where a wide piece of the crest lands at once (`lipSections`, from the same `crestJitter` as the picture), over a roar that surges with them and fizzles out at the beach (`surfHeard`).
+- After the first crash the lip keeps crashing where a wide piece of the crest lands at once (`lipSections`, from the same `crestJitter` as the picture), over a roar that surges with them and fizzles out at the beach (`surfHeard`). The moments are random, never a beat: about one softer repeat on a 1 m wave, each quieter than the last on small ones, five or six from 10 m up (Antti, 23 December 2026). The waves come unevenly too, so a wave's time is `surfStart(p, i)`, never `i * p.everyS`.
 
 ## Just landed: no gaps, a clean crest, and wind that stays put (waiting for Antti's check in Safari)
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SURF_SPOTS, placeSurf, roadAt, roadFrom, surfAt, surfCeiling, surfCut, surfWaves } from './surf.js';
+import { SURF_SPOTS, placeSurf, roadAt, roadFrom, surfAt, surfCeiling, surfCut, surfStart, surfWaves } from './surf.js';
 import { boardAxes, createPump, createWaveRide, leanAxes, waveSurface } from './waveRide.js';
 
 const DT = 1 / 60;
@@ -13,7 +13,7 @@ function setOut({ h = 3.2, T, u, kmh, deg }) {
   const s0 = 60 * p.slow;
   const base = Math.atan2(p.dy, p.dx);
   const sea = { place: p, ppm: 1, swellAt: () => 0, heightAt: (x, y) => surfAt(p, sea.waves, x, y, {}, true)?.h || 0 };
-  const me = { t: T * p.slow + s0 / p.peel, ms: kmh / 3.6, hd: base + deg * Math.PI / 180, base, p, sea, seen: [] };
+  const me = { t: surfStart(p, 0) + T * p.slow + s0 / p.peel, ms: kmh / 3.6, hd: base + deg * Math.PI / 180, base, p, sea, seen: [] };
   sea.waves = surfWaves(p, me.t);
   const w = sea.waves.find(v => v.i === 0);
   const a = p.speed * w.t - s0 * s0 / (1400 * p.wide) + u * w.h;
@@ -222,13 +222,24 @@ function overTheTop(h, kmh, frames = 360) {
 }
 
 test('nothing jumps where a wave begins or ends', () => {
+  const step = (run, i) => Math.abs(run[i].go - run[i - 1].go);
   for (const [h, kmh] of [[1.5, 33], [3.2, 33], [3.2, 28], [6, 40]]) {
-    const run = overTheTop(h, kmh);
+    // Long enough to meet the next waves too, which come at uneven times.
+    const run = overTheTop(h, kmh, 1500);
     assert.ok(run.some(f => f.mode === 'face') && run.some(f => f.mode === 'off'), `${h} m`);
+    for (let i = 2; i < run.length; i++) assert.ok(step(run, i) < 0.35, `${h} m, frame ${i}: ${run[i - 1].go} to ${run[i].go} m/s`);
+  }
+  // Fast over a small wave, one frame can carry the board past the end of its shape.
+  let ends = 0;
+  for (const [h, kmh] of [[1, 45], [1.5, 41], [3.2, 50]]) {
+    const run = overTheTop(h, kmh, 1500);
     for (let i = 2; i < run.length; i++) {
-      assert.ok(Math.abs(run[i].go - run[i - 1].go) < 0.35, `${h} m, frame ${i}: ${run[i - 1].go} to ${run[i].go} m/s`);
+      if (run[i].mode !== 'off' && run[i - 1].mode !== 'off') continue;
+      if (run[i].mode !== run[i - 1].mode) ends++;
+      assert.ok(step(run, i) < 0.35, `${h} m, frame ${i}: ${run[i - 1].go} to ${run[i].go} m/s`);
     }
   }
+  assert.ok(ends > 5, `${ends}`);
 });
 
 test('a board keeps its way over a crest', () => {

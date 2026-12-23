@@ -299,7 +299,10 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     s.across += o.ms * at.sin * dt;
     at = waveSurface(p, w, s.across, s.road, s.back, o.heading, tune);
     if (!at || at.u > SURF_OFF[1] * at.h || at.u < SURF_OFF[0] * at.h) {
-      const out = at ? { x: at.x, y: at.y } : null;
+      // The section's shape ends just past here, and a fast board can be over
+      // the end within the frame: it goes the whole way all the same.
+      const past = at && s.back ? (s.road - at.u) * sea.ppm : 0;
+      const out = at ? { x: at.x + p.dx * past, y: at.y + p.dy * past } : null;
       Object.assign(s, { mode: 'off', at: null, last: null, gap: 0, gapV: 0 });
       return out;
     }

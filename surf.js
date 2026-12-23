@@ -270,13 +270,26 @@ export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
   };
 }
 
+const noise = v => { const n = Math.sin(v * 127.1) * 43758.5453; return n - Math.floor(n); };
+
+/**
+ * When wave `i` throws, seconds. The sea is no clock: a wave comes up to 15% of
+ * the time between two early or late, but never so near the last that they overlap.
+ */
+export function surfStart(p, i) {
+  const room = 1 - 17.5 * p.heightM / (p.everyS * p.speed);
+  return (i + Math.max(0, Math.min(0.15, room / 2)) * (2 * noise(i * 3.17 + 0.6) - 1)) * p.everyS;
+}
+
 /** The waves on the water now: seconds since each one broke, and its height. */
 export function surfWaves(p, time) {
   const out = [];
   const endS = p.runM / p.speed;
   const last = endS + p.layS;
-  for (let i = Math.ceil((time - last) / p.everyS); i * p.everyS - time < p.comeS; i++) {
-    const t = time - i * p.everyS;
+  // Each comes a little before or after its turn (surfStart), so look one further.
+  for (let i = Math.ceil((time - last) / p.everyS) - 1; (i - 1) * p.everyS - time < p.comeS; i++) {
+    const t = time - surfStart(p, i);
+    if (t > last || t <= -p.comeS) continue;
     // Sets: no two waves quite the same.
     const full = p.heightM * (0.9 + 0.1 * Math.sin(i * 2.4));
     const h = full * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
@@ -289,14 +302,17 @@ export function surfWaves(p, time) {
 export const SOUND_MS = 343;
 // A heavy section is where the crest's lumps (crestJitter) make a wide piece of
 // lip land nearly at once. Looked for in steps of LIP_STEP, landing within LIP_WIN.
+// The lumps come at even distances, so when to listen for one is left to chance.
 const LIP_STEP = 0.25;
 const LIP_WIN = 0.35;
-const noise = v => { const n = Math.sin(v * 127.1) * 43758.5453; return n - Math.floor(n); };
 
 /**
  * The crashes of one wave's lip as it breaks along the crest, in time order:
  * { t, s, way, part }, seconds after it throws and metres to the side of the
  * peak. The first, at the peak, has part 1. Worked out once per wave.
+ *
+ * What follows it comes at random moments. A small wave has one or two more,
+ * each softer than the last; a big one goes on pounding (Antti, 23 December 2026).
  */
 export function lipSections(p, i) {
   p.lips ??= new Map();
@@ -307,7 +323,7 @@ export function lipSections(p, i) {
   const step = LIP_STEP * p.slow * p.slow;
   const win = LIP_WIN * p.slow / 2;
   const n = Math.floor(SIDE_M[1] * 0.9 * p.wide / step);
-  for (const way of [-1, 1]) {
+  const sides = [-1, 1].map(way => {
     const land = Float32Array.from({ length: n }, (_, k) =>
       crestS(k * step, ROUND_M * p.wide) / p.peel + first - crestJitter(k * step, way, { i }, p.slow) * p.slow);
     const wide = Array.from(land, (t, k) => {
@@ -315,17 +331,33 @@ export function lipSections(p, i) {
       for (let j = Math.max(0, k - 20); j < Math.min(n, k + 20); j++) if (Math.abs(land[j] - t) < win) c++;
       return c;
     });
-    let last = first;
-    for (let k = 1; k < n; k++) {
-      let most = true;
-      for (let j = Math.max(0, k - 14); most && j < Math.min(n, k + 14); j++) if (wide[j] > wide[k] || (wide[j] === wide[k] && j < k)) most = false;
-      // Not on top of the first one, and the lighter ones only when it has been quiet.
-      if (!most || land[k] < first + 1.2 * Math.sqrt(p.slow)) continue;
-      const heavy = noise(i * 7.3 + k * 0.37 + way);
-      if (heavy < 0.75 && land[k] - last < 5.5) continue;
-      last = land[k];
-      out.push({ t: land[k], s: k * step, way, part: 0.35 + 0.4 * heavy });
+    return { way, land, wide };
+  });
+  // 0 for a 1 m wave, 1 from 8 m.
+  const big = Math.max(0, Math.min(1, Math.log(p.heightM) / Math.log(8)));
+  const until = Math.min(p.runM / p.speed, 18 * Math.sqrt(p.slow));
+  const from = first + 1.2 * Math.sqrt(p.slow);
+  const mean = (until - from) / (1 + 4.5 * big);
+  const keep = mix(0.5, 1, big);
+  const dice = k => noise(i * 7.31 + k * 1.913 + 0.4);
+  let t = from;
+  let last = 1;
+  for (let k = 1; k < 40; k++) {
+    // Now two close together, now a long pause.
+    t += mean * Math.min(3, 0.2 + 0.8 * -Math.log(1 - 0.98 * dice(4 * k)));
+    if (t > until) break;
+    const side = sides[dice(4 * k + 1) < 0.5 ? 0 : 1];
+    // The widest piece of lip that lands about then.
+    let at = -1;
+    for (let j = 1; j < n; j++) {
+      if (Math.abs(side.land[j] - t) < 0.5 * p.slow && (at < 0 || side.wide[j] > side.wide[at])) at = j;
     }
+    if (at < 0 || out.some(o => Math.abs(o.t - side.land[at]) < 0.4)) continue;
+    let part = mix(0.6, 0.3 + 0.55 * dice(4 * k + 2), big) * keep ** k;
+    if (big < 0.7) part = Math.min(part, 0.9 * last);
+    if (part < 0.06) break;
+    last = part;
+    out.push({ t: side.land[at], s: at * step, way: side.way, part });
   }
   out.sort((a, b) => a.t - b.t);
   if (p.lips.size > 12) p.lips.delete(p.lips.keys().next().value);
@@ -340,9 +372,9 @@ export function lipSections(p, i) {
 export function surfLandings(p, from, to) {
   const out = [];
   const longest = p.runM / p.speed + p.layS;
-  for (let i = Math.floor((from - longest) / p.everyS); i * p.everyS <= to; i++) {
+  for (let i = Math.floor((from - longest) / p.everyS) - 1; (i - 1) * p.everyS <= to; i++) {
     for (const lip of lipSections(p, i)) {
-      const t = i * p.everyS + lip.t;
+      const t = surfStart(p, i) + lip.t;
       if (t <= from || t > to) continue;
       const w = surfWaves(p, t).find(v => v.i === i);
       if (!w) continue;
