@@ -195,6 +195,7 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - Supertubos is on the globe as "Peniche - Supertubos (surf)", from `surf-spots.json`, not from the live track board. No buoys, no laps.
 - `surf.js` makes the wave once as a table. The drawing and the ride both read it, so change the shape there and nowhere else.
 - The wave is shaded by the sea's own `waterFace` (`chaseWater.js`), so it has no edge. A change to the water's look goes there and reaches both. Under the break lies a reef (`reef.js`), seen bent through the water.
+- The crest is uneven, the offshore wind blows spray off it, and the lip lands in a burst. The crest's lumps are written twice, in the shader and in `surfAt`: change both.
 - The wave carries the board with the motor off. The clock counts seconds in the tube. `?surf=1` to `?surf=8` sets the height in metres; it is 3.2 m without.
 - `node --check` passes some broken module files. Check a copy named `.mjs`.
 

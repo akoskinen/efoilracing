@@ -36,7 +36,7 @@ const PEEL = 5.5;
 export const SURF_LIMITS = [1, 8];
 
 // The rows of a section: back, lip, under the lip, wall, front.
-const PART = [22, 14, 13, 28, 15];
+const PART = [22, 14, 13, 28, 22];
 export const SURF_Q = PART.reduce((a, b) => a + b, 1);
 const FROM = PART.map((_, i) => PART.slice(0, i).reduce((a, b) => a + b, 0));
 export const SURF_T = 256;
@@ -69,6 +69,7 @@ function section(T) {
   const froth = smooth(SHUT_S[0] - 0.5, SHUT_S[0] + 0.45, T);
   const back = mix(4.2, 2.5, steep);
   const landed = smooth(FALL_S * 0.9, FALL_S * 1.5, T);
+  const burst = smooth(FALL_S * 0.95, FALL_S * 1.35, T) * mix(0.27, 0.17, smooth(FALL_S * 1.3, 2.5, T));
   const rootZ = top - 0.17 * lip;
   const p1 = [mix(0.42 * face, -0.62, steep), mix(top, top * 0.52, steep)];
   const p2 = [mix(0.55 * face, 0.0, steep), -deep];
@@ -125,8 +126,11 @@ function section(T) {
     const f = i / PART[4];
     const run = 6 * Math.pow(f, 1.6);
     const u = face + run;
-    const hit = landed * Math.exp(-(((u - REACH) / 0.55) ** 2));
-    add(u, -deep * (1 - smooth(0, 5, run)), hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, 0.95 + run);
+    // Where the lip lands the water goes up in a heap and is pushed ahead.
+    const out_ = u - REACH - 0.2 - 0.35 * smooth(FALL_S, 2.6, T);
+    const heap = burst * Math.exp(-((out_ / (out_ < 0 ? 0.24 : 0.36)) ** 2));
+    const hit = landed * Math.exp(-((out_ / (out_ < 0 ? 0.45 : 0.75)) ** 2));
+    add(u, -deep * (1 - smooth(0, 5, run)) + heap, hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, 0.95 + run);
   }
   return soften(out, T < 0.4 ? mix(0.2, 0.05, smooth(-1.6, 0.4, T)) : mix(0.05, 0.16, shut));
 }
@@ -241,6 +245,30 @@ const ROUND_M = 3;
 const SIDE_M = [150, 290];
 const crestS = s => Math.sqrt(s * s + ROUND_M * ROUND_M) - ROUND_M;
 
+/**
+ * A crest is never a line. The sea it has lifted is lumpy, so it is higher
+ * here and lower there (crestRough, about -1..1) and throws a little early or
+ * late (crestJitter, seconds). `slow` stretches the lumps with the wave, and
+ * the fine ones fade away from the lip, where the mesh is too coarse for them.
+ * CREST_GLSL is the same sums, so the board stays on the water that is drawn.
+ */
+const near = (s, w, slow) => Math.abs(s - Math.max(0, w.t) * PEEL * slow) / slow;
+export function crestRough(s, side, w, slow) {
+  const x = s / slow;
+  const n = w.i * 1.37 % 6.2832 + side * 2.1;
+  const d = near(s, w, slow);
+  return Math.min(1, x / 8) * (0.50 * Math.sin(x * 0.71 + n * 1.7 + 1.1 * Math.sin(x * 0.19 + n))
+    + 0.32 * Math.sin(x * 1.93 + n * 2.9 + w.t * 1.1 + 0.8 * Math.sin(x * 0.53)) * (1 - smooth(22, 50, d))
+    + 0.22 * Math.sin(x * 4.3 + n - w.t * 1.9 + 1.3 * Math.sin(x * 0.9)) * (1 - smooth(6, 16, d)));
+}
+export function crestJitter(s, side, w, slow) {
+  const x = s / slow;
+  const n = w.i * 1.37 % 6.2832 + side * 2.1;
+  return Math.min(1, x / 8) * (0.13 * Math.sin(x * 0.67 + n * 2.3 + 0.9 * Math.sin(x * 0.23 + n)) + 0.05 * Math.sin(x * 1.71 + n * 1.1));
+}
+const ROUGH = 0.075;
+const roughHere = (z, T) => ROUGH * smooth(0.45, 0.95, z) * smooth(-9, -2, T);
+
 const probe = { u: 0, z: 0 };
 
 /** The water a board would be on, on one section: the lowest there is. */
@@ -291,7 +319,9 @@ export function surfAt(p, waves, x, y, out = {}) {
   const rx = (x - p.x) / p.ppm;
   const ry = (y - p.y) / p.ppm;
   const along = rx * p.dx + ry * p.dy;
-  const s = Math.abs(-rx * p.dy + ry * p.dx);
+  const across = -rx * p.dy + ry * p.dx;
+  const s = Math.abs(across);
+  const way = across < 0 ? -1 : 1;
   if (s > SIDE_M[1]) return null;
   const round = crestS(s);
   const side = 1 - smooth(SIDE_M[0], SIDE_M[1], s);
@@ -300,9 +330,9 @@ export function surfAt(p, waves, x, y, out = {}) {
     if (h < 0.03) continue;
     const u = (along - p.speed * w.t + s * s / (2 * BEND_M)) / h;
     if (u < -9 || u > 8) continue;
-    const T = (w.t - round / p.peel) / p.slow;
+    const T = (w.t - round / p.peel) / p.slow + crestJitter(s, way, w, p.slow);
     const r = lowest(T, u);
-    out.h = r.z * h;
+    out.h = (r.z + crestRough(s, way, w, p.slow) * roughHere(r.z, T)) * h;
     out.foam = r.foam;
     out.T = T;
     out.u = u * h;
@@ -323,6 +353,7 @@ uniform sampler2D u_surfFace;
 uniform vec4 u_surfPlace;  // peak from the eye (world px), the way it travels
 uniform vec4 u_surfWave;   // seconds since it broke, height, speed, peel
 uniform float u_surfSlow;
+uniform float u_surfSeed;
 uniform float u_ppm;
 float surfRow(float T) {
   return clamp((T - ${f(T0)}) / ${f(T_STEP)}, 0.0, ${f(SURF_T - 1.01)});
@@ -352,11 +383,29 @@ vec2 surfFace(float q, float T) {
   float k0 = floor(k);
   return normalize(mix(surfFace1(q, k0), surfFace1(q, k0 + 1.0), k - k0) + vec2(0.0, 1e-5));
 }
-float surfTime(float s) {
-  return (u_surfWave.x - (sqrt(s * s + ${f(ROUND_M * ROUND_M)}) - ${f(ROUND_M)}) / u_surfWave.w) / u_surfSlow;
+float crestRough(float s, float side, float t) {
+  float x = s / u_surfSlow;
+  float n = u_surfSeed + side * 2.1;
+  float d = abs(s - max(t, 0.0) * u_surfWave.w) / u_surfSlow;
+  return min(1.0, x / 8.0) * (0.50 * sin(x * 0.71 + n * 1.7 + 1.1 * sin(x * 0.19 + n))
+    + 0.32 * sin(x * 1.93 + n * 2.9 + t * 1.1 + 0.8 * sin(x * 0.53)) * (1.0 - smoothstep(22.0, 50.0, d))
+    + 0.22 * sin(x * 4.3 + n - t * 1.9 + 1.3 * sin(x * 0.9)) * (1.0 - smoothstep(6.0, 16.0, d)));
+}
+float surfTimeAt(float s, float side, float t) {
+  float x = s / u_surfSlow;
+  float n = u_surfSeed + side * 2.1;
+  return (t - (sqrt(s * s + ${f(ROUND_M * ROUND_M)}) - ${f(ROUND_M)}) / u_surfWave.w) / u_surfSlow
+    + min(1.0, x / 8.0) * (0.13 * sin(x * 0.67 + n * 2.3 + 0.9 * sin(x * 0.23 + n)) + 0.05 * sin(x * 1.71 + n * 1.1));
 }
 float surfHeight(float s) {
   return u_surfWave.y * (1.0 - smoothstep(${f(SIDE_M[0])}, ${f(SIDE_M[1])}, s));
+}
+// Metres ahead of the crest and up, with the lumps of the crest.
+vec2 surfPoint(float q, float s, float side, float t) {
+  float T = surfTimeAt(s, side, t);
+  vec2 p = surfShape(q, T);
+  p.y += crestRough(s, side, t) * ${f(ROUGH)} * smoothstep(0.45, 0.95, p.y) * smoothstep(-9.0, -2.0, T);
+  return p * surfHeight(s);
 }
 // Metres from the peak, up in z: across the crest and s along it.
 vec3 surfWorld(float side, float s, float ahead, float up) {
@@ -398,25 +447,36 @@ float bump(vec2 p) {
   w = w * w * (3.0 - 2.0 * w);
   return mix(mix(hash1(i), hash1(i + vec2(1.0, 0.0)), w.x), mix(hash1(i + vec2(0.0, 1.0)), hash1(i + vec2(1.0, 1.0)), w.x), w.y);
 }
+float lumps(float s, float q, float t) {
+  vec2 at = vec2(s * 0.75, q * 0.24 + t * 1.9);
+  return bump(at) * 0.6 + bump(at * 2.3 + 5.0) * 0.4;
+}
 void main() {
   float q = a_surf.x;
   // Columns crowd round the throwing lip and travel with it.
   float lipS = max(u_surfWave.x * u_surfWave.w, 0.0);
   float s = a_surf.y < 0.0 ? lipS * (1.0 - pow(-a_surf.y, 1.7)) : lipS + 300.0 * pow(a_surf.y, 2.2);
-  float T = surfTime(s);
+  float t = u_surfWave.x;
+  float T = surfTimeAt(s, a_surf.z, t);
   float h = surfHeight(s);
-  vec2 p = surfShape(q, T) * h;
+  vec2 p = surfPoint(q, s, a_surf.z, t);
   vec4 look = surfLook(q, T);
   vec2 n = surfFace(q, T);
   float ds = 0.4;
-  vec2 p2 = surfShape(q, surfTime(s + ds)) * surfHeight(s + ds);
+  vec2 p2 = surfPoint(q, s + ds, a_surf.z, t);
   vec2 along = (p2 - p) / ds + vec2(-s / ${f(BEND_M)}, 0.0);
   float ns = -dot(n, along) * a_surf.z;
-  // White water heaves.
+  // White water heaves, and boils where the lip lands.
   float heap = smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[1])}, T);
-  if (heap > 0.0 && q > ${f(FROM[1] * 0.5)} && q < ${f(FROM[4] + PART[4] * 0.3)}) {
-    vec2 at = vec2(s * 0.55, q * 0.2 + u_surfWave.x * 2.2);
-    p += n * (bump(at) + 0.5 * bump(at * 2.3) - 0.72) * heap * h * 0.34;
+  float boil = smoothstep(${f(FALL_S)}, ${f(FALL_S * 1.4)}, T) * mix(1.0, 0.5, smoothstep(${f(FALL_S * 1.5)}, 2.5, T)) * (1.0 - heap)
+    * smoothstep(${f(FROM[4] - 1)}, ${f(FROM[4] + 3)}, q) * (1.0 - smoothstep(${f(FROM[4] + 9)}, ${f(FROM[4] + 13)}, q));
+  heap *= smoothstep(${f(FROM[1] * 0.35)}, ${f(FROM[1] * 0.8)}, q) * (1.0 - smoothstep(${f(FROM[4] + PART[4] * 0.15)}, ${f(FROM[4] + PART[4] * 0.4)}, q));
+  float wild = max(heap * 0.36, boil * 0.26) * h;
+  if (wild > 0.0) {
+    float d0 = lumps(s, q, t);
+    p += n * (d0 - 0.4) * wild;
+    ns -= (lumps(s + 0.3, q, t) - d0) / 0.3 * wild * a_surf.z;
+    n -= vec2(n.y, -n.x) * (lumps(s, q + 0.6, t) - d0) / (0.6 * 0.09 * h) * wild * 0.7;
   }
   vec2 way = u_surfPlace.zw;
   vec3 m = surfWorld(a_surf.z, s, p.x, p.y);
@@ -461,8 +521,10 @@ void main() {
   float tip = abs(v_row.x - ${f(FROM[2])});
   float thrown = smoothstep(0.1, 0.7, v_on.z) * (1.0 - smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[0] + 0.8)}, v_on.z));
   float torn = waveNoise(vec2(on.x * 1.7, v_on.z * 2.0)) * 0.5 + waveNoise(vec2(on.x * 6.0, on.y * 6.0 + u_time * 3.0)) * 0.5;
+  float froth = smoothstep(${f(FROM[4] - 2)}, ${f(FROM[4] + 2)}, v_row.x) * smoothstep(0.10, 0.34, v_row.y / v_on.w) * (1.0 - smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[1])}, v_on.z));
   float whole = smoothstep(-0.2, 0.9, tip - 1.9 * thrown * smoothstep(0.35, 0.9, torn));
   whole = mix(1.0, whole, thrown);
+  whole *= 1.0 - froth * smoothstep(0.30, 0.62, waveNoise(on * vec2(3.0, 3.0) + vec2(0.0, u_time * 3.0)) * 0.6 + waveNoise(on * 8.0 - vec2(0.0, u_time * 5.0)) * 0.4);
   if (whole < 0.03) discard;
   vec3 view = normalize(v_rel);
   vec3 n0 = normalize(v_n);
@@ -482,78 +544,154 @@ void main() {
   water.rgb *= 1.0 + (line_ - 0.5) * 0.42 * smoothstep(0.1, 0.7, 1.0 - n0.z) * exp(-distM / 60.0);
   vec3 c = mix(water.rgb, vec3(0.045, 0.23, 0.23), inside);
   // Foam: solid where the wave has broken, lace as it thins.
-  vec2 g = on * 0.9 + vec2(0.0, v_on.z > ${f(SHUT_S[0])} ? u_time * 1.2 : u_time * 0.5);
+  vec2 g = on * 0.9 + vec2(0.0, u_time * 0.8);
   float lace = foamLace(g);
+  // Before it throws the crest feathers: white strings where the wind catches it.
+  float top_ = max(max(${f(FROM[1])} - v_row.x, v_row.x - ${f(FROM[3])}), 0.0);
+  float strings = waveNoise(vec2(on.x * 1.3, u_time * 0.7)) * 0.55 + waveNoise(vec2(on.x * 5.0, on.y * 1.6 + u_time * 2.0)) * 0.45;
+  float feather = smoothstep(-1.9, -0.1, v_on.z) * (1.0 - smoothstep(0.4, 1.2, v_on.z)) * smoothstep(0.30, 0.75, strings + 0.25 - top_ * 0.16);
   float foam = smoothstep(0.46, 0.96, v_look.x * 0.95 + lace * 0.62 * smoothstep(0.0, 0.25, v_look.x));
+  foam = max(foam, 0.85 * feather);
   // Lit as the lumps it is made of.
-  float lump = (foamLace(g + vec2(0.16, 0.22)) - lace) * exp(-distM / 45.0);
-  vec3 white = vec3(0.95, 0.98, 1.0) * clamp(0.80 + 0.26 * (dot(dot(view, n0) > 0.0 ? -n0 : n0, SUN) - 0.4) - 0.8 * lump, 0.5, 1.1) * (1.0 - 0.3 * v_look.z);
+  float lump = (foamLace(g * 1.6 + vec2(0.16, 0.22)) - foamLace(g * 1.6)) * exp(-distM / 45.0);
+  vec3 white = vec3(0.95, 0.98, 1.0) * clamp(0.80 + 0.26 * (dot(dot(view, n0) > 0.0 ? -n0 : n0, SUN) - 0.4) - 1.0 * lump, 0.5, 1.1) * (1.0 - 0.3 * v_look.z);
   c = mix(c, white, foam);
+  // White water has no outline: seen edge-on it is only spray.
+  float shred = waveNoise(on * 2.6 + vec2(0.0, u_time * 2.2)) * 0.55 + waveNoise(on * 7.0 - vec2(0.0, u_time * 3.4)) * 0.45;
+  float sheer = smoothstep(0.0, 0.42, abs(dot(view, n0)) + 0.16 - 0.34 * shred);
+  whole *= mix(1.0, sheer, foam * smoothstep(${f(FALL_S)}, ${f(FALL_S + 0.4)}, v_on.z));
   c = mix(c, WASH, u_dim);
   c = mix(c, HAZE, hazeAmount(distM));
   gl_FragColor = vec4(c, v_look.w * water.a * whole);
 }
 `;
 
-// Spray torn off the lip, and the splash where it lands. Each drop's whole
-// flight is worked out here from its number.
-const DROPS = 900;
+// What flies: drops and mist the wind tears off the crest, and the burst
+// where the lip lands. Each one's whole flight is worked out here from its
+// number: thrown, slowed by the air, and carried off by the offshore wind.
+const DROPS = 6000;
+const WIND = 5;
+// Kinds, by the last random number: lip drops, lip mist, burst drops, burst clouds.
+const KIND = [0.28, 0.54, 0.78];
 export const DROP_VERT = `
 attribute vec4 a_drop; // side, and three random numbers
 ${SURF_POINT}
 ${CAMERA}
 uniform float u_px;
 varying float v_a;
+varying vec4 v_puff;  // how it is stretched on screen, how soft, its own number
 float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   gl_PointSize = 1.0;
   v_a = 0.0;
-  float life = 0.9 + 0.9 * a_drop.w;
-  float turn = u_surfWave.x / life + a_drop.y;
+  v_puff = vec4(1.0, 0.0, 0.0, 0.0);
+  float kind = a_drop.w;
+  bool burst = kind > ${f(KIND[1])};
+  bool cloud = burst ? kind > ${f(KIND[2])} : kind > ${f(KIND[0])};
+  float big = sqrt(u_surfWave.y / ${f(REF_H)});
+  float life = (burst ? (cloud ? 1.1 : 1.5) : (cloud ? 1.0 : 1.2)) * (0.7 + 0.6 * a_drop.z) * big;
+  float turn = (u_surfWave.x + 60.0) / life + a_drop.y;
   float age = fract(turn) * life;
   float round_ = floor(turn);
   float born = u_surfWave.x - age;
-  if (born < 0.0) return;
   float pick = rnd(vec2(round_, a_drop.z * 91.7));
-  bool splash = a_drop.w > 0.45;
-  // Where on the crest it left, counted from the lip at that moment.
-  float T = splash ? ${f(FALL_S)} + pick * 2.6 : pick * 1.6;
-  float s = born * u_surfWave.w - T * u_surfSlow * u_surfWave.w;
+  float a = rnd(vec2(a_drop.z, round_ + 3.1));
+  float b = rnd(vec2(a_drop.y, round_ + 7.7));
+  float c = rnd(vec2(a_drop.w, round_ + 1.9));
+  // Where on the crest it left: seconds from the throw there. Most of the
+  // burst comes as the lip lands.
+  // Some of it is what the rolling white water keeps throwing.
+  bool roll = burst && c > 0.70;
+  float T = roll ? 2.2 + pick * 7.0 : burst ? ${f(FALL_S)} + pick * pick * pick * 2.4 : -1.3 + 2.7 * pick;
+  float s = (born - T * u_surfSlow) * u_surfWave.w;
   if (s < 0.0) return;
   float h = surfHeight(s);
   if (h < 0.6) return;
-  float a = rnd(vec2(a_drop.z, round_ + 3.1));
-  float b = rnd(vec2(a_drop.y, round_ + 7.7));
-  float big = sqrt(h / ${f(REF_H)});
-  vec2 from = splash ? vec2(${f(REACH)} * h, 0.0) : surfShape(${f(FROM[1] + 1)} + ${f(PART[1] * 0.5)} * a, T) * h;
-  // The offshore wind blows it back over the wave.
-  vec2 v = splash ? vec2(1.5 + 4.0 * a, 2.0 + 5.0 * b) * big : vec2(-1.0 - 3.0 * a, 1.2 + 2.2 * b) * big;
-  float drag = splash ? 1.0 : 0.6;
-  vec2 at = from + v * age - vec2(0.0, 0.5 * 9.81 * drag * age * age);
-  if (at.y < 0.0) return;
-  vec3 m = surfWorld(a_drop.x, s, at.x + (splash ? -u_surfWave.z * age * 0.35 : 0.0), at.y);
+  T = surfTimeAt(s, a_drop.x, born);
+  float tip = crestRough(s, a_drop.x, born);
+  vec2 from;
+  vec2 v;
+  float tau;
+  float much;
+  float rise = 0.0;
+  if (burst) {
+    // It goes up in jets, not as a curtain.
+    float cell = floor(s / (0.9 * big));
+    float jet = rnd(vec2(cell, u_surfSeed)) * 0.75 + 0.25 * rnd(vec2(cell, floor(born * 3.0)));
+    float fresh = roll ? 0.0 : exp(-(T - ${f(FALL_S)}) * 0.9);
+    float hard = (0.45 + 0.55 * jet) * (roll ? 0.42 : 0.5 + 0.5 * fresh);
+    from = roll ? vec2(1.0 - 1.5 * a, 0.16 + 0.16 * a) * h : vec2(${f(REACH)} + 0.15 + 0.75 * c, 0.10 + 0.16 * a) * h;
+    v = vec2(1.2 + 6.5 * a, (cloud ? 4.5 : 4.5) + (cloud ? 9.0 : 9.5) * b * (1.0 - 0.35 * a)) * hard * big;
+    tau = cloud ? 0.45 : 0.9;
+    much = roll ? 0.7 : (0.35 + 0.65 * fresh) * (0.5 + 0.5 * jet);
+  } else {
+    // Off the crest, and once it throws, off the edge of the lip.
+    float thrown = smoothstep(0.0, 0.3, T);
+    from = surfPoint(${f(FROM[1])} + ${f(PART[1])} * thrown * (0.35 + 0.65 * c), s, a_drop.x, born) + vec2(0.0, 0.03 * h);
+    v = vec2(0.5 - 1.5 * a, 0.8 + 2.6 * b) * big;
+    tau = cloud ? 0.13 : 0.12 + 0.35 * a * a;
+    // The wind climbs the face and leaves over the top.
+    rise = (cloud ? 3.4 : 2.8) * (0.55 + 0.6 * b) * big;
+    much = smoothstep(-1.3, -0.3, T) * (1.0 - 0.6 * smoothstep(0.6, 1.5, T))
+      * smoothstep(-0.55, 0.45, tip + 0.4 * sin(born * 1.9 + s * 0.21));
+  }
+  float flown = tau * (1.0 - exp(-age / tau));
+  vec2 at = from + v * flown + vec2(-(u_surfWave.z + ${f(WIND)}) * (burst ? 0.12 : 1.0), -9.81 * tau) * (age - flown);
+  at.y += rise * (1.0 - exp(-1.6 * age)) / 1.6;
+  if (at.y < -0.1) return;
+  vec3 m = surfWorld(a_drop.x, s, at.x, at.y);
   vec3 d = vec3(m.xy * u_ppm + u_surfPlace.xy, m.z * u_ppm - u_eyeZ);
   gl_Position = eyeSee(d);
   float vd = max(gl_Position.w, 1.0);
-  float size = (splash ? 0.16 : 0.10) * (0.6 + a) * (1.0 + 2.6 * age) * big;
-  gl_PointSize = clamp(size * u_ppm * u_px / vd, 1.0, 60.0);
-  v_a = (1.0 - age / life) * (splash ? 0.55 : 0.4) * smoothstep(0.6, 1.5, h);
+  float size = cloud ? (burst ? 0.62 : 0.52) * (0.6 + 0.8 * c) * (1.0 + 2.0 * age) * big : 0.04 + 0.085 * c * c * big;
+  float px = size * u_ppm * u_px / vd;
+  // Mist is drawn out along the wind.
+  vec4 there = eyeSee(d - vec3(u_surfPlace.zw * u_ppm * 0.5, -0.12 * u_ppm));
+  vec2 way = (there.xy / max(there.w, 1.0) - gl_Position.xy / vd) * u_view;
+  float len = length(way);
+  if (cloud && !burst) {
+    v_puff.xy = len > 0.01 ? way / len : vec2(1.0, 0.0);
+    px *= 2.0;
+  }
+  v_puff.z = cloud ? (burst ? 0.5 : 1.0) : 0.0;
+  v_puff.w = c + round_ * 0.37;
+  gl_PointSize = clamp(px, 1.0, 130.0);
+  float far = vd / u_ppm;
+  v_a = much * smoothstep(0.0, 0.08, age) * pow(1.0 - age / life, cloud ? 1.3 : 0.6)
+    * (cloud ? (burst ? 0.80 : 0.62) : 0.9) * min(px, 1.0) * smoothstep(0.6, 1.5, h) * smoothstep(0.8, 3.0, far);
 }
 `;
 export const DROP_FRAG = `
-precision mediump float;
+precision highp float;
 varying float v_a;
+varying vec4 v_puff;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float puff(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
+}
 void main() {
-  float d = length(gl_PointCoord - 0.5) * 2.0;
-  float a = v_a * (1.0 - smoothstep(0.1, 1.0, d));
+  vec2 g = vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y) * 2.0 - 1.0;
+  float a = v_a;
+  float light = 0.97;
+  if (v_puff.z > 0.75) {
+    vec2 w = vec2(dot(g, v_puff.xy), dot(g, vec2(-v_puff.y, v_puff.x)) * 2.8);
+    a *= (1.0 - smoothstep(0.0, 1.0, length(w))) * (0.35 + 1.1 * puff(vec2(w.x * 2.0, w.y * 3.5) + v_puff.w * 19.0));
+  } else if (v_puff.z > 0.25) {
+    float n = puff(g * 2.6 + v_puff.w * 23.0) * 0.6 + puff(g * 6.0 + v_puff.w * 41.0) * 0.4;
+    a *= smoothstep(0.0, 0.55, 1.0 - length(g) - 0.75 * n + 0.28);
+    light = 0.80 + 0.22 * g.y + 0.12 * n;
+  } else a *= 1.0 - smoothstep(0.35, 1.0, length(g));
   if (a < 0.01) discard;
-  gl_FragColor = vec4(0.95, 0.97, 0.99, a);
+  gl_FragColor = vec4(vec3(0.96, 0.985, 1.0) * min(light, 1.0), min(a, 1.0));
 }
 `;
 
-const BROKEN = 66;
-const AHEAD = 58;
+const BROKEN = 80;
+const AHEAD = 108;
 
 /** The surf in the ground renderer's context. `link` builds a program. */
 export function createSurfGpu(gl, link) {
@@ -613,6 +751,8 @@ export function createSurfGpu(gl, link) {
       }
     }
   }
+  // A phone gets half the spray.
+  const flying = globalThis.matchMedia?.('(pointer: coarse)').matches ? DROPS / 2 : DROPS;
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const cloud = new Float32Array(DROPS * 4);
@@ -654,7 +794,10 @@ export function createSurfGpu(gl, link) {
         gl.uniform4f(loc('u_surfPlace'), place.x - camera.eyeX, place.y - camera.eyeY, place.dx, place.dy);
         return loc;
       };
-      const wave = (loc, w) => gl.uniform4f(loc('u_surfWave'), w.t, w.h, place.speed, place.peel);
+      const wave = (loc, w) => {
+        gl.uniform4f(loc('u_surfWave'), w.t, w.h, place.speed, place.peel);
+        gl.uniform1f(loc('u_surfSeed'), w.i * 1.37 % 6.2832);
+      };
       gl.enable(gl.BLEND);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
       gl.enable(gl.DEPTH_TEST);
@@ -681,9 +824,9 @@ export function createSurfGpu(gl, link) {
       gl.enableVertexAttribArray(d);
       gl.vertexAttribPointer(d, 4, gl.FLOAT, false, 0, 0);
       for (const w of waves) {
-        if (w.t < 0) continue;
+        if (w.t < -1.5 * place.slow) continue;
         wave(loc, w);
-        gl.drawArrays(gl.POINTS, 0, DROPS);
+        gl.drawArrays(gl.POINTS, 0, flying);
       }
       gl.disableVertexAttribArray(d);
       gl.depthMask(true);

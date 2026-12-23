@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_LIMITS, SURF_SPOTS, placeSurf, surfAt, surfSpotNear, surfWaves } from './surf.js';
+import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -63,4 +63,31 @@ test('every surf spot has a place on the map that loads', () => {
     assert.ok(surfSpotNear(t.place.lat, t.place.lng), `${t.name} has waves`);
     assert.ok(venues.some(v => Math.abs(v.lat - t.place.lat) < 0.01 && Math.abs(v.lng - t.place.lng) < 0.01), `${t.name} is baked`);
   }
+});
+
+test('the crest is lumpy, but no cliff, and does not flicker', () => {
+  const p = place();
+  const waves = waveAt(p, 6);
+  const tops = [];
+  for (let s = 45; s <= 65; s += 0.5) tops.push(Math.max(...across(p, waves, s, -3, 3, 0.1).map(h => h.h)));
+  assert.ok(Math.max(...tops) - Math.min(...tops) > 0.15, 'uneven');
+  for (let i = 1; i < tops.length; i++) assert.ok(Math.abs(tops[i] - tops[i - 1]) < 0.25, `step at ${i}`);
+  for (let s = 0; s < 150; s += 0.7) {
+    const now = crestRough(s, 1, { i: 3, t: 6 }, 1);
+    assert.ok(Math.abs(now) <= 1.05);
+    assert.ok(Math.abs(crestRough(s, 1, { i: 3, t: 6 + 1 / 60 }, 1) - now) < 0.03);
+    // The lip still peels one way: no place throws before the one inside it.
+    const T = x => -x / 5.5 + crestJitter(x, 1, { i: 3 }, 1);
+    assert.ok(T(s + 0.7) < T(s) + 0.02);
+  }
+});
+
+test('the crest drawn is the crest ridden: the same sums in both', () => {
+  const src = readFileSync(new URL('./surf.js', import.meta.url), 'utf8');
+  const js = src.slice(src.indexOf('export function crestRough'), src.indexOf('const ROUGH'));
+  const nums = text => (text.match(/\d+\.\d+/g) || []).map(Number);
+  const gl = SURF_VERT.slice(SURF_VERT.indexOf('float crestRough'), SURF_VERT.indexOf('float surfHeight'));
+  // The wave's own number reaches the shader ready-made, as u_surfSeed.
+  const seed = [1.37, 6.2832];
+  for (const v of nums(js)) if (!seed.includes(v)) assert.ok(nums(gl).includes(v), `${v} is missing in the shader`);
 });
