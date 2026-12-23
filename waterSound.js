@@ -57,13 +57,19 @@ export function windInEars(kmh) {
  * The open sea, 0..1: `beach`, small breakers near the shore, and `swell`, the
  * sea itself. `shoreM` is how far the eye is from the shore, `share` how much of
  * the swell gets in there and `seaM` how high it is. `heightM` is the eye's.
+ * Swell makes its noise where it breaks, so out from the shore the water is calm
+ * and quiet however high it is. At a surf spot (`breaks`) the waves themselves are
+ * heard instead (surfHeard), and `lee` is how much one of them shuts out the land.
  */
-export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0 }) {
+export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0, lee = 0, breaks = false }) {
   const near = clamp01(1 - (heightM - 60) / 340);
   const big = clamp01(seaM / 2);
+  const open = 1 - 0.75 * lee;
+  const offM = Math.max(0, Math.abs(shoreM ?? 1e4) - 20);
+  const atShore = 0.12 + 0.88 * Math.exp(-offM / (breaks ? 70 : 160));
   return {
-    beach: shoreM === null ? 0 : near * Math.exp(-Math.max(0, Math.abs(shoreM) - 15) / 110) * (0.3 + 0.7 * clamp01(share)) * (0.55 + 0.45 * big),
-    swell: near * clamp01(share) * clamp01(0.15 + 0.22 * seaM)
+    beach: shoreM === null ? 0 : near * open * Math.exp(-Math.max(0, Math.abs(shoreM) - 15) / 110) * (0.3 + 0.7 * clamp01(share)) * (0.55 + 0.45 * big),
+    swell: near * open * atShore * clamp01(share) * clamp01(0.15 + 0.22 * seaM)
   };
 }
 
@@ -71,30 +77,34 @@ export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0 }) {
  * A lip `h` metres high hitting the water `distM` away. Close by it is loud and
  * sharp, as recorded. Far off it plays slower, down to 0.8, which makes it
  * heavier, and it stays loud enough to be felt (Antti, 23 December 2026).
+ * Behind the wave (`shut`, 0..1) only the thud comes through. `part` is 1 for the
+ * first crash of a wave and less for the sections that land after it.
  */
-export const SOUND_MS = 343;
 const BOOM_LEAD_S = 0.25;
-export function lipBoom(h, distM) {
+export function lipBoom(h, distM, shut = 0, part = 1) {
   const size = clamp01((h - 3) / 27);
   // 0 within a few wave heights, 1 from 400 m further out.
   const far = clamp01((distM - 25 - 2 * h) / 400);
-  const rate = 1 - 0.2 * far;
+  // No two sections sound quite the same. They carry less far than the first
+  // crash, and hardly through a wave, or the sea behind the break is never calm.
+  const more = part < 1;
+  const rate = Math.max(0.8, (1 - 0.2 * far) * (more ? 0.92 + 0.16 * (part * 13.7 % 1) : 1));
   return {
-    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** 0.6,
+    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** (more ? 1.2 : 0.6) * (1 - (more ? 0.88 : 0.65) * shut) * part,
     rate,
     bassDb: 2 + 4 * size + 2 * far,
-    sharpDb: 5 * (1 - far),
+    sharpDb: 5 * (1 - far) * (1 - shut),
     // How much the hit itself stands out over the rumble after it.
-    punch: 1 + 0.7 * (1 - far),
+    punch: 1 + 0.7 * (1 - far) * (1 - shut),
     // Air swallows the high notes on the way.
-    cutHz: Math.max(900, 20000 * Math.exp(-distM / 600)),
+    cutHz: Math.max(900, 20000 * Math.exp(-distM / 600)) * 0.05 ** (0.8 * shut),
     // The recording starts this long before the hit.
     leadS: BOOM_LEAD_S / rate
   };
 }
 
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, surf = 0, surfBig = 0, ocean = null, booms = null, distanceM = 0 }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, surf = 0, surfBig = 0, surfDull = 0, ocean = null, booms = null, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
@@ -111,6 +121,7 @@ export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, s
     // Waves breaking at a surf spot (surf.js).
     surf: clamp01(surf),
     surfBig: clamp01(surfBig),
+    surfDull: clamp01(surfDull),
     ocean: ocean && { ...oceanMix({ ...ocean, heightM }), breaks: !!ocean.breaks },
     booms,
     music: musicLevel(heightM),
@@ -197,18 +208,22 @@ const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [[1.1, 1.55], [1.3, 2.05]], thi
 // A breaking wave: the same water, slowed down until it rolls.
 const SURF_ROAR = { full: SURF_LEVEL, rates: [[0.42, 0.42], [0.57, 0.57]], thinHz: [45, 45], brightDb: [2, 2], hit: 1, rise: 0.4, from: 0.03 };
 // The same from the ocean recording, deeper the bigger the wave.
-const OCEAN_ROAR = { full: 0.2, rates: [[0.86, 0.6], [0.66, 0.45]], thinHz: [40, 28], brightDb: [0, -2], hit: 1, rise: 0.4, from: 0.03, seconds: 54 };
+const OCEAN_ROAR = { full: 0.27, rates: [[0.86, 0.6], [0.66, 0.45]], thinHz: [40, 28], brightDb: [0, -2], hit: 1, rise: 0.4, from: 0.03, seconds: 54 };
 function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, rise, from, seconds = 31 }) {
   let playing = null;
   let last = 0;
   let lastPace = 0;
+  let lastDull = 0;
   const mid = ([slow, fast], pace) => slow + (fast - slow) * pace;
-  return function step(level, at, pace = 1) {
-    if (playing && Math.abs(pace - lastPace) > 0.02) {
+  // `dull` takes the highs away, for white water heard through a wave.
+  const highs = (pace, dull) => mid(brightDb, pace) - 20 * dull;
+  return function step(level, at, pace = 1, dull = 0) {
+    if (playing && (Math.abs(pace - lastPace) > 0.02 || Math.abs(dull - lastDull) > 0.02)) {
+      lastDull = dull;
       lastPace = pace;
       playing.sources.forEach((source, i) => source.playbackRate.setTargetAtTime(mid(rates[i], pace), at, 0.12));
       playing.thin.setTargetAtTime(mid(thinHz, pace), at, 0.12);
-      playing.bright.setTargetAtTime(mid(brightDb, pace), at, 0.12);
+      playing.bright.setTargetAtTime(highs(pace, dull), at, 0.12);
     }
     if (level > from && !playing) {
       const gain = ctx.createGain();
@@ -219,7 +234,8 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, ri
       const bright = ctx.createBiquadFilter();
       bright.type = 'highshelf';
       bright.frequency.value = 2200;
-      bright.gain.value = mid(brightDb, pace);
+      bright.gain.value = highs(pace, dull);
+      lastDull = dull;
       thin.connect(bright).connect(gain).connect(out);
       const sources = rates.map(rate => {
         const source = ctx.createBufferSource();
@@ -257,29 +273,47 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, ri
 const BEACH_LEVEL = 0.17;
 const SWELL_LEVEL = 0.34;
 const BOOM_LEVEL = 0.74;
-// The loudest a crash can get. It bends into this instead of clipping.
-const BOOM_TOP = 0.92;
+// The loudest the sea can get, crash and roar together. It bends into this
+// instead of clipping.
+const SEA_TOP = 0.92;
 function createOcean(ctx, out, fallback) {
   const layers = { beach: null, swell: null };
   let roar = null;
   let boom = null;
   let limit = null;
+  let top = null;
   let asked = false;
   let askedBoom = false;
   let ringing = [];
+
+  // Straight up to 0.6, then bending over. The curve takes -2..2 and holds beyond.
+  function ceiling() {
+    if (!top) {
+      const bend = ctx.createWaveShaper();
+      bend.curve = Float32Array.from({ length: 1025 }, (_, i) => {
+        const v = Math.abs(i / 512 - 1) * 2;
+        const y = v < 0.6 ? v : 0.6 + (SEA_TOP - 0.6) * Math.tanh((v - 0.6) / (SEA_TOP - 0.6));
+        return Math.sign(i - 512) * y;
+      });
+      top = ctx.createGain();
+      top.gain.value = 0.5;
+      top.connect(bend).connect(out);
+    }
+    return top;
+  }
 
   function startLoop(key, source) {
     if (!source) return;
     const gain = ctx.createGain();
     gain.gain.value = 0;
-    source.connect(gain).connect(out);
+    source.connect(gain).connect(ceiling());
     source.start(ctx.currentTime, LOOP_START + Math.random() * 50);
     layers[key] = { source, gain, last: 0 };
   }
 
-  function play({ h, distM }, at) {
-    const b = lipBoom(h, distM);
-    if (b.level < 0.02) return;
+  function play({ h, distM, shut, part = 1 }, at) {
+    const b = lipBoom(h, distM, shut, part);
+    if (b.level < 0.025) return;
     if (!limit) {
       // Holds the first hit down a little so the rumble after it is as big.
       limit = ctx.createDynamicsCompressor();
@@ -287,16 +321,7 @@ function createOcean(ctx, out, fallback) {
       limit.ratio.value = 3;
       limit.attack.value = 0.012;
       limit.release.value = 0.35;
-      const top = ctx.createWaveShaper();
-      // Straight up to 0.6, then bending over. The curve covers -1..1 and holds beyond.
-      top.curve = Float32Array.from({ length: 1025 }, (_, i) => {
-        const v = Math.abs(i / 512 - 1) * 2;
-        const y = v < 0.6 ? v : 0.6 + (BOOM_TOP - 0.6) * Math.tanh((v - 0.6) / (BOOM_TOP - 0.6));
-        return Math.sign(i - 512) * y;
-      });
-      const half = ctx.createGain();
-      half.gain.value = 0.5;
-      limit.connect(half).connect(top).connect(out);
+      limit.connect(ceiling());
     }
     const source = ctx.createBufferSource();
     source.buffer = boom;
@@ -317,6 +342,8 @@ function createOcean(ctx, out, fallback) {
     const level = b.level * BOOM_LEVEL * 10 ** (-b.bassDb / 40);
     gain.gain.setValueAtTime(level * b.punch, at);
     gain.gain.setTargetAtTime(level, at + b.leadS + 0.18, 0.3);
+    // A section is one hit. The long rumble belongs to the whole wave.
+    if (part < 1) gain.gain.setTargetAtTime(0, at + b.leadS + 0.7 + 0.6 * part, 0.45);
     source.connect(bass).connect(sharp).connect(air).connect(gain).connect(limit);
     const one = { source, gain };
     source.onended = () => {
@@ -324,11 +351,12 @@ function createOcean(ctx, out, fallback) {
       ringing = ringing.filter(r => r !== one);
     };
     source.start(at);
+    if (part < 1) source.stop(at + b.leadS + 3.5);
     ringing.push(one);
   }
 
   return {
-    step({ ocean = null, surf = 0, surfBig = 0, booms = null, hush = false }, at) {
+    step({ ocean = null, surf = 0, surfBig = 0, surfDull = 0, booms = null, hush = false }, at) {
       if (!asked && ocean && (ocean.beach > 0.01 || ocean.swell > 0.01)) {
         asked = true;
         loadLoop(ctx, 'ocean/ocean-beach.m4a', 55).then(s => startLoop('beach', s));
@@ -336,7 +364,7 @@ function createOcean(ctx, out, fallback) {
           startLoop('swell', s);
           if (!s) return;
           fallback?.(0, ctx.currentTime, 0);
-          roar = createSplash(ctx, out, s.buffer, OCEAN_ROAR);
+          roar = createSplash(ctx, ceiling(), s.buffer, OCEAN_ROAR);
         });
       }
       if (!askedBoom && ocean?.breaks) {
@@ -350,8 +378,8 @@ function createOcean(ctx, out, fallback) {
         layer.gain.gain.setTargetAtTime(want * full, at, 0.5);
         layer.last = want;
       }
-      if (roar) roar(surf * (1 + 0.9 * surfBig), at, surfBig);
-      else fallback?.(surf, at, 0);
+      if (roar) roar(surf * (1 + 0.9 * surfBig), at, surfBig, surfDull);
+      else fallback?.(surf, at, 0, surfDull);
       if (boom && booms) for (const b of booms) play(b, at);
       // On the globe or in a pause nothing goes on rumbling.
       if (hush && ringing.length) {
@@ -401,11 +429,11 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, rail = 0, spray = 0, surf = 0, surfBig = 0, ocean = null, booms = null, hush = false, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, spray = 0, surf = 0, surfBig = 0, surfDull = 0, ocean = null, booms = null, hush = false, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
       stepRail?.(rail < 0.01 ? 0 : rail, at, splashPace);
       stepSpray?.(spray, at, splashPace);
-      sea.step({ ocean, surf, surfBig, booms, hush }, at);
+      sea.step({ ocean, surf, surfBig, surfDull, booms, hush }, at);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);

@@ -11,7 +11,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, SOUND_MS, lipBoom
+  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
@@ -45,7 +45,7 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, leanAxes } from "./waveRide.js";
-import { SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfOut, surfSea, surfLandings, surfSpotNear, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfOut, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1442,27 +1442,18 @@ function spraySoundLevel() {
   return sprayAround(cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
 }
 
-// How loud the breaking waves are there: by how big and how far the nearest
-// white water is, and full in the tube.
-function surfSoundLevel() {
-  if (!sea.surf || atlas.open) return 0;
+// The breaking waves from there (surfHeard), and full in the tube.
+const NO_SURF = { level: 0, dull: 0, lee: 0 };
+function surfSound() {
+  if (!sea.surf || atlas.open) return NO_SURF;
   const cam = viewCamera();
-  const p = sea.surf.place;
-  const rx = (cam.eyeX - p.x) / p.ppm;
-  const ry = (cam.eyeY - p.y) / p.ppm;
-  const along = rx * p.dx + ry * p.dy;
-  const s = Math.abs(ry * p.dx - rx * p.dy);
-  let level = surfRide.cover * 0.9;
-  for (const w of sea.surf.waves) {
-    if (w.t <= 0) continue;
-    const far = Math.hypot(along - p.speed * w.t, Math.max(0, s - w.t * p.peel), cam.eyeZ / p.ppm);
-    level = Math.max(level, Math.min(1, w.h / 3) * Math.min(1, 10 * Math.max(1, p.slow) / Math.max(1, far)) ** 0.9);
-  }
-  return level;
+  const heard = surfHeard(sea.surf.place, sea.surf.waves, cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
+  const tube = surfRide.cover * 0.9;
+  return tube > heard.level ? { level: tube, dull: 0, lee: 0 } : heard;
 }
 
 // What the sea round the eye sounds like (oceanMix). Null on a lake.
-function oceanSound() {
+function oceanSound(surf) {
   if (!sea.swell || !(sea.amount > 0) || atlas.open) return null;
   const cam = viewCamera();
   const track = pixelToTrackMeters(cam.eyeX, cam.eyeY);
@@ -1471,6 +1462,7 @@ function oceanSound() {
     shoreM: shoreDistance(sea.scape, ll.lat, ll.lng),
     share: sea.swell.shareAt(cam.eyeX, cam.eyeY) * sea.amount,
     seaM: sea.swell.built.heightM,
+    lee: surf.lee,
     breaks: !!sea.surf
   };
 }
@@ -1495,8 +1487,8 @@ function lipBooms() {
   const heard = [];
   l.on = l.on.filter(hit => {
     const distM = Math.hypot(cam.eyeX - hit.x, cam.eyeY - hit.y, cam.eyeZ) / p.ppm;
-    if (now < hit.t + distM / SOUND_MS - lipBoom(hit.h, distM).leadS) return true;
-    heard.push({ h: hit.h, distM });
+    if (now < hit.t + distM / SOUND_MS - lipBoom(hit.h, distM, 0, hit.part).leadS) return true;
+    heard.push({ h: hit.h, distM, part: hit.part, shut: lipShut(p, hit, cam.eyeX, cam.eyeY, cam.eyeZ / p.ppm) });
     return false;
   });
   return heard.length ? heard : null;
@@ -1602,6 +1594,7 @@ const AudioManager = {
 
     step(dt, active) {
         const replay = ghostReplay && !lapActive ? ghostReplaySample : null;
+        const surf = active ? surfSound() : NO_SURF;
         const mix = stepRideSound(dt, active ? {
             kmh: replay?.speedKmh ?? rideKmh(),
             maxKmh: activeRider.maxSpeed * speedConversion,
@@ -1613,9 +1606,10 @@ const AudioManager = {
                 ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
             splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
             spray: spraySoundLevel(),
-            surf: surfSoundLevel(),
+            surf: surf.level,
+            surfDull: surf.dull,
             surfBig: sea.surf ? (sea.surf.place.heightM - 3) / 27 : 0,
-            ocean: oceanSound(),
+            ocean: oceanSound(surf),
             booms: lipBooms(),
             motor: replay ? replayMotor(dt, replay.speedKmh || 0)
                 : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }

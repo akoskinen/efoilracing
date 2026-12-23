@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BOARD_LIFT_KMH, SPEED_CONVERSION } from './riders.js';
 import {
-  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars, oceanMix, lipBoom, SOUND_MS
+  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars, oceanMix, lipBoom
 } from './waterSound.js';
 
 const mix = (kmh, lift = 0, heightM = 0) => rideMix({ kmh, lift, heightM, maxKmh: 60 });
@@ -146,6 +146,8 @@ test('the beach is loud by the shore and the swell out at sea, neither on a lake
   assert.ok(at({}).beach > 0.5);
   assert.ok(at({ shoreM: 150 }).beach < at({}).beach / 2);
   assert.ok(at({ shoreM: 800 }).beach < 0.01);
+  assert.ok(at({ shoreM: 800 }).swell < at({}).swell / 5, 'the open sea is calm');
+  assert.ok(at({ lee: 1 }).swell < at({}).swell / 3, 'and so is it behind a wave');
   assert.ok(at({ share: 0 }).beach > 0.1, 'small waves still reach a sheltered beach');
   assert.equal(at({ share: 0 }).swell, 0);
   assert.ok(at({ seaM: 4 }).swell > at({}).swell);
@@ -155,7 +157,6 @@ test('the beach is loud by the shore and the swell out at sea, neither on a lake
 });
 
 test('a lip crashes loud and sharp close by, slower and duller but still felt far off', () => {
-  assert.equal(SOUND_MS, 343);
   for (const h of [3, 30]) {
     const near = lipBoom(h, 30);
     const mid = lipBoom(h, 180);
@@ -169,4 +170,8 @@ test('a lip crashes loud and sharp close by, slower and duller but still felt fa
     assert.ok(Math.abs(far.leadS * far.rate - 0.25) < 1e-9);
   }
   assert.ok(lipBoom(30, 40).level > lipBoom(3, 40).level * 1.5);
+  const thud = lipBoom(3, 40, 1);
+  assert.ok(thud.level < lipBoom(3, 40).level / 2 && thud.cutHz < 2500, 'only a thud from behind the wave');
+  const next = lipBoom(3, 40, 0, 0.6);
+  assert.ok(next.level < lipBoom(3, 40).level && Math.abs(next.leadS * next.rate - 0.25) < 1e-9);
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
+import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -150,18 +150,76 @@ test('the water runs out level behind a wave and ahead of the next, however high
   }
 });
 
-test('each lip lands once, however the time is cut up, at the front of the wave', () => {
+test('each lip lands once, then in heavy sections along the crest until the beach', () => {
   for (const h of [3, 30]) {
     const p = place(h);
-    const all = surfLandings(p, 100, 100 + p.everyS * 4);
-    assert.equal(all.length, 4);
+    const from = 200;
+    const all = surfLandings(p, from, from + p.everyS * 4);
+    const first = all.filter(l => l.part === 1);
+    assert.equal(first.length, 4);
     const cut = [];
-    for (let t = 100; t < 100 + p.everyS * 4 - 1e-6; t += p.everyS / 50) cut.push(...surfLandings(p, t, t + p.everyS / 50));
-    assert.equal(cut.length, 4);
+    for (let k = 0; k < 200; k++) cut.push(...surfLandings(p, from + p.everyS * k / 50, from + p.everyS * (k + 1) / 50));
+    assert.equal(cut.length, all.length);
     for (const hit of all) {
-      const w = surfWaves(p, hit.t).find(v => Math.abs(v.h - hit.h) < 1e-6);
-      const ahead = ((hit.x - p.x) * p.dx + (hit.y - p.y) * p.dy) / PPM - p.speed * w.t;
-      assert.ok(ahead > h * 0.8 && ahead < h * 1.6, `${ahead} m ahead of a ${h} m crest`);
+      // On the water just in front of a wave that is there, where it throws there.
+      const waves = surfWaves(p, hit.t);
+      const on = surfAt(p, waves, hit.x, hit.y, {}, true);
+      assert.ok(on && on.u > 0, `lands in front of its crest (${on && on.u})`);
+      assert.ok(Math.abs(on.T - 0.87) < 0.25, `as the lip comes down there, not at ${on.T}`);
     }
+    // Rhythmic, not a machine gun: per side a few seconds apart.
+    const sections = lipSections(p, 3).slice(1).filter(l => l.t < p.runM / p.speed);
+    assert.ok(sections.length >= 4 && sections.length < 15, `${sections.length}`);
+    for (const way of [-1, 1]) {
+      const t = sections.filter(l => l.way === way).map(l => l.t);
+      for (let k = 1; k < t.length; k++) assert.ok(t[k] - t[k - 1] > 0.8 && t[k] - t[k - 1] < 11, `${t[k] - t[k - 1]}`);
+    }
+    assert.ok(sections.every(l => l.part >= 0.35 && l.part < 0.8));
+  }
+});
+
+test('the roar starts when the lip lands, surges, and fizzles out at the beach', () => {
+  for (const h of [3, 30]) {
+    const p = place(h);
+    const w0 = 40 * p.everyS;
+    // An ear that stays 3 heights in front of the wave, off to one side.
+    const at = t => {
+      const a = p.speed * t + 3 * h;
+      return surfHeard(p, surfWaves(p, w0 + t).filter(w => w.i === 40), p.x + (p.dx * a - p.dy * 20) * PPM, p.y + (p.dy * a + p.dx * 20) * PPM, 3).level;
+    };
+    assert.equal(at(0.8 * p.slow), 0);
+    const mid = Array.from({ length: 60 }, (_, k) => at(3 * p.slow + k * 0.1));
+    assert.ok(Math.max(...mid) > 0.4 && Math.max(...mid) > 1.1 * Math.min(...mid), 'it surges');
+    const end = p.runM / p.speed;
+    assert.ok(at(end + 0.8 * p.layS) < 0.4 * at(end - 0.5), 'and fizzles');
+  }
+});
+
+test('it is loud in front of a breaking wave and quiet behind it', () => {
+  for (const h of [3, 30]) {
+    const p = place(h);
+    const w = { i: 0, t: 5 * p.slow, h };
+    const at = (off, eyeM = 2, waves = [w]) => {
+      const a = p.speed * w.t + off;
+      return surfHeard(p, waves, p.x + p.dx * a * PPM, p.y + p.dy * a * PPM, eyeM);
+    };
+    const front = at(4 * h);
+    const back = at(-4 * h);
+    assert.ok(front.dull < 0.01 && front.lee < 0.01);
+    assert.ok(back.dull > 0.95 && back.lee > 0.8);
+    assert.ok(back.level < front.level / 4);
+    assert.ok(at(-30 * h, 2 * h).dull > 0.9, 'a chase camera far behind does not hear over it');
+    assert.ok(at(-4 * h, 8 * h).dull < 0.01, 'from well above you do');
+    assert.equal(at(-4 * h, 2, [{ ...w, t: -3 }]).level, 0, 'nothing breaks yet');
+    // No jump as it passes over you.
+    let last = at(-6 * h).level;
+    for (let u = -6 * h; u < 6 * h; u += h / 50) {
+      const now = at(u).level;
+      assert.ok(Math.abs(now - last) < 0.06, `h ${h}: ${last} to ${now} at ${u}`);
+      last = now;
+    }
+    const hit = surfLandings(p, 100, 100 + p.everyS)[0];
+    const ear = off => lipShut(p, hit, hit.x + p.dx * off * PPM, hit.y + p.dy * off * PPM, 2);
+    assert.ok(ear(3 * h) < 0.01 && ear(-6 * h) > 0.9);
   }
 });

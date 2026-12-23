@@ -281,21 +281,162 @@ export function surfWaves(p, time) {
   return out;
 }
 
+/** Metres a second, for everything heard from a wave. */
+export const SOUND_MS = 343;
+// A heavy section is where the crest's lumps (crestJitter) make a wide piece of
+// lip land nearly at once. Looked for in steps of LIP_STEP, landing within LIP_WIN.
+const LIP_STEP = 0.25;
+const LIP_WIN = 0.35;
+const noise = v => { const n = Math.sin(v * 127.1) * 43758.5453; return n - Math.floor(n); };
+
 /**
- * Where and when lips first hit the water between two times: { t, x, y, h },
- * world px and the wave's height. It lands at the peak, `REACH` heights out.
+ * The crashes of one wave's lip as it breaks along the crest, in time order:
+ * { t, s, way, part }, seconds after it throws and metres to the side of the
+ * peak. The first, at the peak, has part 1. Worked out once per wave.
+ */
+export function lipSections(p, i) {
+  p.lips ??= new Map();
+  const known = p.lips.get(i);
+  if (known) return known;
+  const first = FALL_S * p.slow;
+  const out = [{ t: first, s: 0, way: 1, part: 1 }];
+  const step = LIP_STEP * p.slow * p.slow;
+  const win = LIP_WIN * p.slow / 2;
+  const n = Math.floor(SIDE_M[1] * 0.9 * p.wide / step);
+  for (const way of [-1, 1]) {
+    const land = Float32Array.from({ length: n }, (_, k) =>
+      crestS(k * step, ROUND_M * p.wide) / p.peel + first - crestJitter(k * step, way, { i }, p.slow) * p.slow);
+    const wide = Array.from(land, (t, k) => {
+      let c = 0;
+      for (let j = Math.max(0, k - 20); j < Math.min(n, k + 20); j++) if (Math.abs(land[j] - t) < win) c++;
+      return c;
+    });
+    let last = first;
+    for (let k = 1; k < n; k++) {
+      let most = true;
+      for (let j = Math.max(0, k - 14); most && j < Math.min(n, k + 14); j++) if (wide[j] > wide[k] || (wide[j] === wide[k] && j < k)) most = false;
+      // Not on top of the first one, and the lighter ones only when it has been quiet.
+      if (!most || land[k] < first + 1.2 * Math.sqrt(p.slow)) continue;
+      const heavy = noise(i * 7.3 + k * 0.37 + way);
+      if (heavy < 0.75 && land[k] - last < 5.5) continue;
+      last = land[k];
+      out.push({ t: land[k], s: k * step, way, part: 0.35 + 0.4 * heavy });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  if (p.lips.size > 12) p.lips.delete(p.lips.keys().next().value);
+  p.lips.set(i, out);
+  return out;
+}
+
+/**
+ * Where and when lips hit the water between two times: { t, x, y, h, part },
+ * world px and the wave's height there. `REACH` heights out from the crest.
  */
 export function surfLandings(p, from, to) {
   const out = [];
-  const land = FALL_S * p.slow;
-  for (let i = Math.floor((from - land) / p.everyS) + 1; i * p.everyS + land <= to; i++) {
-    const t = i * p.everyS + land;
-    const w = surfWaves(p, t).find(v => v.i === i);
-    if (!w) continue;
-    const ahead = (p.speed * land + REACH * w.h) * p.ppm;
-    out.push({ t, x: p.x + p.dx * ahead, y: p.y + p.dy * ahead, h: w.h });
+  const longest = p.runM / p.speed + p.layS;
+  for (let i = Math.floor((from - longest) / p.everyS); i * p.everyS <= to; i++) {
+    for (const lip of lipSections(p, i)) {
+      const t = i * p.everyS + lip.t;
+      if (t <= from || t > to) continue;
+      const w = surfWaves(p, t).find(v => v.i === i);
+      if (!w) continue;
+      const h = w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], lip.s / p.wide));
+      if (h < 0.3) continue;
+      const along = p.speed * lip.t - lip.s * lip.s / (2 * BEND_M * p.wide) + REACH * h;
+      const across = lip.s * lip.way;
+      out.push({ t, x: p.x + (p.dx * along - p.dy * across) * p.ppm, y: p.y + (p.dy * along + p.dx * across) * p.ppm, h, part: lip.part });
+    }
   }
   return out;
+}
+
+// White water sounds from about this many wave heights in front of the crest.
+const FOAM_AHEAD = 2;
+
+// Where a point is seen from a break: metres along the way the waves run, and
+// metres to the side of the peak.
+function onBreak(p, x, y) {
+  const rx = (x - p.x) / p.ppm;
+  const ry = (y - p.y) / p.ppm;
+  const across = ry * p.dx - rx * p.dy;
+  return { along: rx * p.dx + ry * p.dy, across, side: Math.abs(across) };
+}
+
+/**
+ * How much of a sound the waves keep from an ear `eyeM` above the water, 0..1.
+ * It comes from the water `from` metres along. A wave with its crest in between
+ * is a wall, unless the straight line from the ear passes over it or its end.
+ */
+function wallBetween(p, waves, ear, eyeM, from) {
+  let most = 0;
+  for (const w of waves) {
+    const h = w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], ear.side / p.wide));
+    if (h < 0.3) continue;
+    const crest = p.speed * w.t - ear.side * ear.side / (2 * BEND_M * p.wide);
+    // How far the crest is in between, from the ear and from the sound.
+    const way = from > ear.along ? 1 : -1;
+    const near = (crest - ear.along) * way;
+    const rest = (from - crest) * way;
+    if (near <= 0 || rest <= 0) continue;
+    const over = eyeM + (0.3 * h - eyeM) * near / (near + rest);
+    most = Math.max(most, smooth(0, 1.5 * h, near) * smooth(0, h, rest) * (1 - smooth(0.5 * h, 1.1 * h, over)) * smooth(0.3, 1.5, h));
+  }
+  return most;
+}
+
+/**
+ * The breaking waves as an ear hears them: `level` 0..1, `dull` 0..1 for how much
+ * of that comes through a wave, and `lee` 0..1, how far the waves shut out the
+ * beach. White water runs in front of its wave, so behind one it is quiet.
+ *
+ * Nothing is heard before the lip lands. From then on it lands further and further
+ * along the crest, a barrage from both ends of the white water, which surges with
+ * each heavy section (lipSections) and fizzles out as the wave lies down. The foam
+ * in between rolls on more quietly. All of it is late by the way to the ear.
+ */
+export function surfHeard(p, waves, x, y, eyeM) {
+  const ear = onBreak(p, x, y);
+  const reach = 10 * Math.max(1, p.slow) ** 1.5;
+  const near = farM => Math.min(1, reach / Math.max(1, farM)) ** 0.9;
+  let level = 0;
+  let dull = 0;
+  for (const w of waves) {
+    if (w.t <= FALL_S * p.slow) continue;
+    const crest = p.speed * w.t - ear.side * ear.side / (2 * BEND_M * p.wide);
+    const off = ear.along - crest;
+    const foamFar = Math.hypot(off, Math.max(0, ear.side - w.t * p.peel), eyeM);
+    const t = w.t - foamFar / SOUND_MS - FALL_S * p.slow;
+    if (t <= 0) continue;
+    const foam = 0.45 * smooth(0, 2 * p.slow, t) * near(foamFar);
+    let surge = 0;
+    for (const lip of lipSections(p, w.i)) {
+      const ago = t + FALL_S * p.slow - lip.t;
+      if (ago < 0) break;
+      surge += lip.part * Math.min(1, ago / 0.15) * Math.exp(-ago / (0.9 * Math.sqrt(p.slow)));
+    }
+    let lip = 0;
+    for (const way of [-1, 1]) {
+      const s = Math.min(t * p.peel, SIDE_M[1] * p.wide);
+      const still = 1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide);
+      const bend = (ear.side * ear.side - s * s) / (2 * BEND_M * p.wide);
+      lip = Math.max(lip, still * near(Math.hypot(off + bend, ear.across - way * s, eyeM)));
+    }
+    lip *= smooth(0, 0.4 * p.slow, t) * (0.45 + 0.44 * Math.min(1, surge));
+    const wall = wallBetween(p, waves, ear, eyeM, crest + FOAM_AHEAD * w.h);
+    const own = Math.min(1, p.heightM / 3) * Math.min(1, w.h / (0.9 * p.heightM)) * Math.min(1, Math.hypot(foam, lip)) * (1 - 0.85 * wall);
+    if (own > level) {
+      level = own;
+      dull = wall;
+    }
+  }
+  return { level, dull, lee: wallBetween(p, waves, ear, eyeM, p.runM + 20) };
+}
+
+/** How much a wave stands between an ear and a lip landing (surfLandings), 0..1. */
+export function lipShut(p, hit, x, y, eyeM) {
+  return wallBetween(p, surfWaves(p, hit.t), onBreak(p, x, y), eyeM, onBreak(p, hit.x, hit.y).along);
 }
 
 // The crest bends back on both sides of the peak. All three grow with the
