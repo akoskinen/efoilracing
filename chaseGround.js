@@ -11,6 +11,7 @@ import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
+import { createReef } from './reef.js';
 import { createSurfGpu } from './surf.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
@@ -100,6 +101,7 @@ uniform vec2 u_view;
 uniform float u_ppm;
 ${SWELL_GLSL}
 varying vec2 v_delta;
+varying float v_up;
 void main() {
   float a = a_fan.x * u_fanHalf;
   vec2 way = vec2(u_f.x * cos(a) - u_f.y * sin(a), u_f.y * cos(a) + u_f.x * sin(a));
@@ -108,12 +110,14 @@ void main() {
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
   v_delta = dl;
+  v_up = d.z;
 }
 `;
 
 const FAN_FRAG = `
 precision highp float;
 varying vec2 v_delta;
+varying float v_up;
 uniform float u_ppm;
 uniform float u_dim;
 uniform float u_eyeUp;
@@ -125,7 +129,7 @@ void main() {
   float share = swellShare(v_delta);
   float show = smoothstep(0.04, 0.16, share);
   if (show <= 0.0) discard;
-  vec4 water = waterShade(u_waterTint, v_delta, 0.0);
+  vec4 water = waterFace(u_waterTint, vec3(v_delta, v_up), 0.0, v_delta / u_ppm, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
   vec3 c = mix(water.rgb, WASH, u_dim);
   c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
   gl_FragColor = vec4(c, show * water.a);
@@ -249,6 +253,7 @@ export function createGroundRenderer(canvas) {
   const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
   let bank = null;
   let surf;
+  const reef = createReef(gl);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -428,6 +433,7 @@ export function createGroundRenderer(canvas) {
         else gl.uniform1f(at('u_waveOn'), 0);
         water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
         swell.bind(p, 5, sea, camera);
+        reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
       };
       const lifted = !!(fan && sea && sea.up > 0 && air && venue && venue.amount >= 1);
       view(program);
@@ -558,10 +564,7 @@ export function createGroundRenderer(canvas) {
       if (sea && sea.surf && air) {
         if (surf === undefined) surf = createSurfGpu(gl, link);
         gl.clear(gl.DEPTH_BUFFER_BIT);
-        if (surf) surf.draw(sea.surf, camera, air, view, p => {
-          if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
-          else gl.uniform1f(uniformLoc(gl, p, 'u_waveOn'), 0);
-        }, 3);
+        if (surf) surf.draw(sea.surf, camera, view, surface, 8);
       }
       forgetUnused(live);
       forgetStill();

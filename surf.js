@@ -16,6 +16,8 @@
 import { attribLoc, uniformLoc } from './glLocations.js';
 import { AIR_GLSL } from './chaseAir.js';
 import { WAVE_GLSL } from './chaseWaves.js';
+import { WATER_GLSL } from './chaseWater.js';
+import { SWELL_GLSL } from './swell.js';
 
 /**
  * Surf spots. `peak` is where the wave first breaks, metres east and south of
@@ -34,7 +36,7 @@ const PEEL = 5.5;
 export const SURF_LIMITS = [1, 8];
 
 // The rows of a section: back, lip, under the lip, wall, front.
-const PART = [14, 12, 10, 16, 8];
+const PART = [22, 14, 13, 28, 15];
 export const SURF_Q = PART.reduce((a, b) => a + b, 1);
 const FROM = PART.map((_, i) => PART.slice(0, i).reduce((a, b) => a + b, 0));
 export const SURF_T = 256;
@@ -63,6 +65,8 @@ function section(T) {
   const flung = Math.max(0, Math.min(1, T / FALL_S));
   const lip = smooth(0, 0.35, T);
   const shut = smooth(SHUT_S[0], SHUT_S[1], T);
+  // It is white all through before it has quite shut.
+  const froth = smooth(SHUT_S[0] - 0.5, SHUT_S[0] + 0.45, T);
   const back = mix(4.2, 2.5, steep);
   const landed = smooth(FALL_S * 0.9, FALL_S * 1.5, T);
   const rootZ = top - 0.17 * lip;
@@ -82,8 +86,8 @@ function section(T) {
     const heap = backU != null ? (backU < 0 ? (0.35 + 0.65 * Math.exp(-((backU / 2.2) ** 2))) * reached(backU) : Math.max(0, 1 - (backU - 0.95) * 1.2)) : 1;
     out.push({
       u: mix(u, bu, shut), z: mix(z, bz, shut),
-      foam: Math.max(0, Math.min(1, mix(foam, heap, shut))),
-      thin: thin * (1 - shut), dark: dark * (1 - shut)
+      foam: Math.max(0, Math.min(1, mix(foam, heap, froth))),
+      thin: thin * (1 - shut), dark: dark * (1 - froth)
     });
   };
   for (let i = 0; i < PART[0]; i++) {
@@ -114,7 +118,7 @@ function section(T) {
     const c = 3 * (1 - t) * t * t;
     const d = t ** 3;
     add(b * p1[0] + c * p2[0] + d * face, a * rootZ + b * p1[1] + c * p2[1] - d * deep,
-      landed * 0.5 * smooth(0.8, 1, t), (0.35 + 0.65 * steep) * 0.8 * Math.exp(-t * 2.1), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
+      landed * 0.5 * smooth(0.8, 1, t), (0.35 + 0.65 * steep) * 0.9 * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
       Math.PI * (0.39 + 0.11 * t));
   }
   for (let i = 0; i <= PART[4]; i++) {
@@ -124,45 +128,75 @@ function section(T) {
     const hit = landed * Math.exp(-(((u - REACH) / 0.55) ** 2));
     add(u, -deep * (1 - smooth(0, 5, run)), hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, 0.95 + run);
   }
+  return soften(out, T < 0.4 ? mix(0.2, 0.05, smooth(-1.6, 0.4, T)) : mix(0.05, 0.16, shut));
+}
+
+const WEIGHTS = Array.from({ length: 15 }, (_, i) => (i - 7) / 2.6);
+
+/**
+ * Round a section off over `r` heights along its own length, so the crest has
+ * no corner and the lip a blunt edge. Gives each row its normal on the way.
+ */
+function soften(rows, r) {
+  const n = rows.length;
+  const far = new Float32Array(n);
+  for (let i = 1; i < n; i++) far[i] = far[i - 1] + Math.hypot(rows[i].u - rows[i - 1].u, rows[i].z - rows[i - 1].z);
+  const end = far[n - 1];
+  const out = [];
+  const from = new Int32Array(WEIGHTS.length);
+  for (let q = 0; q < n; q++) {
+    let u = 0;
+    let z = 0;
+    let tu = 0;
+    let tz = 0;
+    let all = 0;
+    // The ends stay where they are.
+    const reach = Math.min(r, far[q] / 2.7, (end - far[q]) / 2.7);
+    WEIGHTS.forEach((x, k) => {
+      const at = Math.max(0, Math.min(end, far[q] + x * Math.max(reach, 0.01)));
+      let i = from[k];
+      while (i < n - 2 && far[i + 1] < at) i++;
+      from[k] = i;
+      const w = Math.exp(-x * x / 2);
+      const p = Math.max(0, Math.min(1, (at - far[i]) / Math.max(1e-6, far[i + 1] - far[i])));
+      const a = mix(rows[i].u, rows[i + 1].u, p);
+      const b = mix(rows[i].z, rows[i + 1].z, p);
+      u += a * w;
+      z += b * w;
+      tu += a * w * x;
+      tz += b * w * x;
+      all += w;
+    });
+    const len = Math.hypot(tu, tz) || 1;
+    out.push({ ...rows[q], u: u / all, z: z / all, nu: -tz / len, nz: tu / len });
+  }
   return out;
 }
 
 let table = null;
 
-/** The wave for every tenth of a second: Float32 u, z, nu, nz, foam, shade a row. */
+/** The wave for every tenth of a second: Float32 u, z, nu, nz, foam, light through, shadow a row. */
 export function surfTable() {
   if (table) return table;
-  const data = new Float32Array(SURF_T * SURF_Q * 6);
+  const data = new Float32Array(SURF_T * SURF_Q * 7);
   for (let k = 0; k < SURF_T; k++) {
     const s = section(T0 + k * T_STEP);
     for (let q = 0; q < SURF_Q; q++) {
-      // Rows can lie on top of each other, so look as far as it takes.
-      let a = q;
-      let b = q;
-      let du = 0;
-      let dz = 0;
-      while ((a > 0 || b < SURF_Q - 1) && Math.hypot(du, dz) < 0.05) {
-        a = Math.max(0, a - 1);
-        b = Math.min(SURF_Q - 1, b + 1);
-        du = s[b].u - s[a].u;
-        dz = s[b].z - s[a].z;
-      }
-      const len = Math.hypot(du, dz) || 1;
-      const o = (k * SURF_Q + q) * 6;
+      const o = (k * SURF_Q + q) * 7;
       data[o] = s[q].u;
       data[o + 1] = s[q].z;
-      data[o + 2] = -dz / len;
-      data[o + 3] = du / len;
+      data[o + 2] = s[q].nu;
+      data[o + 3] = s[q].nz;
       data[o + 4] = s[q].foam;
-      // One number: over a half lets light through, under it lies in shadow.
-      data[o + 5] = s[q].dark > 0.02 ? 0.5 * (1 - s[q].dark) : 0.5 + 0.5 * s[q].thin;
+      data[o + 5] = s[q].thin;
+      data[o + 6] = s[q].dark;
     }
   }
   table = data;
   return data;
 }
 
-const at = (k, q, i) => table[(k * SURF_Q + q) * 6 + i];
+const at = (k, q, i) => table[(k * SURF_Q + q) * 7 + i];
 
 /** The spot near a place, or null. */
 export function surfSpotNear(lat, lng) {
@@ -285,6 +319,7 @@ const f = v => v.toFixed(4);
 const SURF_POINT = `
 uniform sampler2D u_surfShape;
 uniform sampler2D u_surfLook;
+uniform sampler2D u_surfFace;
 uniform vec4 u_surfPlace;  // peak from the eye (world px), the way it travels
 uniform vec4 u_surfWave;   // seconds since it broke, height, speed, peel
 uniform float u_surfSlow;
@@ -307,6 +342,15 @@ vec4 surfLook(float q, float T) {
   float k0 = floor(k);
   float x = (q + 0.5) / ${f(SURF_Q)};
   return mix(texture2D(u_surfLook, vec2(x, (k0 + 0.5) / ${f(SURF_T)})), texture2D(u_surfLook, vec2(x, (k0 + 1.5) / ${f(SURF_T)})), k - k0);
+}
+vec2 surfFace1(float q, float k) {
+  vec4 b = floor(texture2D(u_surfFace, vec2((q + 0.5) / ${f(SURF_Q)}, (k + 0.5) / ${f(SURF_T)})) * 255.0 + 0.5);
+  return vec2(b.x * 256.0 + b.y, b.z * 256.0 + b.w) / 32767.5 - 1.0;
+}
+vec2 surfFace(float q, float T) {
+  float k = surfRow(T);
+  float k0 = floor(k);
+  return normalize(mix(surfFace1(q, k0), surfFace1(q, k0 + 1.0), k - k0) + vec2(0.0, 1e-5));
 }
 float surfTime(float s) {
   return (u_surfWave.x - (sqrt(s * s + ${f(ROUND_M * ROUND_M)}) - ${f(ROUND_M)}) / u_surfWave.w) / u_surfSlow;
@@ -340,11 +384,13 @@ vec4 eyeSee(vec3 d) {
 export const SURF_VERT = `
 attribute vec3 a_surf; // row, column (below 0 broken, above it not yet), side
 ${SURF_POINT}
+${SWELL_GLSL}
 ${CAMERA}
 varying vec3 v_rel;
 varying vec3 v_n;
 varying vec4 v_look;  // foam, light through, shadow, how much it shows
 varying vec4 v_on;    // metres along, metres down the section, seconds, height
+varying vec2 v_row;   // row, metres above the sea round it
 float hash1(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float bump(vec2 p) {
   vec2 i = floor(p);
@@ -361,90 +407,91 @@ void main() {
   float h = surfHeight(s);
   vec2 p = surfShape(q, T) * h;
   vec4 look = surfLook(q, T);
+  vec2 n = surfFace(q, T);
   float ds = 0.4;
   vec2 p2 = surfShape(q, surfTime(s + ds)) * surfHeight(s + ds);
   vec2 along = (p2 - p) / ds + vec2(-s / ${f(BEND_M)}, 0.0);
-  vec2 n = look.xy * 2.0 - 1.0;
   float ns = -dot(n, along) * a_surf.z;
   // White water heaves.
   float heap = smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[1])}, T);
-  float lump = 0.0;
-  if (heap > 0.0 && q > ${f(FROM[0] + 6)} && q < ${f(FROM[4] + 2)}) {
-    vec2 at = vec2(s * 0.55, q * 0.33 + u_surfWave.x * 2.2);
-    lump = (bump(at) + 0.5 * bump(at * 2.3) - 0.72) * heap * h * 0.34;
+  if (heap > 0.0 && q > ${f(FROM[1] * 0.5)} && q < ${f(FROM[4] + PART[4] * 0.3)}) {
+    vec2 at = vec2(s * 0.55, q * 0.2 + u_surfWave.x * 2.2);
+    p += n * (bump(at) + 0.5 * bump(at * 2.3) - 0.72) * heap * h * 0.34;
   }
-  p += n * lump;
   vec2 way = u_surfPlace.zw;
   vec3 m = surfWorld(a_surf.z, s, p.x, p.y);
-  vec3 d = vec3(m.xy * u_ppm + u_surfPlace.xy, m.z * u_ppm - u_eyeZ);
+  vec2 delta = m.xy * u_ppm + u_surfPlace.xy;
+  // The wave rides on the swell like everything else.
+  vec3 d = vec3(delta, (m.z + swellLift(delta)) * u_ppm - u_eyeZ);
   gl_Position = eyeSee(d);
   v_rel = d;
   v_n = vec3(way * n.x + vec2(-way.y, way.x) * ns, n.y);
-  float edge = smoothstep(0.0, 5.0, q) * (1.0 - smoothstep(${f(SURF_Q - 5)}, ${f(SURF_Q - 1)}, q)) * smoothstep(0.1, 0.6, h);
-  v_look = vec4(look.z, max(0.0, look.w * 2.0 - 1.0), max(0.0, 1.0 - look.w * 2.0), edge);
+  float edge = smoothstep(0.0, ${f(PART[0] * 0.4)}, q) * (1.0 - smoothstep(${f(FROM[4] + PART[4] * 0.45)}, ${f(SURF_Q - 1)}, q)) * smoothstep(0.02, 0.25, h);
+  v_look = vec4(look.xyz, edge);
   v_on = vec4(s * a_surf.z, p.x - p.y, T, h);
+  v_row = vec2(q, p.y);
 }
 `;
 
+// The sea's own shading (waterFace) on the wave's shape. All that is added
+// here is light through the lip, and foam.
 export const SURF_FRAG = `
 precision highp float;
 varying vec3 v_rel;
 varying vec3 v_n;
 varying vec4 v_look;
 varying vec4 v_on;
+varying vec2 v_row;
 uniform float u_ppm;
 uniform float u_dim;
+uniform float u_eyeUp;
 uniform float u_time;
-uniform vec3 u_tint;
+uniform vec4 u_surfPlace;
 ${AIR_GLSL}
 ${WAVE_GLSL}
+${SWELL_GLSL}
+${WATER_GLSL}
+float foamLace(vec2 g) {
+  return waveNoise(g) * 0.45 + waveNoise(g * 2.9 + 7.0) * 0.33 + waveNoise(g * 7.3 + 3.0) * 0.22;
+}
 void main() {
   if (v_look.w <= 0.004) discard;
-  vec3 view = normalize(v_rel);
-  vec3 n = normalize(v_n);
-  // Seen from inside the water: only its own green.
-  float inside = smoothstep(0.02, 0.22, dot(view, n));
-  float distM = length(v_rel) / u_ppm;
-  float near = exp(-distM / 90.0);
-  // Water drawn up the face: long streaks along the section, fine across it.
   vec2 on = v_on.xy;
-  vec2 fine = vec2(on.x * 1.1, on.y * 0.35 + u_time * 1.4);
-  float e = 0.15;
-  float r0 = waveNoise(fine) + 0.5 * waveNoise(fine * 2.7);
-  float rx = waveNoise(fine + vec2(e, 0.0)) + 0.5 * waveNoise(fine * 2.7 + vec2(e * 2.7, 0.0));
-  float ry = waveNoise(fine + vec2(0.0, e)) + 0.5 * waveNoise(fine * 2.7 + vec2(0.0, e * 2.7));
-  vec3 across = normalize(cross(n, vec3(0.0, 0.0, 1.0)) + vec3(1e-4, 0.0, 0.0));
-  vec3 up = cross(across, n);
-  n = normalize(n + (across * (r0 - rx) + up * (r0 - ry) * 0.6) * 0.55 * (0.25 + 0.75 * near));
-  vec4 wake = waveAt(v_rel.xy);
-  n = normalize(n - vec3(wake.xy, 0.0));
-  float facing = max(dot(-view, n), 0.0);
-  float mirror = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-  mirror = min(mirror, 0.6) * (1.0 - 0.75 * v_look.z);
-  vec3 r = reflect(view, n);
-  vec3 sky = waveSky(normalize(vec3(r.xy, max(r.z, 0.03))));
-  float lit = 0.62 + 0.38 * max(dot(n, SUN), 0.0);
-  vec3 body = u_tint * 1.25 + ZENITH * 0.035;
-  // Sun through the thin water near the lip.
-  float back = 0.55 + 0.45 * max(dot(normalize(view.xy + 1e-4), normalize(SUN.xy)), 0.0);
-  vec3 jade = vec3(0.08, 0.50, 0.46);
-  body = mix(body, jade, clamp(v_look.y * back * (0.85 + 0.25 * r0), 0.0, 1.0));
-  body *= lit * (1.0 - 0.45 * v_look.z);
-  vec3 c = mix(body, sky, mirror);
-  float glint = pow(max(dot(r, SUN), 0.0), 180.0);
-  c += vec3(1.0, 0.95, 0.84) * glint * (1.0 - v_look.z);
+  // The lip tears off in drops and strings, not along a line.
+  float tip = abs(v_row.x - ${f(FROM[2])});
+  float thrown = smoothstep(0.1, 0.7, v_on.z) * (1.0 - smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[0] + 0.8)}, v_on.z));
+  float torn = waveNoise(vec2(on.x * 1.7, v_on.z * 2.0)) * 0.5 + waveNoise(vec2(on.x * 6.0, on.y * 6.0 + u_time * 3.0)) * 0.5;
+  float whole = smoothstep(-0.2, 0.9, tip - 1.9 * thrown * smoothstep(0.35, 0.9, torn));
+  whole = mix(1.0, whole, thrown);
+  if (whole < 0.03) discard;
+  vec3 view = normalize(v_rel);
+  vec3 n0 = normalize(v_n);
+  // Seen from inside the water: only its own green.
+  float inside = smoothstep(0.02, 0.22, dot(view, n0));
+  float distM = length(v_rel) / u_ppm;
+  // Ripples lie on the sea and the wave runs in under them, so they are
+  // drawn up its face.
+  vec2 along = v_rel.xy / u_ppm - u_surfPlace.zw * v_row.y;
+  // The sun through the lip and the top of the face.
+  float back = 0.6 + 0.4 * max(dot(normalize(view.xy + 1e-4), normalize(SUN.xy)), 0.0);
+  float vein = 0.86 + 0.28 * waveNoise(vec2(on.x * 0.9, on.y * 0.22 + u_time * 0.8));
+  float thin = clamp(v_look.y * back * vein, 0.0, 0.92);
+  vec4 water = waterFace(u_waterTint, v_rel, 0.0, along, n0, thin, v_look.z);
+  // Water drawn up a face shows fine lines.
+  float line_ = waveNoise(vec2(on.x * 2.1, on.y * 0.10 + u_time * 0.5)) * 0.6 + waveNoise(vec2(on.x * 6.5, on.y * 0.28 + u_time)) * 0.4;
+  water.rgb *= 1.0 + (line_ - 0.5) * 0.42 * smoothstep(0.1, 0.7, 1.0 - n0.z) * exp(-distM / 60.0);
+  vec3 c = mix(water.rgb, vec3(0.045, 0.23, 0.23), inside);
   // Foam: solid where the wave has broken, lace as it thins.
-  vec2 g = on * vec2(0.9, 0.9) + vec2(0.0, v_on.z > ${f(SHUT_S[0])} ? u_time * 1.2 : u_time * 0.5);
-  float lace = waveNoise(g) * 0.45 + waveNoise(g * 2.9 + 7.0) * 0.33 + waveNoise(g * 7.3 + 3.0) * 0.22;
-  float foam = smoothstep(0.52, 0.86, v_look.x * 0.95 + lace * 0.62 * smoothstep(0.0, 0.25, v_look.x));
-  float streak = smoothstep(0.62, 0.9, waveNoise(vec2(on.x * 2.2, on.y * 0.22 + u_time * 0.8))) * 0.16 * smoothstep(-2.0, 0.5, v_on.z) * (1.0 - smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[1])}, v_on.z));
-  foam = max(max(foam, streak), wake.z * 0.8);
-  vec3 white = vec3(0.93, 0.96, 0.98) * (0.66 + 0.34 * max(dot(n, SUN), 0.0)) * (0.80 + 0.26 * lace) * (1.0 - 0.35 * v_look.z);
+  vec2 g = on * 0.9 + vec2(0.0, v_on.z > ${f(SHUT_S[0])} ? u_time * 1.2 : u_time * 0.5);
+  float lace = foamLace(g);
+  float foam = smoothstep(0.46, 0.96, v_look.x * 0.95 + lace * 0.62 * smoothstep(0.0, 0.25, v_look.x));
+  // Lit as the lumps it is made of.
+  float lump = (foamLace(g + vec2(0.16, 0.22)) - lace) * exp(-distM / 45.0);
+  vec3 white = vec3(0.95, 0.98, 1.0) * clamp(0.80 + 0.26 * (dot(dot(view, n0) > 0.0 ? -n0 : n0, SUN) - 0.4) - 0.8 * lump, 0.5, 1.1) * (1.0 - 0.3 * v_look.z);
   c = mix(c, white, foam);
-  c = mix(c, vec3(0.05, 0.24, 0.24) * (0.75 + 0.3 * r0), inside * (1.0 - foam));
   c = mix(c, WASH, u_dim);
   c = mix(c, HAZE, hazeAmount(distM));
-  gl_FragColor = vec4(c, v_look.w);
+  gl_FragColor = vec4(c, v_look.w * water.a * whole);
 }
 `;
 
@@ -479,7 +526,7 @@ void main() {
   float a = rnd(vec2(a_drop.z, round_ + 3.1));
   float b = rnd(vec2(a_drop.y, round_ + 7.7));
   float big = sqrt(h / ${f(REF_H)});
-  vec2 from = splash ? vec2(${f(REACH)} * h, 0.0) : surfShape(${f(FROM[1] + 1)} + 5.0 * a, T) * h;
+  vec2 from = splash ? vec2(${f(REACH)} * h, 0.0) : surfShape(${f(FROM[1] + 1)} + ${f(PART[1] * 0.5)} * a, T) * h;
   // The offshore wind blows it back over the wave.
   vec2 v = splash ? vec2(1.5 + 4.0 * a, 2.0 + 5.0 * b) * big : vec2(-1.0 - 3.0 * a, 1.2 + 2.2 * b) * big;
   float drag = splash ? 1.0 : 0.6;
@@ -505,24 +552,29 @@ void main() {
 }
 `;
 
-const BROKEN = 46;
-const AHEAD = 40;
+const BROKEN = 66;
+const AHEAD = 58;
 
 /** The surf in the ground renderer's context. `link` builds a program. */
 export function createSurfGpu(gl, link) {
-  if (gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) < 2) return null;
+  if (gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS) < 5) return null;
+  if (gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 11) return null;
   const program = link(SURF_VERT, SURF_FRAG);
   const drops = link(DROP_VERT, DROP_FRAG);
   const t = surfTable();
   const shape = new Uint8Array(SURF_T * SURF_Q * 4);
   const look = new Uint8Array(SURF_T * SURF_Q * 4);
+  const face = new Uint8Array(SURF_T * SURF_Q * 4);
   const word = (v, [lo, hi]) => Math.max(0, Math.min(65535, Math.round((v - lo) / (hi - lo) * 65535)));
   const byte = v => Math.max(0, Math.min(255, Math.round(v * 255)));
   for (let i = 0; i < SURF_T * SURF_Q; i++) {
-    const u = word(t[i * 6], U_RANGE);
-    const z = word(t[i * 6 + 1], Z_RANGE);
+    const u = word(t[i * 7], U_RANGE);
+    const z = word(t[i * 7 + 1], Z_RANGE);
     shape.set([u >> 8, u & 255, z >> 8, z & 255], i * 4);
-    look.set([byte(t[i * 6 + 2] * 0.5 + 0.5), byte(t[i * 6 + 3] * 0.5 + 0.5), byte(t[i * 6 + 4]), byte(t[i * 6 + 5])], i * 4);
+    const nu = word(t[i * 7 + 2], [-1, 1]);
+    const nz = word(t[i * 7 + 3], [-1, 1]);
+    face.set([nu >> 8, nu & 255, nz >> 8, nz & 255], i * 4);
+    look.set([byte(t[i * 7 + 4]), byte(t[i * 7 + 5]), byte(t[i * 7 + 6]), 255], i * 4);
   }
   const texture = bytes => {
     const tex = gl.createTexture();
@@ -536,6 +588,7 @@ export function createSurfGpu(gl, link) {
   };
   const shapeTex = texture(shape);
   const lookTex = texture(look);
+  const faceTex = texture(face);
 
   const cols = BROKEN + AHEAD + 1;
   const grid = new Float32Array(cols * SURF_Q * 2 * 3);
@@ -577,22 +630,25 @@ export function createSurfGpu(gl, link) {
 
   return {
     /**
-     * `surf`: { place (placeSurf), waves (surfWaves), time, tint }. `view(p)`
-     * sets the camera on a program, `bindWaves(p)` the board's own waves on
-     * texture unit 1. Uses units 7 and 8 or the last two there are.
+     * `surf`: { place (placeSurf), waves (surfWaves), time }. `view(p)` sets the
+     * camera on a program and `surface(p)` the look of the sea round it
+     * (chaseGround.js). Uses texture units from `unit`, three of them.
      */
-    draw(surf, camera, air, view, bindWaves, unit) {
+    draw(surf, camera, view, surface, unit) {
       const { place, waves } = surf;
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, shapeTex);
       gl.activeTexture(gl.TEXTURE0 + unit + 1);
       gl.bindTexture(gl.TEXTURE_2D, lookTex);
+      gl.activeTexture(gl.TEXTURE0 + unit + 2);
+      gl.bindTexture(gl.TEXTURE_2D, faceTex);
       gl.activeTexture(gl.TEXTURE0);
       const common = p => {
         view(p);
         const loc = name => uniformLoc(gl, p, name);
         gl.uniform1i(loc('u_surfShape'), unit);
         gl.uniform1i(loc('u_surfLook'), unit + 1);
+        gl.uniform1i(loc('u_surfFace'), unit + 2);
         gl.uniform1f(loc('u_ppm'), place.ppm);
         gl.uniform1f(loc('u_surfSlow'), place.slow);
         gl.uniform4f(loc('u_surfPlace'), place.x - camera.eyeX, place.y - camera.eyeY, place.dx, place.dy);
@@ -604,11 +660,8 @@ export function createSurfGpu(gl, link) {
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
       let loc = common(program);
-      bindWaves(program);
-      gl.uniform1f(loc('u_dim'), air.dim);
-      gl.uniform1f(loc('u_hazeThin'), air.thin);
+      surface(program);
       gl.uniform1f(loc('u_time'), surf.time % 1000);
-      gl.uniform3fv(loc('u_tint'), surf.tint);
       gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuf);
       const a = attribLoc(gl, program, 'a_surf');

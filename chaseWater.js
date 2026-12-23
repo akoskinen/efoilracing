@@ -17,6 +17,7 @@
 ////////////////////////////////////////////////////////////
 
 import { uniformLoc } from './glLocations.js';
+import { REEF_GLSL } from './reef.js';
 
 const RIPPLE_N = 256;
 // Slopes are stored within this many times their own typical size.
@@ -35,9 +36,12 @@ const f = v => v.toFixed(4);
 
 /**
  * Needs AIR_GLSL, WAVE_GLSL and SWELL_GLSL before it. `waterShade(photo, delta, z)`
- * gives the lit water and how much of it to use in alpha.
+ * gives the lit water and how much of it to use in alpha. waterFace is the same
+ * for water that leans, on a breaking wave (surf.js): one look for both, so
+ * the wave has no edge in the sea.
  */
 export const WATER_GLSL = `
+${REEF_GLSL}
 uniform float u_waterOn;
 uniform sampler2D u_ripple;
 uniform sampler2D u_shoreNear;
@@ -72,8 +76,13 @@ vec3 rippleLayer(vec2 m, vec2 at, float size, vec2 turn, float slope) {
   return vec3(vec2(s.x * turn.x - s.y * turn.y, s.x * turn.y + s.y * turn.x) * slope, lost * slope * slope);
 }
 uniform float u_focal;
-vec4 waterShade(vec3 photo, vec2 delta, float z) {
+// rel: world px from the eye. z: land height. m: metres along the water, where
+// the ripples lie. n0: which way it faces before ripples and swell. thin: how
+// much light comes through it. shade: how much of the sky is shut out.
+vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, float shade) {
   if (u_waterOn <= 0.0) return vec4(0.0);
+  vec2 delta = rel.xy;
+  float steep = 1.0 - n0.z;
   float shore = shoreDistance(delta);
   // The shore bank's rougher coastline lifts some sea by a metre or two.
   // Well out from the shore this map knows better.
@@ -81,10 +90,12 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
   if (wet <= 0.0) return vec4(0.0);
   vec2 m = delta / u_ppm;
   // Wind comes in patches: smoother and darker here, ruffled there.
-  float gust = 0.55 + 0.9 * texture2D(u_ripple, m / 390.0 + u_rippleAt[2] * 0.13).b * ${f(RIPPLE_RANGE)};
+  float gust = 0.55 + 0.9 * texture2D(u_ripple, along / 390.0 + u_rippleAt[2] * 0.13).b * ${f(RIPPLE_RANGE)};
   // The lee of the shore is calmer.
   gust *= mix(0.55, 1.0, smoothstep(0.0, 60.0, shore));
-  vec3 a = ${LAYERS.map((l, i) => `rippleLayer(m, u_rippleAt[${i}], ${f(l.sizeM)}, vec2(${f(Math.cos(l.turn))}, ${f(Math.sin(l.turn))}), ${f(l.slope)})`).join('\n    + ')};
+  // A steep face is drawn smooth.
+  gust *= 1.0 - 0.6 * smoothstep(0.05, 0.6, steep);
+  vec3 a = ${LAYERS.map((l, i) => `rippleLayer(along, u_rippleAt[${i}], ${f(l.sizeM)}, vec2(${f(Math.cos(l.turn))}, ${f(Math.sin(l.turn))}), ${f(l.slope)})`).join('\n    + ')};
   vec4 wave = waveAt(delta);
   vec2 g = a.xy * gust + wave.xy;
   float rough = 0.0035 + a.z * gust * gust;
@@ -99,8 +110,13 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
     rough += lost * share * share;
     high = swellHeight(m) * share * exp(-footM * 0.12);
   }
-  vec3 n = normalize(vec3(-g, 1.0));
-  vec3 view = normalize(vec3(delta, -u_eyeUp));
+  // The level frame, tipped over to face n0.
+  float q = 1.0 / max(1.0 + n0.z, 0.05);
+  vec3 tx = vec3(1.0 - n0.x * n0.x * q, -n0.x * n0.y * q, -n0.x);
+  vec3 ty = vec3(-n0.x * n0.y * q, 1.0 - n0.y * n0.y * q, -n0.y);
+  vec3 lean = tx * g.x + ty * g.y;
+  vec3 n = normalize(n0 - lean);
+  vec3 view = normalize(rel);
   float facing = max(dot(-view, n), 0.02);
   float sigma = sqrt(rough);
   // Fresnel on a rough surface (Bruneton's fit), so far water keeps its colour.
@@ -108,22 +124,39 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
   mirror = min(mirror, 0.55);
   vec3 r = reflect(view, n);
   // A face leaning away from the eye mirrors the horizon, not the zenith.
+  float low = smoothstep(0.15, -0.35, r.z) * smoothstep(0.02, 0.3, steep);
   r.z = max(r.z, 0.0) + sigma * 0.9;
   vec3 sky = waveSky(normalize(r));
   // The water's own colour; the photo returns over the shallows.
   float deep = smoothstep(0.5, u_shoalM, shore);
   vec3 body = mix(photo, u_waterTint * (1.05 + 0.16 * gust), deep * 0.94);
   body *= 1.0 + clamp(high * 0.45, -0.25, 0.5);
+  // A leaning face mirrors the sea in front of it as much as the sky.
+  sky = mix(sky, body * 1.6 + vec3(0.02, 0.05, 0.055), low) * (1.0 - 0.5 * shade);
+  if (u_reefOn > 0.0) {
+    vec3 bent = normalize(n0 - lean * 0.8);
+    vec3 ray = dot(view, bent) < -0.02 ? refract(view, bent, 0.752) : view;
+    vec4 reef = reefSee(vec3(m, (rel.z + u_eyeUp) / u_ppm), ray);
+    body = body * reef.a + reef.rgb * (1.0 - 0.45 * shade);
+  }
+  // Daylight comes in through the back of a wave.
+  body += vec3(0.014, 0.105, 0.100) * smoothstep(0.15, 0.9, steep) * (1.0 - 0.3 * shade);
+  body = mix(body, vec3(0.09, 0.56, 0.50), thin);
+  body *= 1.0 - 0.35 * shade;
   // Light through the faces turned to the sun.
-  body *= 1.0 + clamp(dot(-g, SUN.xy) * 1.6, -0.35, 0.6);
+  body *= 1.0 + clamp((steep > 0.0005 ? dot(n, SUN) - SUN.z : dot(-g, SUN.xy)) * 1.6, -0.35, 0.6);
   vec3 c = mix(body, sky, mirror);
   // The sun, spread by the ripples too small to see (Cox and Munk).
   vec3 h = normalize(SUN - view);
-  vec2 off = g + h.xy / h.z;
-  float glitter = exp(-dot(off, off) / (2.0 * rough)) / (6.2832 * rough);
+  float up = dot(h, n0);
+  vec2 off = g + vec2(dot(h, tx), dot(h, ty)) / max(up, 0.05);
+  float glitter = step(0.05, up) * (1.0 - shade) * exp(-dot(off, off) / (2.0 * rough)) / (6.2832 * rough);
   c += vec3(1.0, 0.95, 0.84) * min(glitter * mirror * 0.16 / facing, 1.0);
   c = mix(c, vec3(0.9, 0.94, 0.96), wave.z * 0.8);
   return vec4(c, wet);
+}
+vec4 waterShade(vec3 photo, vec2 delta, float z) {
+  return waterFace(photo, vec3(delta, -u_eyeUp), z, delta / u_ppm, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
 }
 `;
 
