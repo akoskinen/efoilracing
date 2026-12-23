@@ -34,7 +34,16 @@ export function washAmount(kmh, recentPeakKmh) {
 /** The rail tearing the water in a rail turn. `rail` is railSprayGain's 0..1.75. */
 export function railSplash(rail, kmh, distanceM = 0) {
   if (!(rail > 0)) return 0;
-  return rail / 1.75 * clamp01((kmh - 4) / 30) * Math.min(1, 12 / Math.max(1, distanceM)) ** 0.7 * clamp01(1 - (distanceM - 20) / 80);
+  return rail / 1.75 * clamp01((kmh - 4) / 30) * splashReach(distanceM);
+}
+
+function splashReach(distanceM) {
+  return Math.min(1, 12 / Math.max(1, distanceM)) ** 0.7 * clamp01(1 - (distanceM - 20) / 80);
+}
+
+/** Speed in the splashing: 0 up to 20 km/h, where the water sounds as recorded, 1 from 45. */
+export function splashPace(kmh) {
+  return clamp01((kmh - 20) / 25);
 }
 
 /** Wind in the ears, 0..1: light just off the water, blowing from 30 km/h, still growing after. */
@@ -44,7 +53,7 @@ export function windInEars(kmh) {
 }
 
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, lift, heightM, rail = 0, spray = 0, distanceM = 0 }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
@@ -52,7 +61,10 @@ export function rideMix({ kmh, lift, heightM, rail = 0, spray = 0, distanceM = 0
     bed: (0.32 + 0.68 * push + 0.16 * wake) * (1 - foil),
     wash: 0.55 * push + 0.7 * wake,
     wind: foil * windInEars(kmh),
-    rail: railSplash(rail, kmh, distanceM),
+    // The rail in a rail turn, or the board slapping the water after a dip,
+    // which is as loud slow as fast.
+    rail: Math.max(railSplash(rail, kmh, distanceM), clamp01(splash) * splashReach(distanceM)),
+    splashPace: splashPace(kmh),
     // The camera among the drops off the mast (sprayAround in chaseSpray.js).
     spray: clamp01(spray),
     music: musicLevel(heightM),
@@ -132,22 +144,32 @@ function createBirdCalls(ctx, out, buffer) {
 // at once, so slow lapping turns into quick, dense splashing. The sources run
 // only while there is a splash to hear. The rail's first touch lands a little
 // harder. Spray round the camera is the same water, faster still and thinner.
-const RAIL_SPLASH = { full: RAIL_LEVEL, rates: [1.25, 1.6], thinHz: 320, hit: 1.7, rise: 0.025, from: 0 };
-const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [1.55, 2.05], thinHz: 480, hit: 1, rise: 0.1, from: 0.04 };
-function createSplash(ctx, out, buffer, { full, rates, thinHz, hit, rise, from }) {
+// Each pair is slow and fast: up to 20 km/h it plays as recorded or close to
+// it, and it quickens and brightens with speed (splashPace).
+const RAIL_SPLASH = { full: RAIL_LEVEL, rates: [[1, 1.25], [1.08, 1.6]], thinHz: [120, 320], brightDb: [0, 4], hit: 1.7, rise: 0.025, from: 0 };
+const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [[1.1, 1.55], [1.3, 2.05]], thinHz: [260, 480], brightDb: [1, 4], hit: 1, rise: 0.1, from: 0.04 };
+function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, rise, from }) {
   let playing = null;
   let last = 0;
-  return function step(level, at) {
+  let lastPace = 0;
+  const mid = ([slow, fast], pace) => slow + (fast - slow) * pace;
+  return function step(level, at, pace = 1) {
+    if (playing && Math.abs(pace - lastPace) > 0.02) {
+      lastPace = pace;
+      playing.sources.forEach((source, i) => source.playbackRate.setTargetAtTime(mid(rates[i], pace), at, 0.12));
+      playing.thin.setTargetAtTime(mid(thinHz, pace), at, 0.12);
+      playing.bright.setTargetAtTime(mid(brightDb, pace), at, 0.12);
+    }
     if (level > from && !playing) {
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0, at);
       const thin = ctx.createBiquadFilter();
       thin.type = 'highpass';
-      thin.frequency.value = thinHz;
+      thin.frequency.value = mid(thinHz, pace);
       const bright = ctx.createBiquadFilter();
       bright.type = 'highshelf';
       bright.frequency.value = 2200;
-      bright.gain.value = 4;
+      bright.gain.value = mid(brightDb, pace);
       thin.connect(bright).connect(gain).connect(out);
       const sources = rates.map(rate => {
         const source = ctx.createBufferSource();
@@ -155,13 +177,14 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, hit, rise, from }
         source.loop = true;
         source.loopStart = LOOP_START;
         source.loopEnd = LOOP_START + 31;
-        source.playbackRate.value = rate;
+        source.playbackRate.value = mid(rate, pace);
         source.connect(thin);
         source.start(at, LOOP_START + Math.random() * 30);
         return source;
       });
       sources[0].onended = () => gain.disconnect();
-      playing = { gain: gain.gain, sources };
+      playing = { gain: gain.gain, sources, thin: thin.frequency, bright: bright.gain };
+      lastPace = pace;
       playing.gain.setTargetAtTime(level * full * hit, at, rise);
       playing.gain.setTargetAtTime(level * full, at + 0.16, 0.14);
       last = level;
@@ -208,10 +231,10 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, rail = 0, spray = 0, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, spray = 0, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
-      stepRail?.(rail, at);
-      stepSpray?.(spray, at);
+      stepRail?.(rail < 0.01 ? 0 : rail, at, splashPace);
+      stepSpray?.(spray, at, splashPace);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);

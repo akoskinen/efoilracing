@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BOARD_LIFT_KMH, SPEED_CONVERSION } from './riders.js';
 import {
-  createWaterSound, rideMix, washAmount, lapSoundtrack, windInEars
+  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars
 } from './waterSound.js';
 
 const mix = (kmh, lift = 0, heightM = 0) => rideMix({ kmh, lift, heightM, maxKmh: 60 });
@@ -129,4 +129,13 @@ test('the wind blows in the ears from 30 km/h and keeps growing', () => {
   assert.ok(windInEars(16) < 0.25);
   assert.ok(windInEars(30) > 0.55, 'most of it is there by 30');
   assert.ok(windInEars(62) > 0.99);
+});
+
+test('a slap is heard slow as well as fast, and only speed quickens the splashing', () => {
+  const at = kmh => rideMix({ kmh, lift: 1, heightM: 4, splash: 1, distanceM: 6 });
+  assert.ok(at(17).rail > 0.7);
+  assert.equal(at(17).rail, at(50).rail);
+  assert.equal(splashPace(18), 0);
+  assert.equal(splashPace(50), 1);
+  assert.ok(splashPace(30) > 0.2 && splashPace(30) < 0.6);
 });

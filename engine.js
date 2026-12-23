@@ -29,10 +29,11 @@ import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
-  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
+  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
 } from "./railTurn.js";
 import { inferGhostPose } from "./ghostPose.js";
-import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch } from "./rideHeight.js";
+import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, railDipM
+} from "./rideHeight.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   nearestVisiblePlace, placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
@@ -1083,6 +1084,8 @@ function waveInput() {
       if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6, g.rideM);
     }
   }
+  pushSplashWave(sources, riderSplash);
+  if (!ghostReplay) pushSplashWave(sources, ghostSplash);
   // The reflection ripples with the water under the board, close up only.
   const probe = READ_WAVES && isChaseZoom() ? { x: cx, y: cy } : null;
   return { centerX: cx, centerY: cy, ppm, dt, sources, probe };
@@ -1215,6 +1218,7 @@ const AudioManager = {
             // How hard the low rail is in the water, as its spray has it.
             rail: (replay?.liftM ?? shownBoardLiftM) >= BOARD_LIFT_M * 0.98
                 ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
+            splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
             spray: spraySoundLevel(),
             motor: replay ? replayMotor(dt, replay.speedKmh || 0)
                 : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
@@ -1409,6 +1413,8 @@ let railDrag = createRailDrag();
 function clearRailMotion() {
   railState = createRailTurn();
   railDrag = createRailDrag();
+  leanAimDeg = 0;
+  leanVelDps = 0;
 }
 
 function resetRideForNewTrack() {
@@ -3875,6 +3881,22 @@ function advancePositionBySpeed(speedKmh, dt) {
 
 const BANK_ANGLE_MAX = RIDER_BANK_MAX;
 let bankAngleDeg     = 0;
+// The keys and the stick move an aim, and the board rolls after it like a
+// weight on a damped spring: it leaves, crosses upright and settles into a
+// full lean without a corner in the motion. About a tenth of a second behind.
+let leanAimDeg = 0;
+let leanVelDps = 0;
+const LEAN_FOLLOW_HZ = 18;   // radians a second
+
+function followLean(dt) {
+  if (!(dt > 0)) return;
+  const keep = Math.exp(-LEAN_FOLLOW_HZ * dt);
+  const off = bankAngleDeg - leanAimDeg;
+  const pull = (leanVelDps + LEAN_FOLLOW_HZ * off) * dt;
+  bankAngleDeg = leanAimDeg + (off + pull) * keep;
+  leanVelDps = (leanVelDps - LEAN_FOLLOW_HZ * pull) * keep;
+  if (leanAimDeg === 0 && Math.abs(bankAngleDeg) < 0.05 && Math.abs(leanVelDps) < 1) bankAngleDeg = leanVelDps = 0;
+}
 // Foil height shown in chase. Above 15 km/h HUD speed the board lifts to
 // 50 cm, easing in and out over BOARD_TAKEOFF_S; below it settles back onto
 // the water over BOARD_TOUCHDOWN_S.
@@ -3892,13 +3914,21 @@ const rideHeight = createRideHeight((Math.random() * 4294967296) >>> 0);
 let rideHeightM = RIDE_NOMINAL_M;
 let rideSpeedScale = 1;
 let propBreachS = 0;
-let rideTouchS = 0;
-let rideBounce = 0;
+// Just out of a rail turn the board is high because the rail carried it there,
+// not because it breached.
+let railedS = 0;
+const RAILED_S = 1;
+// The board slapping the water after a dip, for each board on the course.
+const riderSplash = createSplash();
+const ghostSplash = createSplash();
+const SPLASH_WAVE_S = 0.3;
+const SPLASH_WAVE_PRESS = 24;
+const SPLASH_WAVE_FOAM = 3;
 const RIDE_BREACH_HOLD_S = 0.6;
 const RIDE_BREACH_SINK_MS2 = 1.6;
-const RIDE_TOUCH_HOLD_S = 0.35;
+// Speed scrubbed a second with the board RIDE_TOUCH_FULL_M deep in the water.
 const RIDE_TOUCH_DECEL_KMHS = 26;
-const RIDE_TOUCH_BOUNCE_MS = 0.9;
+const RIDE_TOUCH_FULL_M = 0.1;
 
 // The board pitches with the wing's flight path (rideHeight.js boardPitchDeg).
 const boardPitch = createPitch();
@@ -3936,8 +3966,9 @@ function resetRideHeight() {
   rideHeightM = RIDE_NOMINAL_M;
   rideSpeedScale = 1;
   propBreachS = 0;
-  rideTouchS = 0;
-  rideBounce = 0;
+  railedS = 0;
+  riderSplash.reset();
+  ghostSplash.reset();
 }
 
 function stepRideHeight(dt) {
@@ -3945,8 +3976,7 @@ function stepRideHeight(dt) {
   const absBank = Math.abs(bankAngleDeg);
   const carveDeg = Math.min(absBank, BANK_ANGLE_MAX);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  let push = rideBounce;
-  rideBounce = 0;
+  let push = 0;
   if (propBreachS > 0) push -= RIDE_BREACH_SINK_MS2 * dt;
   const st = rideHeight.step(dt, {
     throttle: ridePowerPct() / 100,
@@ -3954,21 +3984,17 @@ function stepRideHeight(dt) {
     kmh: speed * speedConversion,
     liftKmh: BOARD_LIFT_KMH,
     foil,
-    floorM: railFloorM(carveDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M),
+    floorM: leanFloorM(absBank),
+    clearM: railClearanceM(absBank, RAIL_CLEARANCE_REAL_M),
+    pin: railPivot(absBank),
     push
   });
   rideHeightM = st.heightM;
   propBreachS = Math.max(0, propBreachS - dt);
-  rideTouchS = Math.max(0, rideTouchS - dt);
-  // Past the full lean the rail is the pivot, so neither extreme applies.
-  const carving = absBank <= BANK_ANGLE_MAX;
-  if (carving && st.breach && propBreachS <= 0) propBreachS = RIDE_BREACH_HOLD_S;
-  if (carving && st.touch && rideTouchS <= 0) {
-    rideTouchS = RIDE_TOUCH_HOLD_S;
-    rideBounce = RIDE_TOUCH_BOUNCE_MS;
-  }
+  railedS = absBank > BANK_ANGLE_MAX + 0.5 ? RAILED_S : Math.max(0, railedS - dt);
+  if (!railedS && st.breach && propBreachS <= 0) propBreachS = RIDE_BREACH_HOLD_S;
   rideSpeedScale = foil > 0.98
-    ? speedScaleAt(mastEquivalentM(rideHeightM, carveDeg, MAST_REAL_M))
+    ? speedScaleAt(mastEquivalentM(absBank > BANK_ANGLE_MAX ? Math.min(rideHeightM, leanFloorM(BANK_ANGLE_MAX)) : rideHeightM, carveDeg, MAST_REAL_M))
     : 1;
 }
 
@@ -3988,24 +4014,24 @@ const UNLEAN_MAX_DPS = BANK_ANGLE_MAX / 0.5;
 // side) the way a released key does, no faster than UNLEAN_MAX_DPS.
 function unleanToward(dt, target) {
   const decayPow = Math.pow(bankDecay, 60 * dt);
-  let next = target + (bankAngleDeg - target) * decayPow;
+  let next = target + (leanAimDeg - target) * decayPow;
   const maxStep = UNLEAN_MAX_DPS * dt;
-  if (Math.abs(next - bankAngleDeg) > maxStep) {
-    next = bankAngleDeg + Math.sign(next - bankAngleDeg) * maxStep;
+  if (Math.abs(next - leanAimDeg) > maxStep) {
+    next = leanAimDeg + Math.sign(next - leanAimDeg) * maxStep;
   }
-  bankAngleDeg = next;
+  leanAimDeg = next;
 }
 
 // Leaning across to the other side: come up through flat at the unlean
 // rate, and only start the new lean once past it. Returns the time left
 // over after reaching flat, or -1 while still coming up.
 function swingThroughFlat(dt) {
-  const need = Math.abs(bankAngleDeg) / UNLEAN_MAX_DPS;
+  const need = Math.abs(leanAimDeg) / UNLEAN_MAX_DPS;
   if (need > dt) {
-    bankAngleDeg -= Math.sign(bankAngleDeg) * UNLEAN_MAX_DPS * dt;
+    leanAimDeg -= Math.sign(leanAimDeg) * UNLEAN_MAX_DPS * dt;
     return -1;
   }
-  bankAngleDeg = 0;
+  leanAimDeg = 0;
   leanCarryDps = UNLEAN_MAX_DPS;
   return dt - need;
 }
@@ -4305,20 +4331,20 @@ function padChaseSettings() {
 // lean rate; easing off decays toward the target the way a released key does.
 function approachBank(dt, target) {
   const capped = Math.max(-BANK_ANGLE_MAX, Math.min(BANK_ANGLE_MAX, target));
-  if (capped !== 0 && bankAngleDeg !== 0 && Math.sign(capped) !== Math.sign(bankAngleDeg)) {
+  if (capped !== 0 && leanAimDeg !== 0 && Math.sign(capped) !== Math.sign(leanAimDeg)) {
     dt = swingThroughFlat(dt);
     if (dt <= 0) return;
   }
-  const gap = capped - bankAngleDeg;
-  const increasing = Math.abs(capped) > Math.abs(bankAngleDeg) + 0.05;
+  const gap = capped - leanAimDeg;
+  const increasing = Math.abs(capped) > Math.abs(leanAimDeg) + 0.05;
   if (increasing && gap !== 0) {
-    const rate = leanRateNow(Math.abs(bankAngleDeg), dt);
-    bankAngleDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
+    const rate = leanRateNow(Math.abs(leanAimDeg), dt);
+    leanAimDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
   } else {
     unleanToward(dt, capped);
-    if (Math.abs(bankAngleDeg - capped) < 0.05) bankAngleDeg = capped;
+    if (Math.abs(leanAimDeg - capped) < 0.05) leanAimDeg = capped;
   }
-  if (Math.abs(bankAngleDeg) < 0.05 && Math.abs(capped) < 0.05) bankAngleDeg = 0;
+  if (Math.abs(leanAimDeg) < 0.05 && Math.abs(capped) < 0.05) leanAimDeg = 0;
 }
 
 // What the rider is asking the lean to do. The last bit of stick travel
@@ -4348,16 +4374,16 @@ function updateBankAngle(dt, stick, railDown) {
     // commitment for the next turn, even if it went down on the old side.
     noteRailSideChange(railState);
     leanCarryDps = 0;
-    if (Math.abs(bankAngleDeg) < 0.5) {
-      bankAngleDeg = 0;
+    if (Math.abs(leanAimDeg) < 0.5) {
+      leanAimDeg = 0;
     } else {
       unleanToward(dt, 0);
-      if (Math.abs(bankAngleDeg) < 0.05) bankAngleDeg = 0;
+      if (Math.abs(leanAimDeg) < 0.05) leanAimDeg = 0;
     }
     return;
   }
 
-  if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== cmd.sign) {
+  if (leanAimDeg !== 0 && Math.sign(leanAimDeg) !== cmd.sign) {
     // A press before the board crosses 0° is already the next rail turn.
     noteRailSideChange(railState);
     dt = swingThroughFlat(dt);
@@ -4368,11 +4394,11 @@ function updateBankAngle(dt, stick, railDown) {
   const owned = stepRailTurn(railState, dt, {
     button,
     full: cmd.full,
-    bankMag: Math.abs(bankAngleDeg),
+    bankMag: Math.abs(leanAimDeg),
     duration: Number.isFinite(duration) ? duration : 1.5
   });
   if (owned != null) {
-    bankAngleDeg = cmd.sign * owned;
+    leanAimDeg = cmd.sign * owned;
     return;
   }
 
@@ -4381,7 +4407,7 @@ function updateBankAngle(dt, stick, railDown) {
     return;
   }
 
-  let currentMag = Math.abs(bankAngleDeg);
+  let currentMag = Math.abs(leanAimDeg);
   if (currentMag > BANK_ANGLE_MAX) {
     unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
     return;
@@ -4389,7 +4415,7 @@ function updateBankAngle(dt, stick, railDown) {
   const rate = leanRateNow(currentMag, dt);
   currentMag += rate * dt;
   if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
-  bankAngleDeg = cmd.sign * currentMag;
+  leanAimDeg = cmd.sign * currentMag;
 }
 
 // --- Turn Radius Interpolation ---
@@ -5534,7 +5560,7 @@ function ghostFrameWorld(frame) {
     heading: ghostFrameHeadingToScreen(frame),
     speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
     liftM,
-    rideM: Number.isFinite(rideM) && frame.rideM != null ? rideM : RIDE_NOMINAL_M,
+    rideM: Number.isFinite(rideM) && frame.rideM != null ? rideM : assumedRideM(leanDeg || 0),
     leanDeg: Number.isFinite(leanDeg) ? leanDeg : 0,
     roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0,
     power: Number.isFinite(power) ? power : undefined
@@ -6324,13 +6350,16 @@ function update(dt){
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
   }
   if (!thrust) speed -= activeRider.decelRate * 0.5 * dt;
-  if (rideTouchS > 0) speed -= RIDE_TOUCH_DECEL_KMHS / speedConversion * dt;
+  if (rideHeight.state.touch) {
+    speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, rideHeight.state.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
+  }
   // Over the top speed (it fell as the board dropped) eases back down.
   if (speed > top) speed = Math.max(top, speed - activeRider.decelRate * dt);
   speed = Math.max(0, speed);
   stepBoardLift(dt);
 
   updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
+  followLean(dt);
   stepRideHeight(dt);
   stepBoardPitch(dt);
   speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
@@ -6923,27 +6952,37 @@ const BOARD_HALF_BEAM_REAL_M = 0.30;
 const RAIL_CLEARANCE_REAL_M = 0.07;
 const MAST_M = MAST_REAL_M;
 
-function smoothMin(a, b, k) {
-  const h = Math.max(k - Math.abs(a - b), 0) / k;
-  return Math.min(a, b) - h * h * k / 4;
+// The deck height that keeps the low rail clear at a lean, and in a rail turn
+// the height with the rail riding on the water.
+function leanFloorM(absDeg) {
+  return absDeg > BANK_ANGLE_MAX
+    ? MAST_REAL_M - railWingDepthM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M)
+    : railFloorM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
 }
 
-// How deep the wing rides, in real metres, at a lean. Flying level the deck
-// is BOARD_LIFT_M above the water. Leaning tips the low rail towards the
-// water, so past about 43° the rider brings the board higher on the mast,
-// keeping the rail RAIL_CLEARANCE_REAL_M clear. The wing and the motor pod,
-// 10 cm above it, stay under; only at the full 55° does the high wing tip
-// just break the surface. A rail turn past that eases the clearance to
-// nothing at 60°. From there the rail is the pivot and the wing rises.
+// How much the rail, not the wing, sets the height: 0 at 55°, 1 from 60°.
+function railPivot(absDeg) {
+  return smoothstep01((absDeg - BANK_ANGLE_MAX) / (RAIL_TOUCH_DEG - BANK_ANGLE_MAX));
+}
+
+// A lap or a log with no recorded height flies the nominal, eased up where
+// the lean needs it.
+function assumedRideM(leanDeg) {
+  const floor = leanFloorM(Math.min(Math.abs(leanDeg), BANK_ANGLE_MAX));
+  const k = 0.1;
+  const h = Math.max(k - Math.abs(RIDE_NOMINAL_M - floor), 0) / k;
+  return Math.max(RIDE_NOMINAL_M, floor) + h * h * k / 4;
+}
+
+// How deep the wing rides, in real metres, at a lean. The ride height
+// (rideHeight.js) already keeps the low rail clear, softly, and lets it dip
+// into the water after a hard switch. Past 55° the rail is the pivot: its
+// clearance eases to nothing at 60°, and from there the wing rises.
 function wingDepthRealM(rollRad, rideM = BOARD_LIFT_M) {
-  const a = Math.abs(rollRad);
-  const deg = a * 180 / Math.PI;
-  if (deg > BANK_ANGLE_MAX) {
-    return railWingDepthM(deg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
-  }
+  const deg = Math.abs(rollRad) * 180 / Math.PI;
   const level = MAST_REAL_M - rideM;
-  const rail = MAST_REAL_M * Math.cos(a) - BOARD_HALF_BEAM_REAL_M * Math.sin(a) - RAIL_CLEARANCE_REAL_M;
-  return smoothMin(level, rail, 0.04);
+  const u = railPivot(deg);
+  return u > 0 ? level + (MAST_REAL_M - leanFloorM(deg) - level) * u : level;
 }
 
 // The wing is the pivot and `pos` is where it runs. A lean swings the deck to
@@ -7015,10 +7054,37 @@ function breachSpray(cut, stance) {
   return { x: cut.x, y: cut.y, side: Math.sign(stance.tipSideM) || 1, strength: 1 };
 }
 
-// The hull touching down at speed: a full sheet off the middle of the board.
-function touchSpray(x, y, worldHeading, leanDeg) {
-  const mid = boardMiddle(x, y, worldHeading);
-  return { x: mid.x, y: mid.y, side: Math.sign(leanDeg) || 1, gain: 1.75, spanM: RAIL_SPRAY_SPAN_M };
+// How deep a board's low rail is in the water in a dip. A rail turn is not one.
+function boardDipM(rideM, leanDeg, liftM) {
+  const deg = Math.abs(leanDeg);
+  if (!(liftM >= BOARD_LIFT_M * 0.98) || deg > BANK_ANGLE_MAX) return 0;
+  return railDipM(rideM, leanFloorM(deg), RAIL_CLEARANCE_REAL_M);
+}
+
+// Follow a board's dips. The splash stays where the rail first touched.
+function stepSplash(splash, dt, dipM, stance, x, y, worldHeading) {
+  splash.step(dt, dipM, () => ({
+    ...offsetRight(x, y, worldHeading, stance.railSideM, stance.railAheadM),
+    heading: worldHeading,
+    side: Math.sign(stance.railSideM) || 1
+  }));
+}
+
+// The sheet it throws sideways, for as long as the slap lasts.
+function splashSpray(splash) {
+  if (!splash.wet || splash.t > 0.35) return null;
+  return { x: splash.x, y: splash.y, side: splash.side, strength: splash.strength, spanM: RAIL_SPRAY_SPAN_M };
+}
+
+// And the wave: one hard push on the water at that spot.
+function pushSplashWave(out, splash) {
+  if (!(splash.t < SPLASH_WAVE_S)) return;
+  const k = splash.strength * Math.sin(Math.PI * Math.min(1, (splash.t + 0.05) / (SPLASH_WAVE_S + 0.05)));
+  out.push({
+    x: splash.x, y: splash.y, heading: splash.heading,
+    halfLenM: 0.8, halfBeamM: 0.35,
+    press: SPLASH_WAVE_PRESS * k, foam: SPLASH_WAVE_FOAM * k
+  });
 }
 
 // A recorded board past either extreme shows it the same way, so a chasing
@@ -7028,7 +7094,6 @@ function recordedRideSpray(world, cut, stance) {
   const h = world.rideM;
   if (!flying || !Number.isFinite(h) || Math.abs(world.leanDeg || 0) > BANK_ANGLE_MAX) return {};
   if (h > RIDE_TUNING.breachM) return { tip: breachSpray(cut, stance) };
-  if (h < RIDE_TUNING.touchM) return { rail: touchSpray(world.x, world.y, world.heading, world.leanDeg || 0) };
   return {};
 }
 
@@ -7076,7 +7141,8 @@ function stepWakes(dt) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
-  // A breached prop throws water off the mast; a touchdown slaps the hull.
+  stepSplash(riderSplash, dt, rideHeight.state.dipM, stance, pos.x, pos.y, heading);
+  // A breached prop throws water off the mast.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
   layTrail(riderTrail, dt, {
     x: cut.x, y: cut.y, heading, speedMs, foil, ppm,
@@ -7087,7 +7153,8 @@ function stepWakes(dt) {
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading)
-      || (rideTouchS > 0 ? touchSpray(pos.x, pos.y, heading, bankAngleDeg) : null),
+      || null,
+    splash: splashSpray(riderSplash),
     tip
   });
 }
@@ -7102,6 +7169,7 @@ function stepReplaySpray(dt) {
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
   const extreme = recordedRideSpray(replay, cut, stance);
+  stepSplash(riderSplash, dt, boardDipM(replay.rideM, replay.leanDeg || 0, replay.liftM), stance, replay.x, replay.y, replay.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(replay.x, replay.y, replay.heading, stance.tipSideM);
@@ -7126,7 +7194,8 @@ function stepReplaySpray(dt) {
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
-      || extreme.rail || null,
+      || null,
+    splash: splashSpray(riderSplash),
     tip: extreme.tip || tip
   });
 }
@@ -7148,6 +7217,7 @@ function stepGhostSpray(dt) {
   const speedMs = (world.speedKmh || 0) / 3.6;
   const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
   const extreme = recordedRideSpray(world, cut, stance);
+  stepSplash(ghostSplash, dt, boardDipM(world.rideM, world.leanDeg || 0, world.liftM), stance, world.x, world.y, world.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
@@ -7173,7 +7243,8 @@ function stepGhostSpray(dt) {
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
-      || extreme.rail || null,
+      || null,
+    splash: splashSpray(ghostSplash),
     tip: extreme.tip || tip
   });
 }
@@ -7398,7 +7469,49 @@ function paintGhostBoard() {
 // a locator, not a second board: the mesh is still drawn under it.
 const LOCATOR_FROM_PX = 14;
 const LOCATOR_FULL_PX = 6;
-function drawBoardLocator(x, y, ghost) {
+// From 1 km up the board and its real wake are both thinner than a pixel. The
+// last stretch of the ridden line stands in for them, no ring (Antti, 23
+// December 2026).
+const FAR_WAKE_PX = 26;
+function drawFarWake(x, y) {
+  const cam = viewCamera();
+  const head = project(cam, x, y);
+  if (!head) return;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, head.depth);
+  const a = smoothUnit((3.5 - lengthPx) / 1.5);
+  if (a <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = '#fff';
+  ctx.lineCap = 'round';
+  const alpha = ctx.globalAlpha * a;
+  let last = head;
+  let run = 0;
+  const pts = riderTrail.points;
+  for (let i = pts.length - 1; i >= 0 && run < FAR_WAKE_PX; i--) {
+    const p = project(cam, pts[i].x, pts[i].y);
+    if (!p) break;
+    const d = Math.hypot(p.x - last.x, p.y - last.y);
+    if (d < 3 && i > 0) continue;
+    const left = 1 - run / FAR_WAKE_PX;
+    ctx.globalAlpha = alpha * 0.85 * left;
+    ctx.lineWidth = 0.8 + 1.2 * left;
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    run += d;
+    last = p;
+  }
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// The pink ghost keeps a small ring from far off.
+function drawGhostLocator(x, y) {
   const cam = viewCamera();
   const p = project(cam, x, y);
   if (!p) return;
@@ -7407,15 +7520,15 @@ function drawBoardLocator(x, y, ghost) {
   const a = smoothUnit((LOCATOR_FROM_PX - lengthPx) / (LOCATOR_FROM_PX - LOCATOR_FULL_PX));
   if (a <= 0.01) return;
   ctx.save();
-  ctx.globalAlpha *= a * (ghost ? 0.7 : 1);
+  ctx.globalAlpha *= a * 0.7;
   ctx.beginPath();
   ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
   ctx.lineWidth = 2;
-  ctx.strokeStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.strokeStyle = '#ff88ff';
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.fillStyle = '#ff88ff';
   ctx.fill();
   ctx.restore();
 }
@@ -7453,7 +7566,8 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
       rideM
     );
   }
-  drawBoardLocator(x, y, ghost);
+  if (ghost) drawGhostLocator(x, y);
+  else drawFarWake(x, y);
 }
 
 function drawRacer() {
@@ -9271,7 +9385,7 @@ function updateRideHeightGauge(replay) {
     if (value.textContent !== cm) value.textContent = cm;
   }
   gauge.classList.toggle('breach', !replay && propBreachS > 0);
-  gauge.classList.toggle('touch', !replay && rideTouchS > 0);
+  gauge.classList.toggle('touch', !replay && rideHeight.state.touch);
   const tick = document.getElementById('rhGhost');
   if (!tick) return;
   let ghostH = null;

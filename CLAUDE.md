@@ -49,7 +49,7 @@ Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws th
 
 - The board is the scanned mesh at real size in every view. `CRAFT_DRAW_SCALE`, `cameraIsFlat()`, `withWorldMarker`, `boardViewBlend()` and the flat tile painter are gone. `MODEL_M = 0.5` in `chaseBoard3d.js` scales the glTF, which was authored at 2×.
 - Stance, mast, spray and wake lengths are real metres. Gravity on the spray is real.
-- Buoy discs and racing-line arrows are real size and only grow to a few pixels once they would vanish (`groundFloorPx`). A white ring (`drawBoardLocator`) fades in round the board once it is under about 14 px long. It is a locator, not a second board. Ask Antti before removing it.
+- Buoy discs and racing-line arrows are real size and only grow to a few pixels once they would vanish (`groundFloorPx`). No ring round the board from high up (Antti, 23 December 2026): the wake shows where the rider is, and once that is under a pixel `drawFarWake` draws its last stretch as a fine white line. The pink ghost keeps its ring.
 - The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Keep `ZOOM_STOPS` as it is.
 - Known, older than this change: going from 5 km back to chase, the map shows as a floating patch against the sky for a moment while the camera tilts. The tilted tile range does not reach the horizon from that height.
 
@@ -133,9 +133,9 @@ From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5
 - A seeded wobble of about ±5 cm, half that in a full carve.
 - Adding throttle lifts the board (a full squeeze about 20 cm), easing off dips it (about 21 cm), and it settles back like a damped spring. The foil answers late and soft (Antti found it too direct): the trigger is felt after 0.12 s (`throttleDelayS`) and builds over 0.3 s (`throttleLagS`), so the height starts moving after about a quarter second and peaks after about 0.9 s. The pad trigger and the ↑ key both count. Pumping in time builds higher.
 - Riding steady flies higher (Antti, 21 Dec 2026): while the lean stays within 5° and the rider has not switched sides more than twice in 1.25 s, the board creeps up 1 cm/s, to at most 15 cm over the nominal. A deeper turn or quicker weaving gives it back at 2 cm/s (`steady*` in `RIDE_TUNING`). Off the foil it drops away.
-- The low rail stays clear: the height is pushed up to `railFloorM` at the lean (about 68 cm at 55°), so a low wobble never catches the rail early.
+- The low rail is held clear by springs, never by a hard limit (Antti felt the old clamp as a hard stop): `carve*`, `water*` and `rollSinkMs2` in `RIDE_TUNING`. A steady 55° carve flies at about 66 cm. A hard switch below about 23 km/h loses lift and dips the rail 2 to 5 cm into the water: `createSplash` then throws a sheet sideways, pushes one wave at that spot and plays the splash, for the rider, ghosts and replays.
 - Top speed moves with how much mast is in the water: −3.3% at 15 cm, +2.5% at 72 cm (`speedScaleAt`, through `mastEquivalentM` so a carve held up by the floor is not counted as riding high).
-- Over 74 cm the prop breaches: no thrust for 0.6 s and the board sinks. Under 6 cm the hull touches down: about 9 km/h scrubbed and a sheet of spray. Neither applies past 55° (the rail turn).
+- Over 74 cm the prop breaches: no thrust for 0.6 s and the board sinks. A dip into the water scrubs a little speed, more the deeper it goes. No breach in the first second after a rail turn, which carries the board high.
 - Laps record `rideM` in every frame and the ghost replays it. Older laps fly at the nominal 50 cm.
 - The board pitches about the wing with its flight path (`boardPitchDeg`, `createPitch`): the climb over the speed, plus the angle of attack the foil needs (level at 50 km/h, up to about 4.5° nose up just off the water) and a little more while a climb speeds up. On the water the bow rises about 4° at 10 km/h. Takeoff noses up about 8°; settling off the foil stays near flat. The climb-and-dip part calms with speed (half by 55 km/h, `calmFromKmh`/`calmSpanKmh`), since fast a small pitch is already a hard climb, and the board eases into a new pitch over 0.28 s (`tauS`) after its climb is smoothed over 0.15 s (Antti found 0.12 s twitchy). A full throttle squeeze swings the pitch about 7° at 20 km/h, 4° at 30, under 2° at 45. Ghosts and replays get the same from their recorded height (`ghostPitchRad`). `pose.pitch` in `chaseBoard3d.js` turns the model.
 - The mast gauge right of the speed shows the height, the breach and touchdown zones and the 50 cm mark, and a pink tick for the ghost within 40 m.
@@ -176,7 +176,8 @@ Branch `cursor/foil-wake`, on top of `cursor/menton-town`. Details are in the ro
 - The mast throws a dense plume of fine drops at speed, like Antti's photo of Kai (up to 8,000 a second, half on touch). It is in the air only: almost no rings. The camera hears it from inside 6 m (`sprayAround`), from the hull recording.
 - The wind goes by speed (`windInEars`): it blows from about 30 km/h, as Antti asked.
 - The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed. Keep it a smooth, near-pure tone: overtones or a detuned twin make it a drill (Antti). It fades with the camera's distance and is barely audible at 12 m, as he asked.
-- The rail splashes while it touches (`createRailSplash` in `waterSound.js`), from the hull recording.
+- The lean follows the keys or stick like a weight on a damped spring, about 0.1 s behind (`followLean`), so no roll starts or stops with a corner.
+- The rail splashes while it touches (`createSplash` in `waterSound.js`), from the hull recording: as recorded up to 20 km/h, quicker and brighter up to 45 (`splashPace`).
 
 ## Next: commentary
 

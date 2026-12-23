@@ -36,9 +36,22 @@ export const RIDE_TUNING = {
   highM: 0.72,
   lowSpeed: -0.033,
   highSpeed: 0.025,
-  // The prop breaches above this and touches down below this.
+  // The prop breaches above this.
   breachM: 0.74,
-  touchM: 0.06,
+  // The low rail near the water in a carve. The rider brings the board up as
+  // the lean comes on, and the foil answers softer the slower it goes, so a
+  // hard, slow switch sinks into it and the rail dips in. The water then
+  // carries the rail like a cushion. Nothing here is a hard stop.
+  carveSlowHz: 0.7,        // how firmly the board is held clear at 15 km/h
+  carveFastHz: 2,          // and from 40 km/h
+  carveSoftM: 0.06,        // it starts to push this far before the limit
+  carveDamping: 0.75,
+  carveLead: 0.75,         // how much of the rising limit the rider sees coming
+  waterHz: 2.2,            // the rail or the hull in the water
+  waterDrag: 9,
+  // Rolling fast drops lift, more the slower the board goes.
+  rollSinkMs2: 4.5,        // at rollSinkDps and 15 km/h
+  rollSinkDps: 110,
   // Lift-off: just off the water the foil flies lower, up to the nominal
   // by this much over the lift-off speed.
   sagKmh: 8,
@@ -96,6 +109,32 @@ export function railFloorM(leanDeg, mastM, halfBeamM, clearanceM) {
   return mastM - railDepth;
 }
 
+/** How deep the low rail is in the water in a dip, metres. `floorM` is railFloorM. */
+export function railDipM(heightM, floorM, clearanceM) {
+  return Math.max(0, floorM - clearanceM - heightM);
+}
+
+/**
+ * A board slapping the water: where it first touched, how hard, and how long
+ * ago. Fed the dip every frame, so a ghost splashes like the rider.
+ */
+export function createSplash() {
+  const s = { wet: false, strength: 0, t: Infinity, x: 0, y: 0, heading: 0, side: 1 };
+  s.step = (dt, dipM, at) => {
+    s.t += Math.max(0, dt);
+    if (dipM > 0.004) {
+      if (!s.wet && s.t > 0.15) Object.assign(s, { t: 0, strength: 0 }, at());
+      s.wet = true;
+      s.strength = Math.max(s.strength, Math.min(1, dipM / 0.035));
+    } else if (!(dipM > 0)) {
+      s.wet = false;
+    }
+    return s;
+  };
+  s.reset = () => { s.wet = false; s.strength = 0; s.t = Infinity; };
+  return s;
+}
+
 /**
  * The level-flying height with as much mast in the water as this board has
  * at a lean. Leaning puts more mast in the water for the same wing depth, so
@@ -136,13 +175,20 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     side: 0,
     switches: [],
     floorM: 0,
+    lastFloor: null,
+    floorVel: 0,
+    lastLean: null,
+    dipM: 0,              // how deep the low rail is under water in a dip
     breach: false,
     touch: false
   };
 
   /**
    * opts.throttle 0..1, opts.leanDeg, opts.kmh, opts.liftKmh, opts.foil 0..1,
-   * opts.floorM: the rail floor at this lean (railFloorM).
+   * opts.floorM: the height that keeps the low rail clear at this lean
+   * (railFloorM), opts.clearM how far above the water that is, and opts.pin
+   * 0..1 how much the rail is the pivot (a rail turn past 55°), which also
+   * holds the board down to it.
    * opts.push: an extra climb rate this frame (m/s), for a breach or a touch.
    */
   function step(dt, opts) {
@@ -166,22 +212,6 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     state.lastThrottle = throttle;
     state.biasVel += opts.push || 0;
 
-    // The damped spring back to the wobble's line, in small steps so a
-    // long frame stays stable.
-    const w = 2 * Math.PI * tune.springHz;
-    const n = Math.max(1, Math.ceil(dt / (1 / 120)));
-    const h = dt / n;
-    for (let i = 0; i < n; i++) {
-      const acc = -w * w * state.bias - 2 * tune.damping * w * state.biasVel;
-      state.biasVel += acc * h;
-      state.bias += state.biasVel * h;
-    }
-    if (foil < 0.5) {
-      // On the water the spring rests, so lift-off starts calm.
-      state.bias *= Math.pow(0.02, dt);
-      state.biasVel *= Math.pow(0.02, dt);
-    }
-
     // Steady riding: count side switches in the last steadyWindowS.
     const lean = opts.leanDeg || 0;
     if (Math.abs(lean) > tune.steadySideDeg) {
@@ -199,20 +229,52 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     state.wobbleM = tune.wobbleAmpM * (1 - tune.carveCalm * carve) * wobble(state.clock);
     const over = Math.max(0, (opts.kmh ?? 99) - (opts.liftKmh ?? 15));
     const sag = tune.sagM * Math.max(0, 1 - over / tune.sagKmh);
-    let height = RIDE_NOMINAL_M - sag + state.steadyM + state.wobbleM + state.bias;
+    const line = RIDE_NOMINAL_M - sag + state.steadyM + state.wobbleM;
 
-    // Keep the low rail clear: lift the spring itself, so the board eases up
-    // into the carve and stays there until the lean comes off.
-    state.floorM = opts.floorM ?? 0;
-    if (height < state.floorM) {
-      const lift = state.floorM - height;
-      state.bias += lift;
-      if (state.biasVel < 0) state.biasVel = 0;
-      height = state.floorM;
+    // The limit the lean sets, and how fast it is coming up.
+    const floor = opts.floorM ?? 0;
+    const clear = opts.clearM ?? 0;
+    const pin = opts.pin ?? 0;
+    const seen = state.lastFloor == null ? 0 : Math.max(-2, Math.min(2, (floor - state.lastFloor) / dt));
+    state.floorVel += (seen - state.floorVel) * (1 - Math.exp(-dt / 0.08));
+    state.lastFloor = floor;
+    state.floorM = floor;
+    const rollDps = state.lastLean == null ? 0 : Math.abs(lean - state.lastLean) / dt;
+    state.lastLean = lean;
+    const fast = Math.max(0, Math.min(1, ((opts.kmh ?? 99) - 15) / 25));
+    const sink = foil * tune.rollSinkMs2 * (1 - fast) * Math.min(1, rollDps / tune.rollSinkDps) ** 2;
+
+    // Springs and dampers only, in small steps so a long frame stays stable:
+    // back to the line, up off the limit, and off the water itself.
+    const w = 2 * Math.PI * tune.springHz;
+    const wc = 2 * Math.PI * (tune.carveSlowHz + (tune.carveFastHz - tune.carveSlowHz) * fast);
+    const ww = 2 * Math.PI * tune.waterHz;
+    const soft = tune.carveSoftM;
+    const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+    const h = dt / n;
+    for (let i = 0; i < n; i++) {
+      const vel = state.biasVel;
+      let acc = -w * w * state.bias - 2 * tune.damping * w * vel - sink;
+      const gap = floor - (line + state.bias);
+      const near = gap <= -soft ? 0 : gap >= soft ? gap : (gap + soft) ** 2 / (4 * soft);
+      const hold = Math.max(Math.min(1, near / soft), pin);
+      acc += wc * wc * (pin * gap + (1 - pin) * near)
+        - 2 * tune.carveDamping * wc * hold * (vel - tune.carveLead * state.floorVel);
+      const deep = gap - clear;
+      if (deep > 0) acc += ww * ww * deep - tune.waterDrag * Math.min(1, deep / 0.05) * Math.min(0, vel);
+      state.biasVel += acc * h;
+      state.bias += state.biasVel * h;
     }
+    if (foil < 0.5) {
+      // On the water the spring rests, so lift-off starts calm.
+      state.bias *= Math.pow(0.02, dt);
+      state.biasVel *= Math.pow(0.02, dt);
+    }
+    const height = line + state.bias;
+    state.dipM = foil > 0.98 && pin === 0 ? railDipM(height, floor, clear) : 0;
     state.heightM = height;
     state.breach = foil > 0.98 && height > tune.breachM;
-    state.touch = foil > 0.98 && height < tune.touchM;
+    state.touch = state.dipM > 0.004;
     return state;
   }
 
@@ -226,6 +288,10 @@ export function createRideHeight(seed = 1, tune = RIDE_TUNING) {
     state.side = 0;
     state.switches.length = 0;
     state.heightM = RIDE_NOMINAL_M;
+    state.lastFloor = null;
+    state.floorVel = 0;
+    state.lastLean = null;
+    state.dipM = 0;
     state.breach = false;
     state.touch = false;
   }

@@ -41,6 +41,8 @@ const SUNK_DROPS_PER_S = 420;
 const HAZE = 2;
 const HAZE_DRAG = 2.6;
 const HAZE_GRAVITY = 2.2;
+// A slap throws this many while it lasts, at its hardest.
+const SPLASH_DROPS_PER_S = 5000;
 // How close to the drops the eye has to be to hear them.
 const HEAR_M = 6;
 const MARKS_MAX = 6000;
@@ -99,7 +101,8 @@ function makeCloud() {
     frozen: false,
     carry: 0,
     tipCarry: 0,
-    railCarry: 0
+    railCarry: 0,
+    slapCarry: 0
   };
 }
 
@@ -195,6 +198,35 @@ function emitMast(cloud, budget, f, at) {
   return Math.min(budget, 1);
 }
 
+// The board slapping the water: a sheet thrown out sideways from the low rail,
+// as wide as the slap is hard, whatever the speed.
+function emitSplash(cloud, budget, f, at) {
+  while (budget >= 1 && cloud.count < SPRAY_MAX) {
+    budget -= 1;
+    const i = cloud.count++;
+    const mist = Math.random() < 0.12;
+    const along = (Math.random() - 0.5) * at.spanM;
+    const side = Math.random() < 0.85 ? at.side : -at.side;
+    const hard = 0.5 + 0.5 * at.strength;
+    const out = (0.6 + 3 * Math.random()) * hard * side;
+    const up = (0.4 + 2.2 * Math.random() ** 1.4) * hard;
+    const fwd = f.v * (0.15 + Math.random() * 0.45);
+    cloud.x[i] = at.x + f.fx * along * f.ppm;
+    cloud.y[i] = at.y + f.fy * along * f.ppm;
+    cloud.z[i] = 0.01;
+    cloud.vx[i] = (f.fx * fwd + f.rx * out) * f.ppm;
+    cloud.vy[i] = (f.fy * fwd + f.ry * out) * f.ppm;
+    cloud.vz[i] = up;
+    cloud.age[i] = 0;
+    cloud.life[i] = mist ? 0.4 + Math.random() * 0.4 : 0.8 + Math.random() * 0.7;
+    cloud.size[i] = mist ? 0.05 + Math.random() * 0.1 : 0.006 + 0.016 * Math.random() ** 2;
+    cloud.mist[i] = mist ? HAZE : 0;
+    cloud.mast[i] = 0;
+    cloud.ring[i] = !mist && Math.random() < SIDE_RING_ODDS ? 1 : 0;
+  }
+  return Math.min(budget, 1);
+}
+
 function kill(cloud, i) {
   const last = --cloud.count;
   if (i === last) return;
@@ -228,6 +260,7 @@ export function sprayFade(age, life, mast) {
  * `{ x, y, side, gain, spanM }`. `side` is -1 when the rail is to the left.
  * `gain` is how many mast-sheets it throws, and `spanM` is how far along
  * the rail the sheet runs. The mast sheet itself stays the same.
+ * `splash`, when the board slaps the water: `{ x, y, side, strength, spanM }`.
  */
 function stepCloud(cloud, dt, src) {
   const step = Math.max(0, Number(dt) || 0);
@@ -290,6 +323,10 @@ function stepCloud(cloud, dt, src) {
   } else {
     cloud.railCarry = 0;
   }
+  const slap = src.splash;
+  cloud.slapCarry = slap && slap.strength > 0
+    ? emitSplash(cloud, cloud.slapCarry + SPLASH_DROPS_PER_S * slap.strength * density * step, frame, slap)
+    : 0;
   const mast = src.mast;
   if (mast && mast.upM > 0.02) {
     cloud.carry = emitMast(cloud, cloud.carry + mastDrops(v) * density * foil * step, frame, {
@@ -373,6 +410,7 @@ function clearCloud(cloud) {
   cloud.carry = 0;
   cloud.tipCarry = 0;
   cloud.railCarry = 0;
+  cloud.slapCarry = 0;
   cloud.marks.length = 0;
 }
 

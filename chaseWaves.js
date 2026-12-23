@@ -24,9 +24,9 @@ import { uniformLoc } from './glLocations.js';
 
 export const WAVE_N = 512;
 export const WAVE_CELL_M = 0.15;
-// At most this many pressure sources a step: hull, mast and rail for the
-// rider, and the same for the ghost.
-export const WAVE_SOURCES = 6;
+// At most this many pressure sources a step: hull, mast, rail and a splash
+// for the rider, and the same for the ghost.
+export const WAVE_SOURCES = 8;
 
 // The board's reflection reads the water's slope under it from a small
 // window, PROBE_N cells a side, around the board: read back once a frame
