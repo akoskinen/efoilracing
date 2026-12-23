@@ -104,7 +104,7 @@ The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and T
 
 ## Live: minimal ride HUD
 
-Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". The dashed touch split shows only on a phone or tablet (`ridingByTouch`: touch points and a coarse main pointer) with no gamepad connected; `ontouchstart` alone also matched Antti's Mac.
+Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". The touch controls show only on a phone or tablet (`ridingByTouch`: touch points and a coarse main pointer) with no gamepad connected; `ontouchstart` alone also matched Antti's Mac.
 
 ## Live: wave simulation (Antti is still testing it)
 
@@ -148,6 +148,15 @@ First step of the realism plan Antti picked on 22 December 2026 (water on every 
 - Every light uses one sun, `SUN_DIR` in `chaseAir.js` (south, 40° up). Do not give a new layer its own.
 - `data/venues/` holds a water map and the far hills for every shared course. **After adding a course at a new place, run `node tools/bakeVenues.mjs`** (about 20 s); `venueWater.test.js` fails until it is there. Set the water's colour by hand as `tint` in `data/venues/index.json`; the script keeps it. A course without files builds the same maps in the browser.
 - From 1200 m to 3000 m of eye height it all fades back to the plain washed photo, so the 5 km view and the globe hand-over are unchanged.
+
+## Just landed: the phone (waiting for Antti's check on the iPhone)
+
+Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: the phone".
+
+- Speed: the droplet rings are GPU points in the ground renderer (`chaseRings.js`), not canvas arcs. Shader variables are looked up once (`glLocations.js`); do not call `gl.getUniformLocation` in a frame. Touch devices do not read the wave sim back; the board's reflection gets plain ripples there (`setReflectionRipple`). `viewCamera()` returns one shared camera a frame, so never write to it.
+- Lens: `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
+- Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
+- Controls on every touch screen: the left thumb is a stick that starts where it lands, the right thumb a trigger, full on landing and less sliding down (`touchDrive.js`). They feed `racingPad()` as a gamepad would.
 
 ## Next: commentary
 

@@ -27,6 +27,21 @@ export const CHASE_DEFAULTS = Object.freeze({
   fastLookDownDeg: 17
 });
 
+/**
+ * The same on a phone. A small screen fills little of the eye's view, so the
+ * high wide look reads as slow. Low and close, the water streams past.
+ */
+export const CHASE_PHONE = Object.freeze({
+  slowKmh: 6,
+  fastKmh: 32,
+  slowHeightM: 11,
+  slowBehindM: 21,
+  slowLookDownDeg: 23,
+  fastHeightM: 3.6,
+  fastBehindM: 11.5,
+  fastLookDownDeg: 13
+});
+
 /** Eye on the middle of the board, crouched at 1.5 m. */
 export const CHASE_FIRST_PERSON = Object.freeze({
   fastHeightM: 1.5,
@@ -46,8 +61,8 @@ const clampTo = (v, [lo, hi], fallback) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 };
 
-export function clampChaseSettings(raw) {
-  const d = CHASE_DEFAULTS;
+/** `d` fills in what `raw` lacks. */
+export function clampChaseSettings(raw, d = CHASE_DEFAULTS) {
   const L = CHASE_LIMITS;
   const s = raw || {};
   const out = {
@@ -65,8 +80,13 @@ export function clampChaseSettings(raw) {
   return out;
 }
 
-export function focalLength(viewH) {
-  return 0.9 * Math.max(viewH, 1);
+/**
+ * The lens, in screen px. Its view is 58° from top to bottom, but never
+ * narrower than 53° across: held upright, a phone saw only 35° across, a
+ * telephoto look that makes the board big and the ride slow.
+ */
+export function focalLength(viewH, viewW = Infinity) {
+  return Math.max(1, Math.min(0.9 * Math.max(viewH, 1), viewW || Infinity));
 }
 
 export function angleDelta(from, to) {
@@ -160,7 +180,7 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0) {
  * right ear, so the horizon rises on the right of the screen.
  */
 export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0 }) {
-  const f = focalLength(viewH);
+  const f = focalLength(viewH, viewW);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
   const fy = Math.sin(bearing);

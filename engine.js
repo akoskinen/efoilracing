@@ -20,9 +20,10 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
+  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
+import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
 import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
@@ -64,6 +65,26 @@ const canvas = document.getElementById('gameCanvas');
 const groundCanvas = document.getElementById('groundCanvas');
 const ctx = canvas.getContext('2d');
 const followCam = { tx: 0, ty: 0, scale: 1 };
+
+// A phone, held either way: a finger for a pointer and a short side under
+// 600 px. index.html lays the HUD out in the corners for it (body.phone).
+const fingerPointer = matchMedia('(pointer: coarse)');
+const ON_PHONE = fingerPointer.matches && Math.min(screen.width, screen.height) < 600;
+document.body.classList.toggle('phone', ON_PHONE);
+document.body.classList.toggle('no-fullscreen',
+  !document.documentElement.requestFullscreen && !document.documentElement.webkitRequestFullscreen);
+
+// Links start with the key that does the same. A phone has no keys.
+function keyLabel(text) {
+  return ON_PHONE ? text.replace(/^[A-Z] (?=\S)/, '') : text;
+}
+if (ON_PHONE) {
+  for (const el of document.querySelectorAll('#viewChrome a, #viewChrome button, #rideChrome .hudLink')) {
+    if (!el.children.length) el.textContent = keyLabel(el.textContent);
+  }
+  const back = document.querySelector('#replayBadge .dim');
+  if (back) back.textContent = 'Tap to ride';
+}
 let zoomStopIndex = 0;
 
 // --- Track Setup Variables ---
@@ -769,7 +790,7 @@ function drawChaseHorizonFade() {
   if (!(pitch > 0.2) || !h) return;
   // Only the sky above the horizon. At the wide walking tilt the horizon is
   // still off the top of the screen, so the water is left alone.
-  const horizon = h / 2 - focalLength(h) * Math.cos(pitch) / Math.sin(pitch);
+  const horizon = h / 2 - focalLength(h, canvas.width) * Math.cos(pitch) / Math.sin(pitch);
   const roll = headTilt.deg * Math.PI / 180;
   // Rolled, the band is laid out level and turned about the screen centre,
   // padded so its ends still reach the corners.
@@ -1027,7 +1048,7 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
 // off; a phone or tablet, busy with the same frame, does not, so its board
 // reflection gets plain ripples instead. ?readback=1 or 0 to compare.
 const READ_WAVES = (new URLSearchParams(location.search).get('readback')
-  ?? (matchMedia('(pointer: coarse)').matches ? '0' : '1')) === '1';
+  ?? (fingerPointer.matches ? '0' : '1')) === '1';
 
 function waveInput() {
   if (SKIP_WAKE || atlas.open) return null;
@@ -1220,7 +1241,7 @@ onSoundMuted(muted => {
   if (btn) {
     btn.classList.toggle('off', muted);
     btn.setAttribute('aria-pressed', String(!muted));
-    btn.textContent = muted ? 'M Sound off' : 'M Sound';
+    btn.textContent = keyLabel(muted ? 'M Sound off' : 'M Sound');
   }
 });
 
@@ -2171,7 +2192,7 @@ function riderLatLng() {
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
 function chaseEndMpp(select) {
-  const f = focalLength(canvas.height || 1);
+  const f = focalLength(canvas.height || 1, canvas.width);
   if (!select) {
     const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
     return currentChasePose().distance / (f * ppm);
@@ -2251,7 +2272,7 @@ function startLift() {
   const look = riderLatLng();
   if (!look) return false;
   const h = canvas.height || 1;
-  const f = focalLength(h);
+  const f = focalLength(h, canvas.width);
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const cam = viewCamera();
   const seam = seamMpp();
@@ -2297,7 +2318,7 @@ function stepRideFlight() {
   if (!fl || !w || !h) return;
   const { u, m } = flightAt(fl, performance.now());
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  const f = focalLength(h);
+  const f = focalLength(h, canvas.width);
   let D = m * f * ppm;
   let pitch;
   let bearing;
@@ -3545,7 +3566,7 @@ function renderGhostMenu() {
     host.append(b);
   });
   const shown = list.find(c => c.id === active);
-  btn.textContent = `G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`;
+  btn.textContent = keyLabel(`G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`);
   btn.title = 'Choose who the pink board is on your next lap (G)';
 }
 
@@ -3563,7 +3584,7 @@ function updatePathButtonState() {
   if (row) row.hidden = !hasPath;
   if (!button) return;
   const shown = pathIsShown(currentTrack);
-  button.textContent = shown ? 'P Hide Path' : 'P Show Path';
+  button.textContent = keyLabel(shown ? 'P Hide Path' : 'P Show Path');
   button.title = shown ? 'Hide racing line (P)' : 'Show racing line (P)';
 }
 
@@ -3767,7 +3788,7 @@ function updateFullscreenButtonState() {
   const button = document.getElementById('fullscreenBtn');
   if (!button) return;
   const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
-  button.textContent = on ? 'F Exit Fullscreen' : 'F Fullscreen';
+  button.textContent = keyLabel(on ? 'F Exit Fullscreen' : 'F Fullscreen');
   button.title = on ? 'Exit fullscreen (F or Esc)' : 'Enter fullscreen (F)';
 }
 
@@ -3990,6 +4011,8 @@ function padButtonDown(button) {
   return !!(button && (button.pressed || button.value > 0.5));
 }
 
+const touchDrive = createTouchDrive();
+
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   let steer = 0;
@@ -4008,6 +4031,10 @@ function racingPad() {
     throttle = Math.max(throttle, padTrigger(pad.buttons[6]), padTrigger(pad.buttons[7]));
     // The click under the left stick, same as Shift.
     rail = rail || padButtonDown(pad.buttons[10]);
+  }
+  // Two thumbs on the glass are the same stick and trigger.
+  if (!connected && ridingByTouch()) {
+    return { steer: touchDrive.steer, steerOn: touchDrive.steer !== 0, throttle: touchDrive.throttle, rail, connected: true };
   }
   return { steer, steerOn, throttle, rail, connected };
 }
@@ -4641,13 +4668,14 @@ function nextZoomHint() {
 }
 
 const CHASE_CAMERA_KEY = 'efoil_chase_camera';
+const CHASE_START = ON_PHONE ? CHASE_PHONE : CHASE_DEFAULTS;
 let chaseSettings = loadChaseSettings();
 
 function loadChaseSettings() {
   try {
-    return clampChaseSettings(JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null'));
+    return clampChaseSettings(JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null'), CHASE_START);
   } catch {
-    return clampChaseSettings(null);
+    return clampChaseSettings(null, CHASE_START);
   }
 }
 
@@ -4658,7 +4686,7 @@ function setChaseSettings(next) {
   if ('fastKmh' in next && !('slowKmh' in next) && merged.fastKmh < merged.slowKmh + 1) {
     merged.slowKmh = Math.max(CHASE_LIMITS.kmh[0], merged.fastKmh - 1);
   }
-  chaseSettings = clampChaseSettings(merged);
+  chaseSettings = clampChaseSettings(merged, CHASE_START);
   // Editing the camera panel hands chase back to those settings.
   padChase = null;
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
@@ -4687,7 +4715,7 @@ function syncCameraPanel() {
       button, row, panel,
       get: () => chaseSettings,
       set: setChaseSettings,
-      defaults: CHASE_DEFAULTS,
+      defaults: CHASE_START,
       firstPerson: CHASE_FIRST_PERSON,
       limits: CHASE_LIMITS
     });
@@ -4750,7 +4778,7 @@ function resetFollowCamera() {
     followCam.ty = pos.y * (1 - s);
   }
   viewPitch = isChaseZoom() ? pose.pitch : 0;
-  viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1) / Math.max(s, 1e-4);
+  viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1, canvas.width) / Math.max(s, 1e-4);
   viewBearing = isChaseZoom() ? heading : FLAT_BEARING;
   resetHeadTilt();
 }
@@ -4789,7 +4817,7 @@ function updateFollowCamera(dt) {
   const chasing = isChaseZoom();
   const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
-  const flatD = focalLength(h) / Math.max(s, 1e-4);
+  const flatD = focalLength(h, canvas.width) / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
   if (!(viewDistance > 1)) viewDistance = targetDist;
   viewPitch += (targetPitch - viewPitch) * pitchA;
@@ -5000,7 +5028,7 @@ function drawZoomHint() {
   if (now < zoomHintUntil) {
     ctx.globalAlpha *= Math.min(1, (zoomHintUntil - now) / 400);
     ctx.fillStyle = '#fff';
-    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 196);
+    ctx.fillText(zoomStopTitle(zoomStopIndex) + (ON_PHONE ? '' : '  (Z)'), canvas.width / 2, 196);
   }
   ctx.restore();
 }
@@ -7917,6 +7945,7 @@ function gameLoop(timestamp) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     stepAtlas(timestamp);
+    syncTouchControls();
     if (atlas.open) {
       AudioManager.step(dt, false);
       const mapDrawn = drawAtlas();
@@ -7979,6 +8008,7 @@ function gameLoop(timestamp) {
   setGroundVisible(true);
   const air = drawChaseGround(geoCanvasTransform ? overlay : null);
   perfMark('ground');
+  syncTouchControls();
   if (geoCanvasTransform) {
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
@@ -8032,7 +8062,6 @@ function gameLoop(timestamp) {
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     withDrawAlpha(intro.hud, () => {
-      drawTouchZones();
       drawTelemetry();
       drawZoomHint();
     });
@@ -8052,7 +8081,6 @@ function gameLoop(timestamp) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.save();
     ctx.globalAlpha *= reveal;
-    drawTouchZones();
     drawTelemetry();
     drawZoomHint();
     ctx.restore();
@@ -8276,9 +8304,9 @@ function syncReplayUi() {
     btn.disabled = !!lapActive;
     btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
     const own = isOwnLapGhost(target) || replaySwapped;
-    const text = ghostReplay
+    const text = keyLabel(ghostReplay
       ? 'R Back to riding'
-      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`;
+      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`);
     setTextIfChanged(btn, text);
   }
   const badge = document.getElementById('replayBadge');
@@ -8343,13 +8371,14 @@ function updateZoomButton() {
   const name = next.id === 'race' ? 'Race zoom'
     : next.id === 'chase' ? 'Chase view'
       : next.meters >= 1000 ? `${next.meters / 1000} km overview` : next.title;
-  setTextIfChanged(btn, `Z ${name}`);
+  setTextIfChanged(btn, keyLabel(`Z ${name}`));
 }
 
 // Riding hides everything but the meter. The menu comes back when the mouse
 // moves, a menu or panel is open, or the board slows to a stop. Touches on
 // the course steer, so on a phone stopping is what brings it back.
-const HUD_IDLE_MS = 4500;
+// A phone has less room, so there it goes sooner.
+const HUD_IDLE_MS = ON_PHONE ? 1500 : 4500;
 const HUD_RIDING_KMH = 4;
 let hudWakeAt = performance.now();
 let hudPointerX = null;
@@ -8373,10 +8402,32 @@ window.addEventListener('pointerdown', e => {
   wakeHud();
 }, { capture: true, passive: true });
 
+// On a phone the top-right links wait behind one Menu button.
+const viewChromeEl = document.getElementById('viewChrome');
+function chromeMenuOpen() {
+  return ON_PHONE && viewChromeEl.classList.contains('menu-open');
+}
+function setChromeMenuOpen(on) {
+  viewChromeEl.classList.toggle('menu-open', !!on);
+  document.getElementById('menuBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+if (ON_PHONE) {
+  bindChromeTap(document.getElementById('menuBtn'), () => setChromeMenuOpen(!chromeMenuOpen()));
+  bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
+  // Picking something closes the menu, after the tap has done its work.
+  // The camera panel opens inside it and stays until Menu is tapped again.
+  viewChromeEl.addEventListener('pointerup', e => {
+    const hit = e.target.closest?.('a, button');
+    if (!hit || hit.closest('#cameraPanel') || hit.id === 'menuBtn' || hit.id === 'cameraBtn') return;
+    setTimeout(() => setChromeMenuOpen(false), 80);
+  }, true);
+  canvas.addEventListener('pointerdown', () => setChromeMenuOpen(false));
+}
+
 function hudIsBusy() {
   const body = document.body;
   return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
-    !!camFlight || body.classList.contains('pro-open') ||
+    !!camFlight || body.classList.contains('pro-open') || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
     document.getElementById('cameraPanel')?.hidden === false;
 }
@@ -8689,12 +8740,6 @@ ghostControlsDiv.addEventListener('drop', async (e) => {
 
 // Add near other initialization code
 const touchControls = {
-    activeZones: {
-        leftUpper: false,  // Lean left
-        leftLower: false,  // Lean right
-        rightUpper: false, // Accelerate
-        rightLower: false  // Decelerate
-    },
     pinchStartDist: 0,
     pinchFired: false,
     // Latched until every finger is up. Two-thumb racing must not become a
@@ -8767,44 +8812,11 @@ const touchControls = {
         return true;
     },
 
-    clearRacingKeys() {
-        Object.keys(this.activeZones).forEach(zone => {
-            this.activeZones[zone] = false;
-        });
-        keys['ArrowLeft'] = false;
-        keys['ArrowRight'] = false;
-        keys['ArrowUp'] = false;
-        keys['ArrowDown'] = false;
-    },
-
     applyRacingTouches(touches) {
-        Object.keys(this.activeZones).forEach(zone => {
-            this.activeZones[zone] = false;
-        });
-        for (let i = 0; i < touches.length; i++) {
-            const touch = touches[i];
-            this.activeZones[this.getZone(touch.clientX, touch.clientY)] = true;
-        }
-        if (this.activeZones.leftUpper) {
-            keys['ArrowLeft'] = true;
-            keys['ArrowRight'] = false;
-        } else if (this.activeZones.leftLower) {
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = true;
-        } else {
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = false;
-        }
-        if (this.activeZones.rightUpper) {
-            keys['ArrowUp'] = true;
-            keys['ArrowDown'] = false;
-        } else if (this.activeZones.rightLower) {
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = true;
-        } else {
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = false;
-        }
+        touchDrive.update(
+            Array.from(touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY })),
+            window.innerWidth, window.innerHeight
+        );
     },
 
     // Touch events drive the globe only in a browser without pointer
@@ -8852,24 +8864,6 @@ const touchControls = {
         atlas.tap = null;
     },
 
-    getZone(x, y) {
-        const width = window.innerWidth;
-        const height = window.innerHeight;
-        const midX = width / 2;
-        
-        if (x < midX) {
-            const slope = height / midX;
-            const touchY = height - y;
-            const lineY = slope * x;
-            return touchY > lineY ? 'leftUpper' : 'leftLower';
-        } else {
-            const slope = height / midX;
-            const touchY = y;
-            const lineY = slope * (x - midX);
-            return touchY < lineY ? 'rightUpper' : 'rightLower';
-        }
-    },
-
     handleTouch(e) {
         if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasConfirm, #ghostCustomize')) {
             return;
@@ -8884,7 +8878,7 @@ const touchControls = {
         this.latchGesture(e.touches);
 
         if (this.gestureMode === 'pinch') {
-            this.clearRacingKeys();
+            touchDrive.release();
             if (e.touches.length === 2) this.handlePinch(e);
             return;
         }
@@ -8905,13 +8899,7 @@ const touchControls = {
             this.gestureMode = null;
             this.raceLocked = false;
             this.resetPinch();
-            Object.keys(this.activeZones).forEach(zone => {
-                this.activeZones[zone] = false;
-            });
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = false;
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = false;
+            touchDrive.release();
         } else {
             this.handleTouch(e);
         }
@@ -8962,35 +8950,42 @@ if (atlasEls.hud && typeof PointerEvent === 'undefined') {
     }, opts);
 }
 
-// The split is for thumbs only: a phone or tablet, whose main pointer is a
-// finger, and not while a gamepad steers. `ontouchstart` alone also matches
-// desktop browsers.
-const fingerPointer = matchMedia('(pointer: coarse)');
+// Thumbs ride on a phone or tablet, whose main pointer is a finger, and not
+// while a gamepad steers. `ontouchstart` alone also matches desktop browsers.
 function ridingByTouch() {
     return navigator.maxTouchPoints > 0 && fingerPointer.matches && !padConnected;
 }
 
-function drawTouchZones() {
-    if (atlas.open) return;
-    if (!ridingByTouch()) return;
+const touchEls = {
+    host: document.getElementById('touchControls'),
+    steer: document.getElementById('touchSteer'),
+    gas: document.getElementById('touchGas')
+};
+let touchShown = null;
 
-    const width = canvas.width;
-    const height = canvas.height;
-    const midX = width / 2;
-
-    // One dashed split: left thumb crosses it for left/right, right thumb for faster/slower.
-    ctx.save();
-    ctx.strokeStyle = 'rgba(127, 212, 255, 0.55)';
-    ctx.lineWidth = 1.25;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.setLineDash([8, 7]);
-    ctx.beginPath();
-    ctx.moveTo(0, height);
-    ctx.lineTo(midX, 0);
-    ctx.lineTo(width, height);
-    ctx.stroke();
-    ctx.restore();
+// The stick and the trigger wait faintly in the bottom corners, and move
+// under the thumb that lands (touchDrive.js).
+function syncTouchControls() {
+    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
+        !document.body.classList.contains('pro-open');
+    if (show !== touchShown) {
+        touchEls.host.classList.toggle('on', show);
+        touchShown = show;
+    }
+    if (!show) return;
+    const place = (el, at, knobX, knobY) => {
+        el.classList.toggle('held', !!at);
+        el.style.left = at ? `${at.x}px` : '';
+        el.style.top = at ? `${at.y}px` : '';
+        el.style.bottom = at ? 'auto' : '';
+        el.style.right = at ? 'auto' : '';
+        el.firstElementChild.style.transform = `translate(${knobX}px, ${knobY}px)`;
+    };
+    const stick = touchDrive.stickAt;
+    const gas = touchDrive.gasAt;
+    place(touchEls.steer, stick, stick ? stick.dx : 0, 0);
+    place(touchEls.gas, gas, 0, gas ? (1 - gas.power) * gas.reach : 0);
+    touchEls.gas.style.setProperty('--reach', `${gas ? gas.reach : GAS_REACH_PX}px`);
 }
 
 function handleLapTiming() {

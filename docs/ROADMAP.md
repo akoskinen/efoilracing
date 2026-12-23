@@ -204,6 +204,23 @@ Antti asked for water that looks like water: the stroked wave fans and the bead 
 - **Missing imagery**: Esri sends a grey picture where it has no sharp photo (all of Bodrum was grey up close). Tiles are asked for with `blankTile=false`, which answers 404, and the next coarser tile is used.
 - **Cost**: uncapped in headless Chrome on Antti's Mac, 3.8 to 3.9 ms a frame against 3.5 to 3.9 on `main`. Not measured on the iPhone yet.
 
+## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
+
+Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, with the old photo water as well as the new. He also found the ride slow-looking, the board big, and the readout in the way.
+
+**Speed.** In headless Chrome with the CPU slowed four times, a carve took the wake from 1 to 10 ms a frame as the droplet rings piled up (up to 6,000 canvas arcs). Zoomed out they are too small to draw, which is why that was fast. The ground also asked for about 55 shader locations a frame and read the wave sim back once, and Safari waits on each. Now:
+- `chaseRings.js` draws the rings as GPU points over the tiles. `?rings=2d` is the old way.
+- `glLocations.js` looks each shader variable up once.
+- Touch devices do not read the waves back (`READ_WAVES`, `?readback=1` to compare); `setReflectionRipple` bends the reflection with three plain ripples.
+- `viewCamera()` keeps the camera until something moves it. It used to build one for every projected point.
+- After: 60 fps in the same test, wake 0.7 ms, ground about 1 ms. Not yet measured on the iPhone. The `?perf` meter wraps now, so all its numbers show upright.
+
+**Lens and camera.** The view was always 58° top to bottom, so upright it saw 35° across. `focalLength` now never sees less than 53° across; wide screens are unchanged. `CHASE_PHONE` is the phone's own chase start: 3.6 m up and 11.5 m back from 32 km/h, 11 m up and 21 m back when slow. The V panel still edits it, and Reset goes back to it.
+
+**Layout.** `body.phone` (coarse pointer, short side under 600 px): time and gap top left, speed and height gauge top right, everything else hidden while riding, 1.5 s after the last touch of a link. The links are behind Menu, without their key letters, and the leaderboard is there too (it only had the B key). Tablets keep the big layout.
+
+**Controls.** `touchDrive.js`: the left half is a stick centred where the thumb lands (54 px to a full lean, and it follows past the end so a switch answers at once); the right half is a trigger, full on landing, off 96 px further down. Letting go slows the board, as on the pad; before, touch coasted. Two fingers in the middle still pinch the zoom.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.
