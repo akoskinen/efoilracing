@@ -79,6 +79,8 @@ uniform float u_focal;
 // rel: world px from the eye. z: land height. m: metres along the water, where
 // the ripples lie. n0: which way it faces before ripples and swell. thin: how
 // much light comes through it. shade: how much of the sky is shut out.
+// What thin water lets through. A breaking wave sets it to the sky behind it.
+vec3 seenThrough = vec3(0.09, 0.56, 0.50);
 vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, float shade) {
   if (u_waterOn <= 0.0) return vec4(0.0);
   vec2 delta = rel.xy;
@@ -141,10 +143,11 @@ vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, f
   }
   // Daylight comes in through the back of a wave.
   body += vec3(0.014, 0.105, 0.100) * smoothstep(0.15, 0.9, steep) * (1.0 - 0.3 * shade);
-  body = mix(body, vec3(0.09, 0.56, 0.50), thin);
   body *= 1.0 - 0.35 * shade;
   // Light through the faces turned to the sun.
   body *= 1.0 + clamp((steep > 0.0005 ? dot(n, SUN) - SUN.z : dot(-g, SUN.xy)) * 1.6, -0.35, 0.6);
+  // Light that comes through from behind is not dimmed by the wave's own shade.
+  body = mix(body, seenThrough, thin);
   vec3 c = mix(body, sky, mirror);
   // The sun, spread by the ripples too small to see (Cox and Munk).
   vec3 h = normalize(SUN - view);

@@ -14,7 +14,7 @@
 ////////////////////////////////////////////////////////////
 
 import { attribLoc, uniformLoc } from './glLocations.js';
-import { AIR_GLSL } from './chaseAir.js';
+import { AIR_GLSL, SKY_GLSL } from './chaseAir.js';
 import { WAVE_GLSL } from './chaseWaves.js';
 import { WATER_GLSL } from './chaseWater.js';
 import { SWELL_GLSL } from './swell.js';
@@ -453,7 +453,7 @@ varying vec3 v_rel;
 varying vec3 v_n;
 varying vec4 v_look;  // foam, light through, shadow, how much it shows
 varying vec4 v_on;    // metres along, metres down the section, seconds, height
-varying vec2 v_row;   // row, metres above the sea round it
+varying vec3 v_row;   // row, metres above the sea round it, metres of water behind
 float hash1(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float bump(vec2 p) {
   vec2 i = floor(p);
@@ -504,7 +504,19 @@ void main() {
   float edge = smoothstep(0.0, ${f(PART[0] * 0.4)}, q) * (1.0 - smoothstep(${f(FROM[4] + PART[4] * 0.45)}, ${f(SURF_Q - 1)}, q)) * smoothstep(0.02, 0.25, h);
   v_look = vec4(look.xyz, edge);
   v_on = vec4(s * a_surf.z, p.x - p.y, T, h);
-  v_row = vec2(q, p.y);
+  // How much water a level look through it crosses: from the wall to the
+  // back of the wave at the same height, or just the lip.
+  vec2 raw = surfShape(q, T);
+  float top = surfShape(${f(FROM[1])}, T).y;
+  float wide = mix(4.2, 2.5, smoothstep(-7.0, 0.1, T)) * sqrt(max(log(max(top, 0.05) / max(raw.y, 0.03)), 0.0));
+  float body = q < ${f(FROM[1])} ? wide + 0.1 : max(raw.x + wide, 0.03);
+  float under = clamp((q - ${f(FROM[2])}) / ${f(PART[2])}, 0.0, 1.0);
+  float lipped = smoothstep(0.0, 0.35, T);
+  body = mix(body, 0.03 + 0.15 * pow(under, 0.7), lipped * (1.0 - smoothstep(${f(FROM[3] - 2)}, ${f(FROM[3] + 8)}, q)) * step(${f(FROM[2])}, q));
+  // From outside the lip only the tube is behind it, and where it has
+  // broken the back of the wave is white.
+  body += 9.0 * lipped * step(${f(FROM[1] + 0.5)}, q) * step(q, ${f(FROM[2] - 0.5)}) + 2.0 * smoothstep(1.0, 2.2, T) * smoothstep(${f(FROM[3])}, ${f(FROM[3] + 8)}, q);
+  v_row = vec3(q, p.y, min(body, 9.0) * h);
 }
 `;
 
@@ -516,13 +528,14 @@ varying vec3 v_rel;
 varying vec3 v_n;
 varying vec4 v_look;
 varying vec4 v_on;
-varying vec2 v_row;
+varying vec3 v_row;
 uniform float u_ppm;
 uniform float u_dim;
 uniform float u_eyeUp;
 uniform float u_time;
 uniform vec4 u_surfPlace;
 ${AIR_GLSL}
+${SKY_GLSL}
 ${WAVE_GLSL}
 ${SWELL_GLSL}
 uniform vec4 u_surfWave;
@@ -548,8 +561,22 @@ void main() {
   vec2 along = v_rel.xy / u_ppm - u_surfPlace.zw * v_row.y;
   // The sun through the lip and the top of the face.
   float back = 0.6 + 0.4 * max(dot(normalize(view.xy + 1e-4), normalize(SUN.xy)), 0.0);
-  float vein = 0.86 + 0.28 * waveNoise(vec2(on.x * 0.9, on.y * 0.22 + u_time * 0.8));
+  float vein = 0.86 + 0.28 * waveNoise(vec2(on.x * 0.7, on.y * 0.22 - v_row.y * 0.8 + u_time * 0.8));
   float thin = clamp(v_look.y * back * vein, 0.0, 0.92);
+  // Near the crest and in the lip there is little water in the way, and the
+  // sky behind shows through it, bent, and greener the more there is.
+  float clear_ = exp(-0.17 * v_row.z) * smoothstep(-8.0, -3.0, v_on.z) * (1.0 - inside);
+  if (clear_ > 0.02) {
+    // Measured up the face as well as along it, or a steep wall gets stripes.
+    vec2 face = vec2(on.x, on.y - 1.4 * v_row.y);
+    vec2 wob = (vec2(waveNoise(face * vec2(0.55, 0.8) + vec2(0.0, u_time * 0.8)), waveNoise(face * vec2(0.6, 0.9) + vec2(9.0, u_time * 0.7)))
+      + 0.5 * vec2(waveNoise(face * vec2(1.7, 2.1) + vec2(3.0, u_time * 1.2)), waveNoise(face * vec2(1.9, 2.3) + vec2(5.0, u_time)))) - 0.75;
+    vec3 facing_ = normalize(n0 + vec3(-u_surfPlace.w, u_surfPlace.z, 0.0) * wob.x * 0.5 + vec3(0.0, 0.0, wob.y * 0.5));
+    vec3 dir = normalize(mix(view, refract(view, facing_, 0.752), 0.4));
+    vec3 behind = mix(u_waterTint * 1.2 + vec3(0.03, 0.06, 0.07), skyAt(normalize(vec3(dir.xy, max(dir.z, 0.004)))), smoothstep(-0.10, 0.03, dir.z));
+    seenThrough = behind * exp(-vec3(0.42, 0.085, 0.07) * v_row.z) + vec3(0.03, 0.30, 0.28) * (1.0 - exp(-0.25 * v_row.z));
+    thin = max(thin * 0.6, 0.94 * clear_);
+  }
   vec4 water = waterFace(u_waterTint, v_rel, 0.0, along, n0, thin, v_look.z);
   // Water drawn up a face shows fine lines.
   float line_ = waveNoise(vec2(on.x * 2.1, on.y * 0.10 + u_time * 0.5)) * 0.6 + waveNoise(vec2(on.x * 6.5, on.y * 0.28 + u_time)) * 0.4;
@@ -826,7 +853,7 @@ export function createSurfGpu(gl, link) {
      * camera on a program and `surface(p)` the look of the sea round it
      * (chaseGround.js). Uses texture units from `unit`, four of them.
      */
-    draw(surf, camera, view, surface, unit) {
+    draw(surf, camera, air, view, surface, unit) {
       const { place, waves } = surf;
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, shapeTex);
@@ -859,6 +886,8 @@ export function createSurfGpu(gl, link) {
       gl.depthMask(true);
       let loc = common(program);
       surface(program);
+      gl.uniform3f(loc('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
+      gl.uniform1f(loc('u_skyTime'), air.time);
       gl.uniform1f(loc('u_time'), surf.time % 1000);
       gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuf);

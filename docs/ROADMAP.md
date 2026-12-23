@@ -239,6 +239,10 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Sound.** The hull recording slowed to about half speed (`SURF_ROAR`), by distance to the nearest white water.
 - `?surf=5` sets the wave height, 1 to 8 m.
 
+**The held camera.** `stepSurfHold` starts the hold when the board rides along the wave, and ends it 1.2 s after the board has left the wave (`SURF_LET_GO_S`), stopped, or the view has changed. The held direction is a compass direction, so turns no longer swing the view. Straight behind the board is often behind the crest, so it first eases to 85% of the way along the crest (`alongWave`); a direction set with the stick is kept as it is. A click on the right stick goes back to the view along the wave. What the stick did on the wave is dropped when the ride ends. `stepSurfOver` raises the camera, by up to 3 m or more from further back and never steeper than 45 degrees down, while the crest is between it and the board.
+
+**Sky through the wave.** The vertex shader works out the metres of water a level look would cross (`v_row.z`): little near the crest and in the lip, much at the foot. The fragment shader bends the ray, takes the sky there from `skyAt` and tints it by that depth. Seen from above the crest there is sea behind the wave, not sky, and it stays dark.
+
 ## Milestone: open-sea swell (step 1, 23 December 2026)
 
 Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, none behind Menton's breakwaters, easier downhill and harder uphill, and later breaking waves to ride with the motor off. This is the rolling swell. Breaking waves are step 2 and wait for his 60 fps check on the iPhone.

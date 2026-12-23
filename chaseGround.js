@@ -4,7 +4,7 @@
 ////////////////////////////////////////////////////////////
 
 import { viewDepth } from './chaseCam.js';
-import { AIR_GLSL } from './chaseAir.js';
+import { AIR_GLSL, SKY_GLSL } from './chaseAir.js';
 import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
 import { WATER_GLSL, createWater } from './chaseWater.js';
 import { createHills } from './chaseHills.js';
@@ -165,52 +165,14 @@ uniform float u_sp;
 uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
-uniform vec3 u_eyeM;
-uniform float u_time;
 ${AIR_GLSL}
-const float CLOUD_M = 1600.0;
-float hash(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float noise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fbm(vec2 p) {
-  float s = 0.0;
-  float a = 0.5;
-  for (int k = 0; k < 5; k++) {
-    s += a * noise(p);
-    p = p * 2.03 + vec2(17.1, 9.2);
-    a *= 0.5;
-  }
-  return s;
-}
+${SKY_GLSL}
 void main() {
   float vx = gl_FragCoord.x - u_view.x * 0.5;
   float vu = gl_FragCoord.y - u_view.y * 0.5;
   vec3 fwd = vec3(u_f.x * u_sp, u_f.y * u_sp, -u_cp);
   vec3 dir = normalize(u_r3 * vx + u_u3 * vu + fwd * u_focal);
-  float up = max(dir.z, 0.0);
-  vec3 col = mix(HAZE, ZENITH, pow(smoothstep(0.0, 0.6, up), 0.6));
-  if (up > 0.003) {
-    float t = max(CLOUD_M - u_eyeM.z, 100.0) / up;
-    vec2 q = (u_eyeM.xy + dir.xy * t) / 2200.0 + vec2(u_time * 0.004, u_time * 0.0015);
-    float cover = smoothstep(0.52, 0.78, fbm(q));
-    float lit = smoothstep(0.45, 0.9, fbm(q * 1.9 + 3.7));
-    vec3 cloud = mix(vec3(0.78, 0.81, 0.86), vec3(0.99, 0.99, 1.0), lit);
-    // Far clouds sink into the haze along with everything else.
-    col = mix(col, cloud, cover * 0.92 * exp(-t / 30000.0));
-  }
-  // The sun and the bright air round it.
-  float near = max(dot(dir, SUN), 0.0);
-  col += vec3(1.0, 0.93, 0.78) * (pow(near, 900.0) * 1.2 + pow(near, 40.0) * 0.16 + pow(near, 6.0) * 0.07);
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(skyAt(dir), 1.0);
 }
 `;
 
@@ -269,7 +231,7 @@ export function createGroundRenderer(canvas) {
     gl.uniform1f(loc('u_focal'), camera.f);
     gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
     gl.uniform3f(loc('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
-    gl.uniform1f(loc('u_time'), air.time);
+    gl.uniform1f(loc('u_skyTime'), air.time);
     gl.uniform1f(loc('u_hazeThin'), air.thin);
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
     const posLoc = attribLoc(gl, sky, 'a_pos');
@@ -564,7 +526,7 @@ export function createGroundRenderer(canvas) {
       if (sea && sea.surf && air) {
         if (surf === undefined) surf = createSurfGpu(gl, link);
         gl.clear(gl.DEPTH_BUFFER_BIT);
-        if (surf) surf.draw(sea.surf, camera, view, surface, 8);
+        if (surf) surf.draw(sea.surf, camera, air, view, surface, 8);
       }
       forgetUnused(live);
       forgetStill();

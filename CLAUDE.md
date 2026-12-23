@@ -198,6 +198,8 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - The crest is uneven, the offshore wind blows spray off it, and the lip lands in a burst. The crest's lumps are written twice, in the shader and in `surfAt`: change both.
 - The foil flies smoothly over those lumps: the board follows the wave without them (`stepWingSea`, `surfAt(..., deep)`). White water is a foam texture (`foam.js`), not noise.
 - The wave carries the board with the motor off. The clock counts seconds in the tube. `?surf=1` to `?surf=8` sets the height in metres; it is 3.2 m without.
+- On a wave the camera holds its direction while the rider carves (`surfHold` in `engine.js`, Antti, 23 December 2026). It settles along the crest, or keeps the stick's own direction if the stick has turned it. The stick still turns it, it rises when the crest hides the board, and it swings back behind the board about a second after the ride ends.
+- The sky shows through the top of the wave and the lip (`seenThrough`), from the same `skyAt` as the backdrop (`SKY_GLSL` in `chaseAir.js`). How much depends on the metres of water in the way.
 - `node --check` passes some broken module files. Check a copy named `.mjs`.
 
 ## Next: commentary

@@ -46,6 +46,56 @@ float hazeAmount(float distM) {
 `;
 
 /**
+ * The sky along a ray: `skyAt(dir)`. Blue overhead, haze at the horizon, a
+ * deck of drifting clouds, the sun. The backdrop, and what shows through the
+ * top of a breaking wave. Goes after AIR_GLSL.
+ */
+export const SKY_GLSL = `
+uniform vec3 u_eyeM;
+uniform float u_skyTime;
+const float CLOUD_M = 1600.0;
+float skyHash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float skyNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), u.x),
+             mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float skyFbm(vec2 p) {
+  float s = 0.0;
+  float a = 0.5;
+  for (int k = 0; k < 5; k++) {
+    s += a * skyNoise(p);
+    p = p * 2.03 + vec2(17.1, 9.2);
+    a *= 0.5;
+  }
+  return s;
+}
+vec3 skyAt(vec3 dir) {
+  float up = max(dir.z, 0.0);
+  vec3 col = mix(HAZE, ZENITH, pow(smoothstep(0.0, 0.6, up), 0.6));
+  if (up > 0.003) {
+    float t = max(CLOUD_M - u_eyeM.z, 100.0) / up;
+    vec2 q = (u_eyeM.xy + dir.xy * t) / 2200.0 + vec2(u_skyTime * 0.004, u_skyTime * 0.0015);
+    float cover = smoothstep(0.52, 0.78, skyFbm(q));
+    float lit = smoothstep(0.45, 0.9, skyFbm(q * 1.9 + 3.7));
+    vec3 cloud = mix(vec3(0.78, 0.81, 0.86), vec3(0.99, 0.99, 1.0), lit);
+    // Far clouds sink into the haze along with everything else.
+    col = mix(col, cloud, cover * 0.92 * exp(-t / 30000.0));
+  }
+  // The sun and the bright air round it.
+  float near = max(dot(dir, SUN), 0.0);
+  col += vec3(1.0, 0.93, 0.78) * (pow(near, 900.0) * 1.2 + pow(near, 40.0) * 0.16 + pow(near, 6.0) * 0.07);
+  return col;
+}
+`;
+
+/**
  * Screen-door fade for a patch that has just arrived: `fadeOut()` drops
  * the pixels not yet on at `u_fade` (0..1). A fixed 4×4 pattern, so no
  * blending and no sorting, and a half-faded patch does not shimmer.

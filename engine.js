@@ -4105,12 +4105,96 @@ const RIDE_TOUCH_FULL_M = 0.1;
 
 // At a surf spot. `cam` is how much the camera has moved in for the wave,
 // `side` which way along the crest it is peeling from the board.
-const surfRide = { cam: 0, deep: 0, look: 0, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
+const surfRide = { cam: 0, deep: 0, over: 0, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
 const SURF_CAM_TAU = 0.5;
+
+// Catch a wave and the camera keeps looking the way it looks at that moment,
+// so the rider can carve up and down the face under it (Antti, 23 December
+// 2026). The right stick turns it from there. Off the wave it swings back
+// behind the board. Straight behind the board is often behind the crest, so
+// unless the stick has turned the camera it first settles along the wave
+// (`to`), onto the open face. `k` is how much the hold counts, `off` how long the
+// board has been off the wave. The pad's own pose from before is kept.
+const surfHold = { on: false, k: 0, dir: 0, to: 0, orbit: 0, pad: false, off: 0 };
+const SURF_LET_GO_S = 1.2;
+const SURF_SWING_BACK_S = 0.9;
+const SURF_SETTLE_S = 0.7;
+
+/** `hd` turned most of the way to straight along the crest. */
+function alongWave(hd) {
+  const p = sea.surf.place;
+  return hd + angleDelta(hd, Math.atan2(p.dx * surfRide.side, -p.dy * surfRide.side)) * 0.85;
+}
+
+function stepSurfHold(dt, w, caught) {
+  const h = surfHold;
+  if (camFlight || !isChaseZoom()) { dropSurfHold(); return; }
+  if (!h.on) {
+    h.k *= Math.exp(-dt / SURF_SWING_BACK_S);
+    if (h.k < 0.002) h.k = 0;
+    if (caught > 0.5) {
+      const own = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit;
+      Object.assign(h, { on: true, k: 1, dir: viewBearing, to: own ? heading + chaseOrbit() : alongWave(heading), orbit: chaseOrbit(), pad: !!padChase, off: 0 });
+    }
+    return;
+  }
+  h.dir += angleDelta(h.dir, h.to) * (1 - Math.exp(-dt / SURF_SETTLE_S));
+  const kmh = speed * speedConversion;
+  const still = w && kmh > 7 && w.T > -10 && w.T < 5 && w.u > -2.2 * w.waveM && w.u < 7 * w.waveM;
+  h.off = still ? 0 : h.off + dt;
+  if (h.off > SURF_LET_GO_S) dropSurfHold(true);
+}
+
+/** Let the camera go: at once, or `gently` back to behind the board. */
+function dropSurfHold(gently = false) {
+  const h = surfHold;
+  if (h.on) {
+    h.dir += angleDelta(h.orbit, chaseOrbit());
+    // What the stick did on the wave stays on the wave.
+    if (!h.pad) padChase = null;
+    else if (padChase) padChase.orbit = h.orbit;
+  }
+  h.on = false;
+  if (!gently) h.k = 0;
+}
+
+// A held camera can end up behind the crest, with the wave between it and the
+// board. Then it rises, looking down over the crest, until the board shows.
+const SURF_OVER_M = 3;   // more from further back
+
+function stepSurfOver(dt, w) {
+  let want = 0;
+  if (surfHold.on && w && w.cover < 0.3) {
+    const cam = viewCamera();
+    const { place: p, waves } = sea.surf;
+    const base = padChase ? padChase.heightM : SURF_CAM.heightM;
+    const backM = Math.hypot(cam.eyeX - pos.x, cam.eyeY - pos.y) / p.ppm;
+    const deck = w.h + 0.4;
+    for (let i = 2; i <= 12; i++) {
+      const t = i / 12;
+      const hit = surfAt(p, waves, pos.x + (cam.eyeX - pos.x) * t, pos.y + (cam.eyeY - pos.y) * t, surfHit, true);
+      if (hit) want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - w.h - base);
+    }
+    // Never steeper than 45 degrees down.
+    want = Math.max(0, Math.min(want, Math.max(SURF_OVER_M, backM * 0.65), backM - base));
+  }
+  surfRide.over += (want - surfRide.over) * (1 - Math.exp(-dt / (want > surfRide.over ? 0.4 : 1.1)));
+  if (surfRide.over < 0.002) surfRide.over = 0;
+}
+
+/** The way the chase camera should look, for a board heading `hd`. */
+function chaseBearing(hd) {
+  const free = hd + chaseOrbit();
+  const h = surfHold;
+  if (!(h.k > 0) || ghostReplaySample) return free;
+  const held = h.on ? h.dir + angleDelta(h.orbit, chaseOrbit()) : h.dir;
+  return free + angleDelta(free, held) * h.k;
+}
 
 function stepSurfRide(dt) {
   if (!sea.surf) {
-    surfRide.cam = surfRide.look = surfRide.cover = surfRide.foam = 0;
+    dropSurfHold();
+    surfRide.cam = surfRide.cover = surfRide.foam = 0;
     return null;
   }
   const p = sea.surf.place;
@@ -4126,9 +4210,10 @@ function stepSurfRide(dt) {
   // It stays in for a while, or it would go in and out by turns.
   surfRide.hiddenS = w && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
   const hidden = surfRide.hiddenS > 0 ? 1 : 0;
+  stepSurfOver(dt, w);
+  stepSurfHold(dt, w, riding * smooth01(0.35, 0.6, line));
   const ease = 1 - Math.exp(-dt / SURF_CAM_TAU);
-  surfRide.cam += (Math.max(riding, hidden) - surfRide.cam) * ease;
-  surfRide.look += (riding - surfRide.look) * ease;
+  surfRide.cam += (Math.max(riding, hidden, surfHold.on ? 1 : 0) - surfRide.cam) * ease;
   // Far back in the tube the walls close in, and the camera with them.
   surfRide.deep += ((w && w.cover > 0.3 ? smooth01(0.7, 1.6, w.T) : 0) - surfRide.deep) * ease;
   surfRide.cover = w ? w.cover : 0;
@@ -4467,6 +4552,8 @@ let padViewZoom = 1;
 
 function resetPadChase() {
   padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  // On a wave, back to the view along it, and held there.
+  if (surfHold.on) Object.assign(surfHold, { to: alongWave(heading), orbit: 0, pad: true });
   padCamVel.orbit = 0;
   padCamVel.climb = 0;
   padCamVel.zoom = 0;
@@ -4488,9 +4575,10 @@ function padChaseFromBlend() {
   const kmh = speed * speedConversion;
   const t = chaseSpeedBlend(kmh, chaseSettings);
   const mix = (a, b) => a + (b - a) * t;
+  const surf = (a, b) => a + (b - a) * surfRide.cam;
   return {
-    behindM: mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM),
-    heightM: mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM),
+    behindM: surf(mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM), SURF_CAM.behindM),
+    heightM: surf(mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM), SURF_CAM.heightM),
     orbit: 0
   };
 }
@@ -4557,7 +4645,8 @@ function stepPadCamera(dt, list) {
 // tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
 // at any height.
 function padChaseSettings() {
-  const { behindM, heightM } = padChase;
+  const { behindM } = padChase;
+  const heightM = padChase.heightM + surfRide.over;
   const toBoard = Math.atan2(heightM, Math.max(0.1, behindM)) * 180 / Math.PI;
   const [lo, hi] = CHASE_LIMITS.lookDownDeg;
   const look = Math.max(lo, Math.min(hi, toBoard - PAD_BOARD_BELOW_DEG));
@@ -5050,6 +5139,12 @@ function surfPose(pose) {
   const k = padChase || ghostReplaySample ? 0 : surfRide.cam;
   if (!(k > 0.001)) return pose;
   const c = { ...SURF_CAM, behindM: SURF_CAM.behindM + (SURF_CAM_DEEP_M - SURF_CAM.behindM) * surfRide.deep };
+  if (surfRide.over > 0) {
+    // Tilted down as much as the board drops in the view.
+    const down = h => Math.atan2(h, c.behindM) * 180 / Math.PI;
+    c.lookDownDeg += down(c.heightM + surfRide.over) - down(c.heightM);
+    c.heightM += surfRide.over;
+  }
   const near = chaseFraming(0, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, {
     slowKmh: 10, fastKmh: 45, slowHeightM: c.heightM, slowBehindM: c.behindM, slowLookDownDeg: c.lookDownDeg,
     fastHeightM: c.heightM, fastBehindM: c.behindM, fastLookDownDeg: c.lookDownDeg
@@ -5059,13 +5154,6 @@ function surfPose(pose) {
     ...pose, pitch: mix(pose.pitch, near.pitch), distance: mix(pose.distance, near.distance),
     ahead: mix(pose.ahead, near.ahead), behindM: mix(pose.behindM, near.behindM)
   };
-}
-
-function surfLook(hd) {
-  if (!(surfRide.look > 0.001) || ghostReplaySample || !sea.surf) return hd;
-  const p = sea.surf.place;
-  const line = Math.atan2(p.dx * surfRide.side, -p.dy * surfRide.side);
-  return hd + angleDelta(hd, line) * surfRide.look * 0.85;
 }
 
 // 0 with the eye on the board, 1 once it is 15 m or more behind. A close
@@ -5125,6 +5213,7 @@ function resetFollowCamera() {
   viewPitch = isChaseZoom() ? pose.pitch : 0;
   viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1, canvas.width) / Math.max(s, 1e-4);
   viewBearing = isChaseZoom() ? heading : FLAT_BEARING;
+  dropSurfHold();
   resetHeadTilt();
 }
 
@@ -5168,11 +5257,13 @@ function updateFollowCamera(dt) {
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
   const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
-  const orbitHd = focus ? hd : surfLook(hd) + chaseOrbit();
+  const orbitHd = focus ? hd : chaseBearing(hd);
+  // How far round from straight behind the board the camera sits.
+  const round = surfHold.k > 0 && !replay ? angleDelta(hd, viewBearing) : chaseOrbit();
   viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
   // The horizon tilts with the lean from behind. Swung round to the side
   // or the front it fades out, since the lean is no longer across the view.
-  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(chaseOrbit())) : 0;
+  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(round)) : 0;
   stepHeadTilt(dt, tiltShare, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
     const dir = focus ? hd : chaseLookDir(pose, orbitHd);
@@ -5192,7 +5283,7 @@ function updateFollowCamera(dt) {
     // The follow lag trails the camera behind the board. Swung round to the
     // side or the front that trail would slide the board off the screen, so
     // the camera holds on tighter the further it is from straight behind.
-    const fromBehind = Math.max(0.04, Math.cos(chaseOrbit()));
+    const fromBehind = Math.max(0.04, Math.cos(round));
     tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose)) * fromBehind;
     if (focus) introCamReturning = true;
   } else if (focus) {
