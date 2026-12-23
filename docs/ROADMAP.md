@@ -221,6 +221,32 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
 
+## Milestone: one true scale (23 December 2026)
+
+Antti: fix the size so everything flows through scale, and audit what else it touches.
+
+**What was wrong.** The course was laid out at the short side of the window over 160 px a metre: 6.25 in a window 1000 px high, 2.5 on an iPhone upright. Everything else (board, buoys, waves, hills, camera, fog, sound distances) used 4, because the check that should have joined the two came out as NaN and fell back to it. So a 1.6 m board was 1.02 m long against the course on a big Mac window and 2.55 m on the iPhone.
+
+**The fix.** The course is laid out at 4 px a metre everywhere (`courseTransform`), which is what every size was tuned at and what the map photos are picked for. Race zoom gets its 160 m from the camera, like 1 km and 5 km. `movePxPerMeter` and `_geoPxPerMeter` are gone. `courseScale.test.js` measures every shared course.
+
+**What the audit found, all measured before and after**
+
+| | Before | Now |
+|---|---|---|
+| Board against the course, 1600 by 1000 / iPhone upright | 1.02 m / 2.55 m | 1.60 m |
+| "1 km" and "5 km", 1600 by 1000 | 640 m, 3.2 km | 1,000 m, 5 km |
+| Globe flight at the hand-over, 1600 by 1000 | the picture jumped 1.6 times | no step, up or down |
+| Hills, houses and trees against their ground plan | 0.64 times on the Mac, 1.6 on the phone | true |
+| Swell and waves against the coast | the same error | true |
+| Side-on pass that still hits a buoy, Tuorinniemi | 0.82 m on the Mac | 1.3 m on the Mac, 1.2 on the phone |
+| Turn commentary, 27 km/h at Tuorinniemi | never fired | fires at both buoys |
+
+- The turn commentary needed the board to leave the buoy by 0.75 px a frame, so it depended on the window, the frame rate and the speed. It counts half a metre past the closest point now (`APEX_STEP_M`).
+- The world's zero is the start, not the middle of the window. A resize or a turned phone leaves the wake where it is and rebuilds nothing.
+- Lines in world pixels keep their screen width at race zoom (`worldMarkerScale`), and the flat buoy discs are the size of the buoy.
+- Lap times did not change: the same autopilot covered 196.37 m in 26.2 s before and after. Only the buoy penalty is judged differently.
+- The chase camera keeps its metres. On a big Mac window the course now looks smaller and passes about a third slower, on the phone about 1.6 times faster. If it feels slow on the Mac, bring the camera closer rather than touching the scale.
+
 ## Milestone: riding the wall, jumps and wipeouts (23 December 2026)
 
 `cursor/wave-physics`, on top of `cursor/breaking-waves`. Waiting for Antti's check in Safari, with the pad and on the iPhone.
@@ -235,8 +261,7 @@ Antti: the board got into odd positions on a vertical face and "sticks to the wa
 - **Timed laps** see none of it.
 - **Drawing.** `craftPose` eases the axes and `ownCraft` hands them to `chaseBoard3d.js` (`axes`, `wingAt`, `water`), which can cut the board at any water plane, not just a level one.
 - **The camera.** Under the lip the eye stays 0.55 m below it (`surfCeiling`) and out in the open middle of the tube (`wantEyePush`), because behind a board high on the wall there is solid water. `stepGaze` turns the look, not the place, when the board would leave the frame.
-- **No jump at the edges** (Antti, 23 December 2026: a sudden push where the wave ends, with the trigger held). In a 1600 by 1000 window the board went from 34 to 52 km/h over the water there. Three causes. The wave and the air used 4 px a metre while the plain sea used the map's own scale (`movePxPerMeter` now gives one scale). Boarding a wave skipped a frame of its travel (`lateM` in `board`). And the board took on the water's change of speed over a crest at once, as if it weighed nothing: now it keeps its way over the ground and its speed through the water changes (`drift`). The motor eases in within 5.4 km/h of what the trigger asks (`surfThrust`), not all or nothing.
-- **Known: the drawn scale.** `computeGeoCanvasTransform` passes one object to `mercatorToCanvas(wx, wy)`, so `_geoPxPerMeter` is NaN and `pixelsPerMeter()` falls back to 4. The true scale is the short side of the window over 160 (6.25 at 1000 px, 2.5 on an iPhone upright), so boards, wakes, waves and the camera are drawn too small on a big screen and too big on a phone, against the course. Riding speed and lap times on the courses are right. Fixing it changes the look everywhere and the size of the buoys' hit area, so it waits for Antti's word. The true scale is `geoCanvasTransform.ppm`.
+- **No jump at the edges** (Antti, 23 December 2026: a sudden push where the wave ends, with the trigger held). In a 1600 by 1000 window the board went from 34 to 52 km/h over the water there. Three causes. The wave and the air used 4 px a metre while the plain sea used the map's own scale (there is one scale now, see "Milestone: one true scale"). Boarding a wave skipped a frame of its travel (`lateM` in `board`). And the board took on the water's change of speed over a crest at once, as if it weighed nothing: now it keeps its way over the ground and its speed through the water changes (`drift`). The motor eases in within 5.4 km/h of what the trigger asks (`surfThrust`), not all or nothing.
 - Known: nothing stops the board at the beach, and white water can wash it up on the sand.
 
 ## Milestone: breaking waves and the tube (step 2 of the swell, 23 December 2026)

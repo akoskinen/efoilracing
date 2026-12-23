@@ -249,6 +249,31 @@ export function latLngToWorldPx(lat, lng, zoom) {
   };
 }
 
+/**
+ * World pixels to a real metre, on every course and in every window. Riding,
+ * the board, the waves, the hills and the camera all measure by this one.
+ */
+export const WORLD_PX_PER_M = 4;
+
+/**
+ * Mercator pixels to the game's world, with `at` (course metres) as its zero.
+ * The window has no say in it. It only changes what the camera shows.
+ */
+export function courseTransform(geo, at = { x: 0, y: 0 }) {
+  // Photos of about a quarter metre a pixel.
+  const mpp = Math.cos(geo.origin.lat * Math.PI / 180) * 156543.03392;
+  const zoom = Math.max(12, Math.min(19, Math.round(Math.log2(mpp * WORLD_PX_PER_M))));
+  const merc = (x, y) => {
+    const ll = metersToLatLng(geo, x, y);
+    return latLngToWorldPx(ll.lat, ll.lng, zoom);
+  };
+  const a = merc(0, 0);
+  const b = merc(100, 0);
+  const scale = WORLD_PX_PER_M * 100 / Math.hypot(b.x - a.x, b.y - a.y);
+  const zero = merc(at.x, at.y);
+  return { zoom, scale, offsetX: -zero.x * scale, offsetY: -zero.y * scale };
+}
+
 export function worldPxToLatLng(wx, wy, zoom) {
   const scale = 256 * Math.pow(2, zoom);
   const lng = wx / scale * 360 - 180;

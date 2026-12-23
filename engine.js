@@ -52,7 +52,7 @@ import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
-  hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng,
+  hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng, courseTransform, WORLD_PX_PER_M,
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
@@ -115,7 +115,9 @@ const THROTTLE_WINDOW = 0.5; // last 0.5s of throttle at the mark
 const APEX_ZONE_M = 16;
 const COMMENTARY_TIGHT_LINE_M = 8;
 const OPTIMAL_SPEED_WINDOW_KMH = 8;
-const APEX_RECEDING_EPS_PX = 0.75;
+// The board has come closer to the mark, or left its closest point, by this
+// much. Metres in all, not a step a frame, so a fast screen counts the same.
+const APEX_STEP_M = 0.5;
 
 function initTurnStates() {
   turnStates = {};
@@ -124,7 +126,7 @@ function initTurnStates() {
       turnStates[b.turnIndex] = {
         apexReached: false,
         approached: false,
-        previousDistance: null,
+        enteredAt: null,
         minDistance: Infinity,
         apexSpeed: 0,
         throttleQueue: [],
@@ -160,100 +162,28 @@ const GEO_MAX_INFLIGHT = 16;
 const GEO_PREFETCH_PAD_TILES = 2;
 const GEO_LOOKAHEAD_SEC = 7;
 const GEO_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile';
-// Short viewport side at race zoom. Matches a fitted Official Speedtrack
-// (~90–160 m) with a little extra look-ahead so large courses aren't a peephole.
+// Metres across the short side of the window at race zoom. Matches a fitted
+// Official Speedtrack (~90–160 m) with a little extra look-ahead so large
+// courses aren't a peephole.
 const RACE_VIEW_METERS = 160;
 
 function computeGeoCanvasTransform() {
+  const last = geoCanvasTransform;
   geoCanvasTransform = null;
-  if (currentTrack) delete currentTrack._geoPxPerMeter;
   if (!hasGeo(currentTrack)) return;
-  if (!canvas.width || !canvas.height) return;
 
-  const geo = currentTrack.geo;
-  const latRad = geo.origin.lat * Math.PI / 180;
-  // Native imagery near ~0.25 m/world-px. Visible tiles are streamed at a
-  // camera-dependent zoom, so this no longer has to drop for a full-canvas bake.
-  let zoom = Math.round(Math.log2(156543.03392 * Math.cos(latRad) / 0.25));
-  zoom = Math.max(12, Math.min(19, zoom));
-
-  const toMerc = (mx, my) => {
-    const ll = metersToLatLng(geo, mx, my);
-    return latLngToWorldPx(ll.lat, ll.lng, zoom);
-  };
-  const mercPts = [];
-  currentTrack.buoys.forEach(b => mercPts.push(toMerc(b.x, b.y)));
-  if (currentTrack.gate) {
-    const addSeg = s => {
-      if (s && [s.x1, s.y1, s.x2, s.y2].every(Number.isFinite)) {
-        mercPts.push(toMerc(s.x1, s.y1), toMerc(s.x2, s.y2));
-      }
-    };
-    addSeg(currentTrack.gate.start);
-    addSeg(currentTrack.gate.finish);
-  }
-  if (currentTrack.startPosition && Number.isFinite(currentTrack.startPosition.x)) {
-    mercPts.push(toMerc(currentTrack.startPosition.x, currentTrack.startPosition.y));
-  }
-  if (currentTrack.parallelTrack) {
-    currentTrack.buoys.forEach(b => {
-      mercPts.push(toMerc(b.x, b.y + (currentTrack.trackSeparation || 0)));
-    });
-  }
-  // Include session/ghost GPS path so the rider isn't fitted out of view
-  const ghostForFit =
-    (currentGhost?.frames?.length && currentGhost) ||
-    (typeof ghostDataMap !== 'undefined' && ghostDataMap.get(currentTrackKey)) ||
-    null;
-  if (ghostForFit?.frames?.length) {
-    const step = Math.max(1, Math.ceil(ghostForFit.frames.length / 40));
-    for (let i = 0; i < ghostForFit.frames.length; i += step) {
-      const f = ghostForFit.frames[i];
-      if (Number.isFinite(f.x) && Number.isFinite(f.y)) mercPts.push(toMerc(f.x, f.y));
-    }
-    const last = ghostForFit.frames[ghostForFit.frames.length - 1];
-    if (last && Number.isFinite(last.x)) mercPts.push(toMerc(last.x, last.y));
-  }
-  if (!mercPts.length) return;
-
-  // Race zoom is a fixed "altitude" (short viewport side ≈ RACE_VIEW_METERS),
-  // not a fit of the whole course. Large venues pan; Z cycles, pinch zooms in/out.
-  const m0 = toMerc(0, 0);
-  const m1 = toMerc(100, 0);
-  const mercPerMeter = Math.hypot(m1.x - m0.x, m1.y - m0.y) / 100;
-  const targetPpm = Math.min(canvas.width, canvas.height) / RACE_VIEW_METERS;
-  const scale = (mercPerMeter > 0) ? (targetPpm / mercPerMeter) : 1;
-
-  let cx, cy;
-  if (currentTrack.startPosition && Number.isFinite(currentTrack.startPosition.x)) {
-    const s = toMerc(currentTrack.startPosition.x, currentTrack.startPosition.y);
-    cx = s.x;
-    cy = s.y;
-  } else {
-    const xs = mercPts.map(p => p.x), ys = mercPts.map(p => p.y);
-    cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  }
-
-  geoCanvasTransform = {
-    zoom,
-    scale,
-    // Pixels to a real metre here. The board moves by this one on every course.
-    ppm: mercPerMeter * scale,
-    offsetX: canvas.width / 2 - cx * scale,
-    offsetY: canvas.height / 2 - cy * scale
-  };
-
-  // Calibrate pixels-per-meter for physics from geographic ground truth.
-  const p0 = mercatorToCanvas(toMerc(0, 0));
-  const p1 = mercatorToCanvas(toMerc(100, 0));
-  const pxDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-  const ll0 = metersToLatLng(geo, 0, 0);
-  const ll1 = metersToLatLng(geo, 100, 0);
-  const groundDist = haversineMeters(ll0, ll1);
-  if (groundDist > 0) {
-    currentTrack._geoPxPerMeter = pxDist / groundDist;
-  }
+  // The start is the world's zero, or the middle of the buoys without one.
+  const start = currentTrack.startPosition;
+  const xs = currentTrack.buoys.map(b => b.x);
+  const ys = currentTrack.buoys.map(b => b.y);
+  const at = start && Number.isFinite(start.x) && Number.isFinite(start.y) ? start
+    : xs.length ? { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+      : { x: 0, y: 0 };
+  const next = courseTransform(currentTrack.geo, at);
+  // The same object while nothing moved, so what is cached for the course
+  // lives through a resize or a turned phone.
+  const same = last && Object.keys(next).every(k => last[k] === next[k]);
+  geoCanvasTransform = same ? last : next;
 }
 
 function mercatorToCanvas(wx, wy) {
@@ -679,7 +609,7 @@ function expandChaseTileRange(range, forPrefetch) {
     const pose = currentChasePose();
     cam = viewCamera({ pitch: pose.pitch, bearing: heading, distance: pose.distance });
   }
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const reach = CHASE_TILE_REACH_M * ppm;
   const k = Math.pow(2, range.z - geoCanvasTransform.zoom);
   const extras = [];
@@ -965,7 +895,7 @@ function drawChaseGround(dim) {
 let lastScape = null;
 function rideSceneAmount() {
   const cam = viewCamera();
-  const eyeM = cam.eyeZ / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  const eyeM = cam.eyeZ / pixelsPerMeter();
   return 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
 }
 
@@ -1025,7 +955,7 @@ function stepSea(dt) {
   if (spot) Object.assign(wish, { ...surfSea(spot, surfWishM(spot)), ...(SWELL_WISH.fromDeg != null ? { fromDeg: SWELL_WISH.fromDeg } : {}) });
   else if (wish.heightM > SWELL_MOST_M) wish.heightM = SWELL_MOST_M;
   const built = scape ? scapeSwell(scape, wish) : null;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   if (!built) {
     Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0, pushedM: 0 });
     gazeRad = gazeSideRad = eyePushM = 0;
@@ -1194,7 +1124,7 @@ const JUMP_KMH = 18;
 const JUMP_MS = [3.4, 4.6];
 
 function waveRideSea() {
-  const s = { ppm: movePxPerMeter(), heightAt: seaLevelAt, swellAt: swellOnlyAt };
+  const s = { ppm: pixelsPerMeter(), heightAt: seaLevelAt, swellAt: swellOnlyAt };
   if (sea.surf && sea.up > 0) {
     // Where the waves are now, not a frame ago: this wall moves fast.
     sea.time = rideNowMs() / 1000;
@@ -1316,17 +1246,6 @@ function takeWaveEvent() {
     boardPitchRad = 0;
     rideHeightM = RIDE_NOMINAL_M;
   }
-}
-
-/**
- * Pixels a metre of riding covers. Off the surf spots that is the map's own
- * scale, as advancePositionBySpeed has it. At a surf spot it is the scale the
- * waves and the board are drawn in, on the wave and off it, or the speed would
- * jump where the wave ends (Antti, 23 December 2026).
- */
-function movePxPerMeter() {
-  if (sea.surf) return sea.surf.place.ppm;
-  return geoCanvasTransform?.ppm || pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
 }
 
 /** The speed to show: over the ground, so it runs on through a wave, a jump and a landing. */
@@ -1474,7 +1393,7 @@ function waveInput() {
   const now = performance.now();
   let dt = waveClockMs ? Math.min(0.1, (now - waveClockMs) / 1000) : 0;
   waveClockMs = now;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const sources = [];
   let cx;
   let cy;
@@ -2671,7 +2590,7 @@ function riderLatLng() {
 function chaseEndMpp(select) {
   const f = focalLength(canvas.height || 1, canvas.width);
   if (!select) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     return currentChasePose().distance / (f * ppm);
   }
   // A new course starts at rest with the board on the water.
@@ -2750,7 +2669,7 @@ function startLift() {
   if (!look) return false;
   const h = canvas.height || 1;
   const f = focalLength(h, canvas.width);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const cam = viewCamera();
   const seam = seamMpp();
   const world = globeMpp({ lat: look.lat, zoom: farthestZoom(look.lat, h) });
@@ -2794,7 +2713,7 @@ function stepRideFlight() {
   const h = canvas.height;
   if (!fl || !w || !h) return;
   const { u, m } = flightAt(fl, performance.now());
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const f = focalLength(h, canvas.width);
   let D = m * f * ppm;
   let pitch;
@@ -4271,23 +4190,16 @@ function updateFullscreenButtonState() {
 
 // --- Game Physics and Control Variables ---
 const speedConversion = 0.6; // HUD km/h = internal speed × this
-// Legacy pixel-speed tuning (built-ins at ~4 px/m). Kept only as the reference
-// for meter-based collision thresholds that were authored in canvas pixels.
-const SPEED_CALIBRATION_PX_PER_M = 4;
 // Flat marker buoys have no hull. The drawn mark is about a metre across;
 // this disc is tested against the board, in place of the old 3 m circle
 // around the mast.
 const MARKER_BUOY_RADIUS_M = 1.25;
 
-// Current meters→pixels ratio for the active track layout (collisions, etc.).
+/** World pixels to a metre. Only a sketch without a place on the map may differ. */
 function pixelsPerMeter() {
-  if (geoCanvasTransform &&
-      Number.isFinite(currentTrack._geoPxPerMeter) &&
-      currentTrack._geoPxPerMeter > 0) {
-    return currentTrack._geoPxPerMeter;
-  }
+  if (geoCanvasTransform) return WORLD_PX_PER_M;
   const s = currentTrack && currentTrack.scale;
-  return (Number.isFinite(s) && s > 0) ? s : SPEED_CALIBRATION_PX_PER_M;
+  return (Number.isFinite(s) && s > 0) ? s : WORLD_PX_PER_M;
 }
 
 // Advance the rider in TRACK METERS using HUD km/h, then project to canvas.
@@ -5290,7 +5202,7 @@ function placePlayerAtStart() {
     const at = currentTrack.geo?.origin;
     const spot = at ? surfSpotNear(at.lat, at.lng) : null;
     const out = spot && SWELL_WISH.heightM !== 0 ? surfOut(spot, surfWishM(spot)) : { east: 0, south: 0 };
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     pos.x = p.x + out.east * ppm;
     pos.y = p.y + out.south * ppm;
     // headingDeg: 0 = +x in track meters, 90 = +y (north on track grid).
@@ -5303,8 +5215,9 @@ function placePlayerAtStart() {
     );
     heading = Math.atan2(ahead.y - p.y, ahead.x - p.x);
   } else {
-    pos.x = (canvas.width / 2) - 4;
-    pos.y = canvas.height - 150;
+    // A course on the map without a start: below its middle.
+    pos.x = geoCanvasTransform ? 0 : (canvas.width / 2) - 4;
+    pos.y = geoCanvasTransform ? 40 * WORLD_PX_PER_M : canvas.height - 150;
     heading = -Math.PI / 2; // Point upward (-90 degrees)
   }
   prevPos.x = pos.x;
@@ -5354,7 +5267,7 @@ function overviewMeters() {
 }
 
 function followTargetScale() {
-  const meters = overviewMeters();
+  const meters = overviewMeters() || (isChaseZoom() ? 0 : RACE_VIEW_METERS);
   const ppm = pixelsPerMeter();
   if (!meters || !ppm || !canvas.width || !canvas.height) return padViewZoom;
   const view = Math.min(canvas.width, canvas.height);
@@ -5407,7 +5320,7 @@ function currentChasePose() {
   const liftM = replay ? replay.liftM : shownBoardLiftM;
   return chaseFraming(
     kmh,
-    pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    pixelsPerMeter(),
     padChase ? padChaseSettings() : chaseSettings,
     liftM
   );
@@ -5447,7 +5360,7 @@ function surfPose(pose) {
     c.lookDownDeg += down(c.heightM + surfRide.over + sea.pushedM) - down(c.heightM);
     c.heightM += surfRide.over;
   }
-  const near = chaseFraming(0, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, {
+  const near = chaseFraming(0, pixelsPerMeter(), {
     slowKmh: 10, fastKmh: 45, slowHeightM: c.heightM, slowBehindM: c.behindM, slowLookDownDeg: c.lookDownDeg,
     fastHeightM: c.heightM, fastBehindM: c.behindM, fastLookDownDeg: c.lookDownDeg
   }, shownBoardLiftM);
@@ -5573,7 +5486,7 @@ function updateFollowCamera(dt) {
     // stays the chosen distance behind the board while a speed change eases
     // in. Aiming at the target pushed a first-person eye metres ahead of
     // the board until the tilt caught up.
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     const ahead = focus
       ? pose.ahead
       : Math.max(0, viewDistance * Math.sin(viewPitch) - pose.behindM * ppm);
@@ -5631,9 +5544,11 @@ function updateFollowCamera(dt) {
 
 }
 
+// Lines drawn in world pixels keep their width on screen from race zoom out.
+// Chase, and zooming in past race zoom, let them grow.
 function worldMarkerScale() {
-  const s = followCam.scale || 1;
-  return s < 0.995 ? 1 / s : 1;
+  const race = Math.min(canvas.width, canvas.height) / (RACE_VIEW_METERS * pixelsPerMeter());
+  return 1 / Math.min(followCam.scale || 1, Math.max(1, race || 1));
 }
 
 const cameraKey = { cam: null };
@@ -6207,7 +6122,7 @@ function drawGhostFrame() {
     if (!tracing) return;
     const ghostStance = foilStance(ghostLift, ghostRoll, world.rideM);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     if (ghostOdoLast) ghostOdoM += Math.hypot(ghostX - ghostOdoLast.x, ghostY - ghostOdoLast.y) / ppm;
     ghostOdoLast = { x: ghostX, y: ghostY };
     ghostWakeTrail.push(ghostCut);
@@ -6875,7 +6790,7 @@ const BOARD_HIT_ALONG = 7;
 const BOARD_HIT_ACROSS = 3;
 
 function boardHitsBuoy(b) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const reachM = b.turnIndex != null ? 4.5 : MARKER_BUOY_RADIUS_M + 3;
   if (Math.hypot(b.x - pos.x, b.y - pos.y) > reachM * ppm) return false;
   const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180, rideHeightM);
@@ -6946,12 +6861,12 @@ function updateThrottleQueue(st, dt) {
 // --- APEX DETECTION ---
 function apexZonePx(buoy) {
   const ppm = pixelsPerMeter();
-  // Designer values (~20–40) are leftover canvas pixels at the 4 px/m scale.
+  // Designer values (~20–40) are canvas pixels at 4 to a metre.
   // Larger numbers are treated as meters. Floor is APEX_ZONE_M either way.
   let radiusM = APEX_ZONE_M;
   if (typeof buoy.apexRadius === "number" && buoy.apexRadius > 0) {
     const authoredM = buoy.apexRadius > 15
-      ? buoy.apexRadius / SPEED_CALIBRATION_PX_PER_M
+      ? buoy.apexRadius / WORLD_PX_PER_M
       : buoy.apexRadius;
     radiusM = Math.max(APEX_ZONE_M, authoredM);
   }
@@ -6969,7 +6884,7 @@ function checkBuoyApexes(dt) {
     const zonePx = apexZonePx(b);
 
     if (dist > zonePx) {
-      st.previousDistance = null;
+      st.enteredAt = null;
       st.approached = false;
       st.minDistance = Infinity;
       st.throttleQueue = [];
@@ -6980,19 +6895,10 @@ function checkBuoyApexes(dt) {
     if (dist < st.minDistance) st.minDistance = dist;
     updateThrottleQueue(st, dt);
 
-    if (st.previousDistance == null) {
-      st.previousDistance = dist;
-      return;
-    }
-
-    if (dist + APEX_RECEDING_EPS_PX < st.previousDistance) {
-      st.approached = true;
-    }
-
-    const receding = dist > st.previousDistance + APEX_RECEDING_EPS_PX;
-    st.previousDistance = dist;
-
-    if (!st.approached || !receding) return;
+    if (st.enteredAt == null) st.enteredAt = dist;
+    const stepPx = APEX_STEP_M * ppm;
+    if (dist < st.enteredAt - stepPx) st.approached = true;
+    if (!st.approached || dist < st.minDistance + stepPx) return;
 
     st.apexReached = true;
     st.apexSpeed = speed * speedConversion;
@@ -7124,11 +7030,7 @@ function updateRide(dt) {
   } else {
     heading += turnFactor * dt;
     if (!stepOnWater(dt)) {
-      if (surf) {
-        const step = speedKmh / 3.6 * movePxPerMeter() * dt;
-        pos.x += Math.cos(heading) * step;
-        pos.y += Math.sin(heading) * step;
-      } else advancePositionBySpeed(speedKmh, dt);
+      advancePositionBySpeed(speedKmh, dt);
     }
   }
   speedKmh = speed * speedConversion;
@@ -7401,7 +7303,7 @@ function sprayRings() {
   if (!(alpha > 0.001)) return null;
   return {
     sets: [{ marks: spray.marks, ghost: false }, { marks: ghostSpray.marks, ghost: !ghostReplay }],
-    ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    ppm: pixelsPerMeter(),
     lifeS: SPLASH_LIFE_S,
     alpha,
     ghostRgb: [1, 136 / 255, 1]
@@ -7419,7 +7321,7 @@ function foilWakes() {
   const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
   return {
     list: ghostShown ? [riderTrail, ghostTrail] : [riderTrail],
-    ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    ppm: pixelsPerMeter(),
     alpha
   };
 }
@@ -7428,7 +7330,7 @@ function drawSprayMarks(cloud, rgb) {
   if (groundRenderer && !RINGS_2D) return;
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const own = !wakeBatching;
   if (own) beginWakeBatch();
   for (const m of marks) {
@@ -7497,8 +7399,9 @@ function drawBuoyDot(x, y, isTurn, passSide) {
   const paint = isTurn
     ? turnBuoyPaint(currentTrack.buoyColorScheme, passSide)
     : { fill: MARKER_BUOY_FILL, stroke: '#fff' };
-  const r = isTurn ? 8 : 4;
-  const ring = isTurn ? 2 : 1.5;
+  const ppm = pixelsPerMeter();
+  const r = (isTurn ? 1.25 : 0.75) * ppm;
+  const ring = (isTurn ? 0.4 : 0.3) * ppm;
   // The buoy is a disc in the ground plane, so it grows and flattens with
   // the same perspective as the surface. Far out it holds a few pixels so
   // the course stays readable. The number above it stays a screen marker.
@@ -7543,7 +7446,7 @@ function drawBuoyMark(x, y, isTurn, passSide) {
 
 function drawBuoyNumber(b) {
   const label = buoyLabel(b);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
   if (!p) return;
   ctx.save();
@@ -7576,7 +7479,7 @@ function drawChaseBuoyLayer(items) {
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
-  drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter());
 }
 
 function drawOneBuoy(b) {
@@ -7784,7 +7687,7 @@ function boardMiddle(x, y, worldHeading) {
 }
 
 function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   return { x: x + (fx * aheadM - fy * meters) * ppm, y: y + (fy * aheadM + fx * meters) * ppm };
@@ -7880,7 +7783,7 @@ function wakeOrigin() {
 // Lay spray where the high wing tip is out of the water, and drop it once
 // the rider has gone TIP_WAKE_FADE_M past it.
 function stepWakes(dt) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   if (rideOdoLast) rideOdoM += Math.hypot(pos.x - rideOdoLast.x, pos.y - rideOdoLast.y) / ppm;
   rideOdoLast = { x: pos.x, y: pos.y };
   rideClockS += dt;
@@ -7927,7 +7830,7 @@ function stepWakes(dt) {
 function stepReplaySpray(dt) {
   const replay = refreshGhostReplaySample();
   if (!replay) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const stance = foilStance(replay.liftM, replay.roll, replay.rideM);
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
@@ -7975,7 +7878,7 @@ function stepGhostSpray(dt) {
   const frame = getGhostPosition(ghostPlaybackTimeSec(), currentGhost);
   const world = ghostFrameWorld(frame);
   if (!world) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const stance = foilStance(world.liftM, world.roll, world.rideM);
   const speedMs = (world.speedKmh || 0) / 3.6;
   const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
@@ -8125,7 +8028,7 @@ const KELVIN_TAN = Math.tan(19.47 * Math.PI / 180);
 const CREST_TURN = 55 * Math.PI / 180;
 function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hullWakeFade) {
   if (!samples.length) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   let lastCrossing = null;
   for (const s of samples) {
     const fade = fadeOf(s);
@@ -8180,7 +8083,7 @@ function drawRailRipple() {
 // Two crossed strips (chord and thickness) give it body from any side.
 function drawMast(x, y, worldHeading, stance, color) {
   if (!(stance.deckM > 0.01)) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -8240,7 +8143,7 @@ function drawFarWake(x, y) {
   const cam = viewCamera();
   const head = project(cam, x, y);
   if (!head) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, head.depth);
   const a = smoothUnit((3.5 - lengthPx) / 1.5);
   if (a <= 0.01) return;
@@ -8278,7 +8181,7 @@ function drawGhostLocator(x, y) {
   const cam = viewCamera();
   const p = project(cam, x, y);
   if (!p) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, p.depth);
   const a = smoothUnit((LOCATOR_FROM_PX - lengthPx) / (LOCATOR_FROM_PX - LOCATOR_FULL_PX));
   if (a <= 0.01) return;
@@ -8333,7 +8236,7 @@ function ownCraft(stance, x, y) {
 
 function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   const stance = foilStance(liftM, rollRad, rideM);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const cos = Math.cos(stance.rollRad);
   const sin = Math.sin(stance.rollRad);
   // The mast stands square to the water, so on a wave face the board leans
@@ -8462,7 +8365,7 @@ const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2;
 // strokes the current path in screen space and gets the projected nose,
 // tail and beam.
 function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const len = BOARD_NOSE - BOARD_TAIL;
   const along = (BOARD_LENGTH_M / len) * ppm;
   const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm;
@@ -8500,7 +8403,7 @@ function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
 
 function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!(liftM > 0.04)) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -8689,7 +8592,7 @@ function introLineCameraFocus(intro) {
   if (!(total > 1)) return null;
   const at = total * intro.lineProg;
   const p = polylinePointAt(pts, at);
-  const reach = INTRO_LINE_AIM_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  const reach = INTRO_LINE_AIM_M * pixelsPerMeter();
   const back = polylinePointAt(pts, Math.max(0, at - reach));
   const ahead = polylinePointAt(pts, Math.min(total, at + reach));
   if (Math.hypot(ahead.x - back.x, ahead.y - back.y) > 1) {
@@ -8758,7 +8661,7 @@ function strokeWorldLineBuckets(buckets, base) {
 function drawRacingLineArrowhead(x, y, angle, size) {
   // A triangle on the water, so perspective lays it flat and the tip
   // follows the line. Far out it holds `size` pixels from tip to tail.
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const g = Math.max(1, groundFloorPx(x, y, size * 1.6) / (3.7 * ppm));
   const tip = 2.4 * ppm * g;
   const back = 1.3 * ppm * g;
@@ -9054,7 +8957,7 @@ function gameLoop(timestamp) {
     // Above a couple of km it is only coarse tiles that cut the water badly,
     // and the globe the camera climbs into has no mesh at all, so it fades
     // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
-    const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+    const eyeM = camNow.D * camNow.cp / pixelsPerMeter();
     const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
     // The city is a layer over the ground, so it would show through a wave.
     if (shoreA > 0.01 && !SKIP_SHORE && !sea.surf) {
@@ -10229,7 +10132,7 @@ function updateRideHeightGauge(replay) {
   let ghostH = null;
   if (!replay && lapActive && showGhost && currentGhost?.frames?.length) {
     const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     if (g && (g.liftM || 0) >= BOARD_LIFT_M * 0.98
       && Math.hypot(g.x - pos.x, g.y - pos.y) / ppm < RIDE_GAUGE_GHOST_M) ghostH = g.rideM;
   }

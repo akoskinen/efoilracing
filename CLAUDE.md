@@ -211,8 +211,16 @@ Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in 
 - When the wing can't pull hard enough to stay in, the board flies: head-on over the crest, off the end of the ceiling, or over the falls. Landing too hard, crooked or tilted is a wipeout, and so is the tube shutting on the rider. The board tumbles, floats, rights itself after about 3 s and starts from a standstill.
 - A pumped jump works on any water: three squeezes of the trigger in rhythm, then a fourth pulled to the end, above 18 km/h and nearly upright (`createPump`).
 - **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
-- Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The board moves by `movePxPerMeter`, never by `pixelsPerMeter()`: that one is always 4, because `_geoPxPerMeter` comes out as NaN (see the roadmap, "Known: the drawn scale"). The meter shows the speed over the ground (`rideKmh`).
+- Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The meter shows the speed over the ground (`rideKmh`).
 - The camera stays inside the open tube and turns its eye to keep the board in the picture (`stepGaze`, `wantEyePush` in `engine.js`).
+
+## Just landed: one true scale (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/true-scale`, on top of `cursor/wave-physics`. Details and the audit are in the roadmap under "Milestone: one true scale".
+
+- The world is 4 px to a real metre on every course and in every window (`WORLD_PX_PER_M` and `courseTransform` in `trackSchema.js`), with the course's start at (0, 0). Before, the course grew with the window while the board, waves, hills and camera did not.
+- The window only changes what the camera shows (`followTargetScale`). Never let it into the world's scale again, and give new things their size in metres times `pixelsPerMeter()`.
+- Riding speed and lap times are unchanged. What changed: how big the course looks against the board, the buoys' hit area (now the drawn hull on every screen), 1 km and 5 km, and the turn commentary, which on some screens never fired.
 
 ## Next: commentary
 
