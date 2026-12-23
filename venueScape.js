@@ -9,6 +9,7 @@
 import { maskAt, maskWindow, mercator, readWater, waterMask, windowTiles } from './waterMask.js';
 import { HILL_FAR_M, HILL_ZOOM, hillRing, terrarium } from './hillRing.js';
 import { latLngToMeters, metersToLatLng } from './trackSchema.js';
+import { buildSwell } from './swell.js';
 
 // Round the course: 2 m cells out to 1 km, for piers and beaches.
 export const NEAR = { n: 1024, cellM: 2, stepM: 0.25 };
@@ -151,6 +152,23 @@ export function coastField(s, geo) {
     },
     bounds: { minX: c.x - r, minY: c.y - r, maxX: c.x + r, maxY: c.y + r }
   };
+}
+
+/**
+ * The swell at a scape (swell.js), built once: undefined until it is known,
+ * null where the sea does not reach. `wish` may set heightM and fromDeg.
+ */
+export function scapeSwell(s, wish = {}) {
+  if (!s || !s.near || !s.far) return null;
+  if (!s.swellAsked) {
+    s.swellAsked = true;
+    const map = m => ({ bytes: bytesOf(m), win: m.win, stepM: m.stepM });
+    breathe()
+      .then(() => buildSwell(map(s.near), map(s.far), wish, breathe))
+      .then(b => { s.swell = b; })
+      .catch(err => { s.swell = null; console.warn('Swell unavailable', err); });
+  }
+  return s.swell;
 }
 
 /** True while a baked town may still be on its way, so nothing else is fetched for the shore. */

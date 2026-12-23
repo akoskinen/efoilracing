@@ -5,6 +5,7 @@
 ////////////////////////////////////////////////////////////
 
 import { attribLoc, uniformLoc } from './glLocations.js';
+import { SWELL_GLSL } from './swell.js';
 
 const VERT = `
 attribute vec2 a_at;    // world px from the eye
@@ -18,6 +19,7 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 uniform float u_ppm;
+${SWELL_GLSL}
 uniform float u_life;
 uniform float u_alpha;
 varying float v_radius;
@@ -25,7 +27,7 @@ varying float v_alpha;
 varying float v_tint;
 void main() {
   // The ground's own projection (chaseGround.js), at the water.
-  vec3 d = vec3(a_at, -u_eyeZ);
+  vec3 d = vec3(a_at, swellLift(a_at) * u_ppm - u_eyeZ);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
   float metres = 0.07 + 0.2 * a_ring.x;
@@ -64,7 +66,7 @@ export function createRings(gl, link) {
      * `rings`: { sets: [{ marks: [{ x, y (world px), age }], ghost }], ppm,
      * lifeS, alpha, ghostRgb (0..1 each) }.
      */
-    draw(rings, camera) {
+    draw(rings, camera, bindSwell) {
       let count = 0;
       for (const set of rings.sets) count += set.marks.length;
       if (!count) return;
@@ -88,6 +90,7 @@ export function createRings(gl, link) {
       gl.uniform1f(loc('u_focal'), camera.f);
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
       gl.uniform1f(loc('u_ppm'), rings.ppm);
+      bindSwell(program);
       gl.uniform1f(loc('u_life'), rings.lifeS);
       gl.uniform1f(loc('u_alpha'), rings.alpha);
       gl.uniform3f(loc('u_ghost'), rings.ghostRgb[0], rings.ghostRgb[1], rings.ghostRgb[2]);

@@ -7,7 +7,7 @@
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
-import { depthAt, projectClipped, projectHeight } from './chaseCam.js';
+import { cameraAt, depthAt, projectClipped, projectHeight } from './chaseCam.js';
 import { buildInflatedTetra, makeBuoySolid } from './inflatedTetraBuoy.js';
 import { SUN_DIR } from './chaseAir.js';
 import { plainRipples } from './chaseBoard3d.js';
@@ -419,7 +419,8 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
     .filter(b => !(b.alpha <= 0.001))
     .map(b => ({ b, d: depthAt(cam, b.x, b.y, 0) }))
     .sort((p, q) => q.d - p.d)
-    .map(({ b }) => ({ b, box: screenBox(cam, [b], ppm) }))
+    .map(({ b }) => ({ b, cam: cameraAt(cam, b.x, b.y) }))
+    .map(({ b, cam: c }) => ({ b, cam: c, box: screenBox(c, [b], ppm) }))
     .filter(j => j.box);
   if (!jobs.length) return true;
 
@@ -456,7 +457,7 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
 
-  for (const j of jobs) renderJob(cam, j, ppm);
+  for (const j of jobs) renderJob(j.cam, j, ppm);
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -465,7 +466,7 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
   for (const j of jobs) {
     if (j.sy + j.vh > gl.bufH || j.sx + j.vw > gl.bufW) continue;
     ctx.globalAlpha = baseAlpha * (j.b.alpha != null ? j.b.alpha : 1);
-    drawShadow(ctx, cam, j.b, ppm);
+    drawShadow(ctx, j.cam, j.b, ppm);
     ctx.drawImage(gl.canvas, j.sx, j.sy, j.vw, j.vh, j.box.x0, j.box.y0, j.box.bw, j.box.bh);
   }
   ctx.restore();

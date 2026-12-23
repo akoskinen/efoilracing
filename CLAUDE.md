@@ -180,6 +180,15 @@ Branch `cursor/foil-wake`, on top of `cursor/menton-town`. Details are in the ro
 - The lean follows the keys or stick like a weight on a damped spring, about 0.1 s behind (`followLean`), so no roll starts or stops with a corner.
 - The rail splashes while it touches (`createSplash` in `waterSound.js`), from the hull recording: as recorded up to 20 km/h, quicker and brighter up to 45 (`splashPace`).
 
+## Just landed: swell from the open sea (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/swell`, on top of `cursor/foil-wake`. Details are in the roadmap under "Milestone: open-sea swell".
+
+- `swell.js` works out from the water maps where swell gets in: full outside Menton's breakwaters, none on the course inside them, none on lakes. The water is really lifted near the eye, and boards, buoys, lines, wakes and the camera ride on it through `cam.sea` (`chaseCam.js`). Anything new drawn on the water must go through the camera's own projection, or use `SWELL_GLSL` in a ground shader.
+- Down a face the board speeds up, up the back it slows. That push is off while a lap is timed, so the leaderboard stays fair.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m.
+- Next, only after Antti has checked 60 fps on the iPhone: steeper, breaking waves near the beach that carry the board with the motor off.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

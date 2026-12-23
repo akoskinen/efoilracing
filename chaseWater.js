@@ -34,7 +34,7 @@ const DEFAULT_SHOAL_M = 24;
 const f = v => v.toFixed(4);
 
 /**
- * Needs AIR_GLSL and WAVE_GLSL before it. `waterShade(photo, delta, z)`
+ * Needs AIR_GLSL, WAVE_GLSL and SWELL_GLSL before it. `waterShade(photo, delta, z)`
  * gives the lit water and how much of it to use in alpha.
  */
 export const WATER_GLSL = `
@@ -71,6 +71,7 @@ vec3 rippleLayer(vec2 m, vec2 at, float size, vec2 turn, float slope) {
   float lost = max(t.b * ${f(RIPPLE_RANGE * RIPPLE_RANGE)} - dot(s, s) * 0.5, 0.0);
   return vec3(vec2(s.x * turn.x - s.y * turn.y, s.x * turn.y + s.y * turn.x) * slope, lost * slope * slope);
 }
+uniform float u_focal;
 vec4 waterShade(vec3 photo, vec2 delta, float z) {
   if (u_waterOn <= 0.0) return vec4(0.0);
   float shore = shoreDistance(delta);
@@ -87,6 +88,17 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
   vec4 wave = waveAt(delta);
   vec2 g = a.xy * gust + wave.xy;
   float rough = 0.0035 + a.z * gust * gust;
+  // The swell: the light on its faces, and the sea green in its crests.
+  float high = 0.0;
+  float share = swellShare(delta) * u_swellOn;
+  if (share > 0.0) {
+    float distM = length(m);
+    float footM = distM * max(distM, u_eyeUp / u_ppm) / (u_focal * u_eyeUp / u_ppm);
+    float lost;
+    g += swellSlope(m, footM, lost) * share;
+    rough += lost * share * share;
+    high = swellHeight(m) * share * exp(-footM * 0.12);
+  }
   vec3 n = normalize(vec3(-g, 1.0));
   vec3 view = normalize(vec3(delta, -u_eyeUp));
   float facing = max(dot(-view, n), 0.02);
@@ -101,6 +113,7 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
   // The water's own colour; the photo returns over the shallows.
   float deep = smoothstep(0.5, u_shoalM, shore);
   vec3 body = mix(photo, u_waterTint * (1.05 + 0.16 * gust), deep * 0.94);
+  body *= 1.0 + clamp(high * 0.45, -0.25, 0.5);
   // Light through the faces turned to the sun.
   body *= 1.0 + clamp(dot(-g, SUN.xy) * 1.6, -0.35, 0.6);
   vec3 c = mix(body, sky, mirror);

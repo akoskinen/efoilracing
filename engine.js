@@ -42,7 +42,8 @@ import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './ma
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { coastField, venueScape } from "./venueScape.js";
+import { coastField, scapeSwell, venueScape } from "./venueScape.js";
+import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -944,7 +945,8 @@ function drawChaseGround(dim) {
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = geoCanvasTransform ? waveInput() : null;
-  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes());
+  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
+    air && sea.swell ? sea : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && !READ_WAVES && isChaseZoom()) {
     setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
@@ -983,6 +985,57 @@ function venueWater() {
       return mercatorToCanvas(w.x, w.y);
     }
   };
+}
+
+// --- The swell from the open sea (swell.js) ---
+// ?swell=0 leaves it out, ?swell=1.5 makes it 1.5 m, &swellfrom=180 turns it.
+const SWELL_WISH = (() => {
+  const q = new URLSearchParams(location.search);
+  const h = q.get('swell');
+  const from = q.get('swellfrom');
+  return {
+    ...(h != null && Number.isFinite(Number(h)) ? { heightM: Math.max(0, Math.min(3, Number(h))) } : {}),
+    ...(from != null && Number.isFinite(Number(from)) ? { fromDeg: Number(from) } : {})
+  };
+})();
+// `up` is how much of the height is really lifted: all of it in the ride,
+// none from high above. `liftPx` raises the camera with the water.
+// `amount` fades it in once its maps are ready, and out from high above.
+const sea = { swell: null, scape: null, geo: null, ppm: 0, time: 0, amount: 0, up: 0, liftPx: 0 };
+const SEA_FADE_IN_S = 2.5;
+// The camera follows the board over the waves a little late.
+const SEA_LIFT_TAU = 0.45;
+// The eye stays this far above the water under it.
+const SEA_EYE_CLEAR_M = 0.8;
+
+function stepSea(dt) {
+  sea.time = rideNowMs() / 1000;
+  const venue = SWELL_WISH.heightM === 0 ? null : venueWater();
+  const scape = venue ? venue.scape : null;
+  const built = scape ? scapeSwell(scape, SWELL_WISH) : null;
+  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  if (!built) {
+    Object.assign(sea, { swell: null, amount: 0, up: 0, liftPx: 0 });
+    return;
+  }
+  if (!sea.swell || sea.scape !== scape || sea.geo !== geoCanvasTransform || sea.ppm !== ppm) {
+    Object.assign(sea, { swell: placeSwell(built, venue.toWorld, ppm), scape, geo: geoCanvasTransform, ppm, amount: 0 });
+  }
+  sea.amount = Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
+  const cam = viewCamera();
+  const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0);
+  sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
+  const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
+  const want = sea.swell.heightAt(r.x, r.y, sea.time) * sea.up * ppm;
+  const eased = sea.liftPx + (want - sea.liftPx) * (1 - Math.exp(-dt / SEA_LIFT_TAU));
+  const least = (sea.swell.heightAt(cam.eyeX, cam.eyeY, sea.time) * sea.up
+    + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
+  sea.liftPx = Math.max(eased, least);
+}
+
+// How steeply the water rises ahead of a board, as drawn.
+function seaSlope(x, y, worldHeading) {
+  return sea.swell ? sea.swell.slopeAlong(x, y, worldHeading, sea.time) * sea.amount : 0;
 }
 
 // --- The board's waves (chaseWaves.js) ---
@@ -3930,6 +3983,9 @@ const RIDE_BREACH_SINK_MS2 = 1.6;
 const RIDE_TOUCH_DECEL_KMHS = 26;
 const RIDE_TOUCH_FULL_M = 0.1;
 
+// With steady power, a push of 1 km/h a second ends up as this many km/h.
+const SWELL_HOLD_S = 3.5;
+
 // The board pitches with the wing's flight path (rideHeight.js boardPitchDeg).
 const boardPitch = createPitch();
 let boardPitchRad = 0;
@@ -5004,10 +5060,13 @@ function viewCamera(overrides) {
   const roll = overrides?.roll ?? (pitched ? headTilt.deg * Math.PI / 180 : 0);
   // Every projected point asks for the camera, thousands of times a frame,
   // and it moves once. Nobody may write to the camera they get.
+  const lift = sea.up > 0 ? sea.liftPx : 0;
+  const up = sea.swell ? sea.up : 0;
   const k = cameraKey;
   if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
-    k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll) return k.cam;
-  Object.assign(k, { s, tx, ty, w, h, pitch, bearing, distance, roll });
+    k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll &&
+    k.lift === lift && k.up === up && k.swell === sea.swell) return k.cam;
+  Object.assign(k, { s, tx, ty, w, h, pitch, bearing, distance, roll, lift, up, swell: sea.swell });
   k.cam = makeCamera({
     lx: (w / 2 - tx) / s,
     ly: (h / 2 - ty) / s,
@@ -5017,8 +5076,18 @@ function viewCamera(overrides) {
     viewW: w,
     viewH: h,
     distance,
-    roll
+    roll,
+    lift
   });
+  if (up > 0) {
+    // The height the ground shader draws there (swellLift).
+    const { eyeX, eyeY } = k.cam;
+    const { swell, ppm } = sea;
+    k.cam.sea = (x, y) => {
+      const h = swell.heightAt(x, y, sea.time);
+      return h ? h * up * ppm * reachFade(Math.hypot(x - eyeX, y - eyeY) / ppm) : 0;
+    };
+  }
   return k.cam;
 }
 
@@ -6370,20 +6439,27 @@ function update(dt){
   // prop gives no thrust, and a touchdown scrubs speed.
   const top = activeRider.maxSpeed * rideSpeedScale;
   const thrust = propBreachS <= 0;
+  // Down the face of a wave the board gains speed, up the back it loses it.
+  // Not in a timed lap, or the leaderboard would depend on the waves.
+  const swellPush = lapActive || speed * speedConversion < 1 ? 0
+    : slopePush(seaSlope(pos.x, pos.y, heading)) / speedConversion;
   if (pad.connected && !keys['ArrowUp'] && !keys['ArrowDown']) {
-    const target = pad.throttle * top;
-    if (speed < target) { if (thrust) speed = Math.min(target, speed + activeRider.accelRate * dt); }
-    else if (speed > target) speed = Math.max(target, speed - activeRider.decelRate * dt);
+    // Holding the trigger holds the power, so a slope moves the speed it holds.
+    const target = pad.throttle > 0 ? Math.max(0, pad.throttle * top + swellPush * SWELL_HOLD_S) : 0;
+    if (speed < target) { if (thrust) speed = Math.min(target, speed + Math.max(0, activeRider.accelRate + swellPush) * dt); }
+    else if (speed > target) speed = Math.max(target, speed - Math.max(0, activeRider.decelRate - swellPush) * dt);
   } else {
     if (keys['ArrowUp'] && thrust) speed += activeRider.accelRate * dt;
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
+    speed += swellPush * dt;
   }
   if (!thrust) speed -= activeRider.decelRate * 0.5 * dt;
   if (riderHull.dipM > 0.004) {
     speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, riderHull.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
   }
   // Over the top speed (it fell as the board dropped) eases back down.
-  if (speed > top) speed = Math.max(top, speed - activeRider.decelRate * dt);
+  const most = top + Math.max(0, swellPush) * SWELL_HOLD_S;
+  if (speed > most) speed = Math.max(most, speed - activeRider.decelRate * dt);
   speed = Math.max(0, speed);
   stepBoardLift(dt);
 
@@ -7574,7 +7650,8 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     y,
     heading,
     roll: stance.rollRad,
-    pitch: pitchRad,
+    // A foil flies along the face of a wave, so the board tilts with it.
+    pitch: pitchRad + (sea.up > 0 ? Math.atan(seaSlope(x, y, heading)) : 0),
     wingSideM: stance.deckSideM - MAST_M * sin,
     wingZM: stance.deckM - MAST_M * cos,
     alpha: ghost ? 0.72 : 1,
@@ -8196,6 +8273,7 @@ function gameLoop(timestamp) {
     // Leaving a lap pauses the simulation, but the camera must still rise.
     updateFollowCamera(dt);
   }
+  stepSea(dt);
   AudioManager.step(dt, !atlas.open && !rideSimPaused);
   syncCameraPanel();
   perfMark('sim');

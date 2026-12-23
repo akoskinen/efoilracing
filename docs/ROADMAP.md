@@ -217,6 +217,20 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
 
+## Milestone: open-sea swell (step 1, 23 December 2026)
+
+Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, none behind Menton's breakwaters, easier downhill and harder uphill, and later breaking waves to ride with the motor off. This is the rolling swell. Breaking waves are step 2 and wait for his 60 fps check on the iPhone.
+
+- `swell.js` holds everything. The sea finds its own way in: straight sight lines are swept over the venue's water maps from 11 headings round the swell's (`buildSwell`, about 0.15 s, in slices), so a breakwater, a pier or a bay shelters what is behind it. A lake gets none. It lies down over the last 38 m to the shore.
+- The heading is the middle of the widest open range of sea (at least 5.5 km of water, over 30° wide). Height 1.2 m, period 5.6 s (`SWELL_DEFAULT`), less through a narrow opening. Main waves are about 50 m long and run at about 31 km/h.
+- Menton, Cascais, Miami and Bodrum are calm at the course and have swell outside. Shenzhen's course itself is partly open.
+- The water is really lifted: a fan of triangles round the eye out to 650 m, drawn far to near over the flat tiles (`FAN_VERT` in `chaseGround.js`). The flat tiles skip their water shading under it. Land that is lifted hides it through a depth pass. From 90 to 160 m of eye height the lift fades out and only the shading is left.
+- `swellAt` in JavaScript and `SWELL_GLSL` are the same sum. Change both together.
+- Everything else asks the camera: `cam.sea(x, y)` is the height of the water there, so lines, buoys, numbers, wakes and spray sit on the swell. The 3D boards and buoys are drawn with `cameraAt`. The camera follows the board over the waves 0.45 s behind and stays 0.8 m above the water under it.
+- The push is the slope times gravity (`slopePush`). With the trigger held it moves the speed that trigger holds (`SWELL_HOLD_S`). **It is off while a lap is timed**, so lap times do not depend on the waves; the waves still show.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m, `&swellfrom=180` sets where it comes from.
+- Not modelled: waves do not bend towards the beach, bounce off walls or get steeper in the shallows. There are no depth maps.
+
 ## Milestone: foil wake and motor
 
 Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real foil leaves "that little looong V shape wake which can stay behind for quite a while" and hardly any white water.
@@ -235,7 +249,6 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **From high up.** The white ring is gone. `drawFarWake` draws the last 26 px of the ridden line once the board is under 3.5 px.
 - **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
-- **Proposed, not started: open-sea swell.** The water maps already tell sheltered from open water: casting rays through them, spread ±18° round the swell, gives none inside Menton's breakwaters and full height outside, for swell from 120°, 150° and 180°, and finds open sea near the Menton, Cascais, Shenzhen, Miami and Bodrum courses and none at the lakes. It needs a water mesh lifted by the waves (today the water is a flat plane), one height function shared by the shader and the ride, and depth from the shore distance, since there is no depth map. Open swell of 0.8 m and 6 s has a 2.6° face, about 1.6 km/h/s of push; 1.2 to 1.5 m shoaling to 2 to 3 m of water has 5° to 7°, enough to ride with the motor off.
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
 
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)

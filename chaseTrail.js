@@ -12,6 +12,7 @@
 ////////////////////////////////////////////////////////////
 
 import { AIR_GLSL } from './chaseAir.js';
+import { SWELL_GLSL } from './swell.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 export const TRAIL_LIFE_S = 26;
@@ -101,6 +102,7 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 uniform float u_ppm;
+${SWELL_GLSL}
 varying vec3 v_rel;
 varying vec2 v_out;
 varying float v_u;
@@ -110,7 +112,8 @@ void main() {
   float age = a_crest.x;
   float mid = a_crest.w + ${TRAIL_SPREAD_MS.toFixed(2)} * age;
   float half_ = 0.10 + 0.13 * sqrt(age) + 0.016 * age;
-  vec3 c = vec3(a_at + a_out * mid * u_ppm, -u_eyeZ);
+  vec2 where = a_at + a_out * mid * u_ppm;
+  vec3 c = vec3(where, swellLift(where) * u_ppm - u_eyeZ);
   float vd = max((c.x * u_f.x + c.y * u_f.y) * u_sp - c.z * u_cp, 1.0);
   // Never thinner than the screen can show: wider, and fainter to match.
   float px = vd / (u_focal * u_ppm);
@@ -195,7 +198,7 @@ export function createTrails(gl, link) {
 
   return {
     /** `trails`: { list: [trail], ppm, alpha }. `air` as in chaseAir. */
-    draw(trails, camera, air) {
+    draw(trails, camera, air, bindSwell) {
       let points = 0;
       for (const t of trails.list) points += t.points.length + t.rail.length;
       if (!points) return;
@@ -216,6 +219,7 @@ export function createTrails(gl, link) {
       gl.uniform1f(loc('u_focal'), camera.f);
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
       gl.uniform1f(loc('u_ppm'), trails.ppm);
+      bindSwell(program);
       gl.uniform1f(loc('u_alpha'), trails.alpha);
       gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
       gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);

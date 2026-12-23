@@ -177,9 +177,10 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0) {
 
 /**
  * `roll` tilts the eye about its view axis in radians. Positive drops the
- * right ear, so the horizon rises on the right of the screen.
+ * right ear, so the horizon rises on the right of the screen. `lift` (world
+ * px) raises the whole view, and `sea(x, y)` is the water's height there.
  */
-export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0 }) {
+export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null }) {
   const f = focalLength(viewH, viewW);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
@@ -204,14 +205,16 @@ export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distan
     u3: [ux * cr + rx * sr, uy * cr + ry * sr, uz * cr],
     eyeX: lx - fx * (D * sp),
     eyeY: ly - fy * (D * sp),
-    eyeZ: D * cp
+    eyeZ: D * cp + lift,
+    sea
   };
 }
 
 function viewRay(cam, x, y, z) {
   const dx = x - cam.eyeX;
   const dy = y - cam.eyeY;
-  const dz = z - cam.eyeZ;
+  // Heights are above the water, and on a swell the water has its own.
+  const dz = (cam.sea ? z + cam.sea(x, y) : z) - cam.eyeZ;
   const along = dx * cam.fx + dy * cam.fy;
   const r = cam.r3;
   const u = cam.u3;
@@ -220,6 +223,14 @@ function viewRay(cam, x, y, z) {
     vu: dx * u[0] + dy * u[1] + dz * u[2],
     vd: along * cam.sp - dz * cam.cp
   };
+}
+
+/**
+ * The same camera for things drawn in one go at (x, y), with the water there
+ * as its zero. For the 3D boards and buoys, which know nothing of a swell.
+ */
+export function cameraAt(cam, x, y) {
+  return cam.sea ? { ...cam, eyeZ: cam.eyeZ - cam.sea(x, y), sea: null } : cam;
 }
 
 export function viewDepth(cam, x, y) {

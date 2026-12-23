@@ -13,7 +13,7 @@
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
-import { depthAt, projectHeight } from './chaseCam.js';
+import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
 
@@ -771,7 +771,8 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   const maxSide = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
   const jobs = list
     .filter(pose => !(pose.alpha <= 0.001))
-    .map(pose => ({ pose, box: screenBox(cam, pose, ppm) }))
+    .map(pose => ({ pose, cam: cameraAt(cam, pose.x, pose.y) }))
+    .map(job => ({ ...job, box: screenBox(job.cam, job.pose, ppm) }))
     .filter(job => job.box);
   if (!jobs.length) return false;
 
@@ -814,7 +815,7 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   setupSpray();
   if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
   if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
-  for (const job of jobs) renderJob(cam, job, ppm);
+  for (const job of jobs) renderJob(job.cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
   craft.reflect.visible = false;

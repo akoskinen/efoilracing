@@ -10,6 +10,7 @@ import { WATER_GLSL, createWater } from './chaseWater.js';
 import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
+import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -61,11 +62,18 @@ uniform sampler2D u_tex;
 uniform float u_ppm;
 uniform float u_dim;
 uniform float u_eyeUp;
+uniform float u_fan; // 1 where the lifted water is drawn over this
 ${AIR_GLSL}
 ${WAVE_GLSL}
+${SWELL_GLSL}
 ${WATER_GLSL}
 void main() {
   vec3 photo = texture2D(u_tex, v_uv).rgb;
+  // Under the lifted water nothing of this shows, so do not shade it.
+  if (u_fan > 0.5 && v_z <= 0.0 && length(v_delta) < ${(SWELL_REACH_M * 0.98).toFixed(1)} * u_ppm && swellShare(v_delta) > 0.2) {
+    gl_FragColor = vec4(HAZE, 1.0);
+    return;
+  }
   vec4 water = waterShade(photo, v_delta, v_z);
   vec3 c = mix(photo, WASH, u_dim);
   // The board's waves light the washed water, so they read on the dark map.
@@ -73,6 +81,63 @@ void main() {
   c = mix(c, mix(water.rgb, WASH, u_dim), water.a);
   c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
   gl_FragColor = vec4(c, 1.0);
+}
+`;
+
+// The swell: a fan of water round the eye, lifted, far to near.
+const FAN_VERT = `
+attribute vec2 a_fan;
+uniform float u_fanHalf;
+uniform float u_eyeZ;
+uniform vec2 u_f;
+uniform vec3 u_r3;
+uniform vec3 u_u3;
+uniform float u_sp;
+uniform float u_cp;
+uniform float u_focal;
+uniform vec2 u_view;
+uniform float u_ppm;
+${SWELL_GLSL}
+varying vec2 v_delta;
+void main() {
+  float a = a_fan.x * u_fanHalf;
+  vec2 way = vec2(u_f.x * cos(a) - u_f.y * sin(a), u_f.y * cos(a) + u_f.x * sin(a));
+  vec2 dl = way * a_fan.y * u_ppm;
+  vec3 d = vec3(dl, swellLift(dl) * u_ppm - u_eyeZ);
+  float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
+  v_delta = dl;
+}
+`;
+
+const FAN_FRAG = `
+precision highp float;
+varying vec2 v_delta;
+uniform float u_ppm;
+uniform float u_dim;
+uniform float u_eyeUp;
+${AIR_GLSL}
+${WAVE_GLSL}
+${SWELL_GLSL}
+${WATER_GLSL}
+void main() {
+  float share = swellShare(v_delta);
+  float show = smoothstep(0.04, 0.16, share);
+  if (show <= 0.0) discard;
+  vec4 water = waterShade(u_waterTint, v_delta, 0.0);
+  vec3 c = mix(water.rgb, WASH, u_dim);
+  c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
+  gl_FragColor = vec4(c, show * water.a);
+}
+`;
+
+// Lifted land in front of the swell must hide it. This lays only its depth.
+const BANK_FRAG = `
+precision mediump float;
+varying float v_z;
+void main() {
+  if (v_z <= 0.05) discard;
+  gl_FragColor = vec4(1.0);
 }
 `;
 
@@ -160,7 +225,7 @@ export function createGroundRenderer(canvas) {
   const gl = canvas.getContext('webgl', {
     alpha: false,
     antialias: false,
-    depth: false,
+    depth: true,
     premultipliedAlpha: false
   });
   if (!gl) return null;
@@ -179,6 +244,9 @@ export function createGroundRenderer(canvas) {
   const hills = createHills(gl, link);
   const drops = createRings(gl, link);
   const trails = createTrails(gl, link);
+  const swell = createSwellGpu(gl);
+  const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
+  let bank = null;
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -309,8 +377,9 @@ export function createGroundRenderer(canvas) {
      * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
      * `rings` (optional) are the droplet rings on the water, over the tiles:
      * see chaseRings.js.
+     * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js).
      */
-    draw(camera, quads, clear, air, wave, venue, rings, wakes) {
+    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -326,30 +395,42 @@ export function createGroundRenderer(canvas) {
         hills.draw(venue, camera, air.ppm, air.thin);
       }
       const drawRings = () => {
-        if (wakes) trails.draw(wakes, camera, air);
-        if (rings) drops.draw(rings, camera);
+        if (wakes) trails.draw(wakes, camera, air, p => swell.bind(p, 5, sea, camera));
+        if (rings) drops.draw(rings, camera, p => swell.bind(p, 5, sea, camera));
       };
       if (!quads.length) {
         drawRings();
         return;
       }
 
-      gl.useProgram(program);
+      const view = p => {
+        gl.useProgram(p);
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_eyeZ'), camera.eyeZ);
+        gl.uniform2f(at('u_f'), camera.fx, camera.fy);
+        gl.uniform3f(at('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
+        gl.uniform3f(at('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
+        gl.uniform1f(at('u_sp'), camera.sp);
+        gl.uniform1f(at('u_cp'), camera.cp);
+        gl.uniform1f(at('u_focal'), camera.f);
+        gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
+      };
+      // The water's look, the same for the flat tiles and the lifted fan.
+      const surface = p => {
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_ppm'), air ? air.ppm : 1);
+        gl.uniform1f(at('u_dim'), air ? air.dim : 0);
+        gl.uniform1f(at('u_hazeThin'), air ? air.thin : 0);
+        if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
+        else gl.uniform1f(at('u_waveOn'), 0);
+        water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
+        swell.bind(p, 5, sea, camera);
+      };
+      const lifted = !!(fan && sea && sea.up > 0 && air && venue && venue.amount >= 1);
+      view(program);
       const loc = name => uniformLoc(gl, program, name);
-      gl.uniform1f(loc('u_eyeZ'), camera.eyeZ);
-      gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
-      gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
-      gl.uniform3f(loc('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
-      gl.uniform1f(loc('u_sp'), camera.sp);
-      gl.uniform1f(loc('u_cp'), camera.cp);
-      gl.uniform1f(loc('u_focal'), camera.f);
-      gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
-      gl.uniform1f(loc('u_ppm'), air ? air.ppm : 1);
-      gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
-      gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
-      if (waves) waves.bind(program, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
-      else gl.uniform1f(loc('u_waveOn'), 0);
-      water.bind(program, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
+      surface(program);
+      gl.uniform1f(loc('u_fan'), lifted ? 1 : 0);
       const shiftLoc = loc('u_shift');
       let shifted = false;
 
@@ -436,6 +517,40 @@ export function createGroundRenderer(canvas) {
       gl.disableVertexAttribArray(zLoc);
       gl.disableVertexAttribArray(uvLoc);
       if (shifted) gl.uniform2f(shiftLoc, 0, 0);
+      if (lifted) {
+        const banks = plan.filter(d => d.still);
+        if (banks.length) {
+          if (!bank) bank = link(VERT, BANK_FRAG);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.colorMask(false, false, false, false);
+          view(bank);
+          const parts = [['a_delta', 2, 0], ['a_z', 1, 8]];
+          for (const d of banks) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, d.still.buf);
+            for (const [name, size, from] of parts) {
+              const at = attribLoc(gl, bank, name);
+              gl.enableVertexAttribArray(at);
+              gl.vertexAttribPointer(at, size, gl.FLOAT, false, 20, from);
+            }
+            gl.uniform2f(uniformLoc(gl, bank, 'u_shift'), d.still.ox - ex, d.still.oy - ey);
+            gl.drawArrays(gl.TRIANGLES, 0, d.still.count);
+          }
+          for (const [name] of parts) gl.disableVertexAttribArray(attribLoc(gl, bank, name));
+          gl.colorMask(true, true, true, true);
+          gl.depthMask(false);
+        }
+        view(fan);
+        surface(fan);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+        swell.drawFan(fan, camera);
+        gl.disable(gl.BLEND);
+        if (banks.length) {
+          gl.depthMask(true);
+          gl.disable(gl.DEPTH_TEST);
+        }
+      }
       drawRings();
       forgetUnused(live);
       forgetStill();
