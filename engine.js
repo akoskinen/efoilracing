@@ -44,7 +44,7 @@ import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } f
 import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
-import { createPump, createWaveRide, boardAxes, leanAxes } from "./waveRide.js";
+import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfOut, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
@@ -8285,9 +8285,13 @@ function waterTilt(x, y, heading) {
 function ownCraft(stance, x, y) {
   const c = craftPose;
   const off = wingOffWater(x, y);
-  const under = stance.deckSideM - MAST_M * Math.sin(stance.rollRad);
-  const r = c.ax.r;
-  const wing = c.hang.map((v, i) => v * stance.wingZM + r[i] * under);
+  // In the air and in a crash the mast hangs from the board, whatever the
+  // rider leans; on the water a board off its foil lies on its low side.
+  const thrown = waveRide.busy();
+  const low = 1 - Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  const wing = craftWing(c.ax, c.hang,
+    stance.wingZM - (thrown ? MAST_M * (1 - Math.cos(stance.rollRad)) * low : 0),
+    thrown ? 0 : stance.deckSideM - MAST_M * Math.sin(stance.rollRad));
   wing[2] += off;
   const gap = waveRide.state.at ? Math.min(waveRide.state.gap, 9) : 0;
   const wall = !waveRide.busy() && waveRide.state.at;

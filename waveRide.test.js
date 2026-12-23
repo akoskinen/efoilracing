@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SURF_SPOTS, placeSurf, roadAt, roadFrom, surfAt, surfCeiling, surfCut, surfStart, surfWaves } from './surf.js';
-import { boardAxes, createPump, createWaveRide, leanAxes, waveSurface } from './waveRide.js';
+import { boardAxes, craftWing, createPump, createWaveRide, leanAxes, waveSurface } from './waveRide.js';
 
 const DT = 1 / 60;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -248,4 +248,22 @@ test('a board keeps its way over a crest', () => {
   assert.ok(least > 24, `down to ${least} km/h`);
   // The speed shown is the speed it goes.
   for (const f of run.slice(2)) if (f.over) assert.ok(Math.abs(f.over - Math.hypot(f.go, 0)) < 0.8, `${f.over} for ${f.go}`);
+});
+
+test('a board leaning at a standstill stays on the water', () => {
+  const mast = 0.85;
+  for (const n of [[0, 0, 1], [0.3, -0.1, 0.95]]) {
+    const l = Math.hypot(...n);
+    const hang = n.map(v => v / l);
+    for (const way of [0, 1, 2.5]) for (const deg of [-65, -30, 0, 30, 55, 65]) {
+      const a = deg * Math.PI / 180;
+      // The nose lies along the water, however that is tilted.
+      const f = [Math.cos(way), Math.sin(way), 0];
+      const ax = leanAxes(boardAxes(f.map((v, i) => v - dot(f, hang) * hang[i]), hang), a);
+      // Off the foil the wing hangs a mast's length from a deck on the water.
+      const wing = craftWing(ax, hang, -mast * Math.cos(a), -mast * Math.sin(a));
+      const deck = wing.map((v, i) => v + ax.u[i] * mast);
+      assert.ok(Math.hypot(...deck) < 1e-6, `${deg} deg: ${deck}`);
+    }
+  }
 });

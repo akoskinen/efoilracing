@@ -95,6 +95,17 @@ export function leanAxes(ax, rad, pitch = 0) {
   };
 }
 
+/**
+ * Where the wing is, metres from the board's spot on the water. `ax` are the
+ * board's leaned axes, `hang` the water's normal, `alongM` how far the wing is
+ * along it (down is negative) and `sideM` how far to the right along the
+ * water. To the right of the water, not of the leaned board: that lifted a
+ * board leaning at a standstill clean off the water.
+ */
+export function craftWing(ax, hang, alongM, sideM) {
+  return add(hang.map(v => v * alongM), boardAxes(ax.f, hang).r, sideM);
+}
+
 /** How fast the water runs up the section at height `z` (in wave heights). */
 export function waterFlow(speed, z, tune = WAVE_TUNING) {
   return speed * Math.sqrt(clamp(1 - z / 1.1, tune.flowLeft, 1.2));
