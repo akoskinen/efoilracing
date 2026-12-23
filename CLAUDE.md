@@ -220,6 +220,7 @@ Branch `cursor/true-scale`, on top of `cursor/wave-physics`. Details and the aud
 
 - The world is 4 px to a real metre on every course and in every window (`WORLD_PX_PER_M` and `courseTransform` in `trackSchema.js`), with the course's start at (0, 0). Before, the course grew with the window while the board, waves, hills and camera did not.
 - The window only changes what the camera shows (`followTargetScale`). Never let it into the world's scale again, and give new things their size in metres times `pixelsPerMeter()`.
+- Past the last map tile (about 1 km) the far hills' mesh draws the sea with the same `waterFace` (`chaseHills.js`), so a new uniform for the water must be set in `surface` in `chaseGround.js`, which all three water passes share.
 - Riding speed and lap times are unchanged. What changed: how big the course looks against the board, the buoys' hit area (now the drawn hull on every screen), 1 km and 5 km, and the turn commentary, which on some screens never fired.
 
 ## Next: commentary

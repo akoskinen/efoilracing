@@ -3,10 +3,15 @@
 //
 // One static mesh, one draw call, farthest ring first so nearer hills cover
 // the ones behind without a depth buffer. The ground is painted over it
-// afterwards, so only what stands above the flat horizon shows.
+// afterwards, so only what stands above the flat horizon shows, and from high
+// up what lies past the last tile. There the open sea is the ground's own water
+// (waterFace), so it runs on to the horizon instead of ending where the tiles do.
 ////////////////////////////////////////////////////////////
 
 import { AIR_GLSL, SUN_DIR } from './chaseAir.js';
+import { WATER_GLSL } from './chaseWater.js';
+import { WAVE_GLSL } from './chaseWaves.js';
+import { SWELL_GLSL } from './swell.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 import { HILL_AZ, HILL_RINGS, earthDrop, hillRadius } from './hillRing.js';
 
@@ -49,7 +54,13 @@ varying vec3 v_rel;
 varying vec2 v_look;
 varying float v_up;
 uniform float u_fade;
+uniform float u_ppm;
+uniform float u_eyeUp;
+uniform float u_dim;
 ${AIR_GLSL}
+${WAVE_GLSL}
+${SWELL_GLSL}
+${WATER_GLSL}
 varying vec2 v_at;
 float grain(vec2 p) {
   vec2 i = floor(p);
@@ -75,6 +86,13 @@ void main() {
   float air = mix(hazeAmount(d), high, smoothstep(10.0, 240.0, v_up));
   vec3 blue = mix(HAZE, ZENITH, 0.22);
   c = mix(c, mix(blue, HAZE, air * air), max(air, high));
+  // Where the land is no higher than the water and the map says water.
+  float low = 1.0 - smoothstep(1.0, 4.0, v_up + dot(v_at, v_at) * ${earthDrop(1).toExponential(6)});
+  if (low > 0.0) {
+    vec4 water = waterFace(u_waterTint, v_rel * u_ppm, 0.0, v_rel.xy, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
+    vec3 sea = mix(mix(water.rgb, WASH, u_dim), HAZE, hazeAmount(d));
+    c = mix(c, sea, low * water.a);
+  }
   gl_FragColor = vec4(c, u_fade);
 }
 `;
@@ -136,8 +154,11 @@ export function createHills(gl, link) {
   let held = null;
   let count = 0;
   return {
-    /** `water` as in chaseWater's bind(); `thin` as in chaseAir. */
-    draw(water, camera, ppm, thin) {
+    /**
+     * `water` as in chaseWater's bind(). `surface(program)` sets what the
+     * ground's water needs: ppm, wash, haze, waves, swell and the maps.
+     */
+    draw(water, camera, ppm, surface) {
       const s = water && water.scape;
       if (!s || !s.hills || !(water.amount > 0)) return;
       gl.useProgram(program);
@@ -163,7 +184,7 @@ export function createHills(gl, link) {
       gl.uniform1f(loc('u_cp'), camera.cp);
       gl.uniform1f(loc('u_focal'), camera.f);
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
-      gl.uniform1f(loc('u_hazeThin'), thin);
+      surface(program);
       gl.uniform1f(loc('u_fade'), water.amount);
       const pos = attribLoc(gl, program, 'a_pos');
       const look = attribLoc(gl, program, 'a_look');

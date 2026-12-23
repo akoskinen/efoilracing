@@ -367,9 +367,22 @@ export function createGroundRenderer(canvas) {
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
+      // The water's look, the same for the flat tiles, the lifted fan and
+      // the sea past the last tile.
+      const surface = p => {
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_ppm'), air ? air.ppm : 1);
+        gl.uniform1f(at('u_dim'), air ? air.dim : 0);
+        gl.uniform1f(at('u_hazeThin'), air ? air.thin : 0);
+        if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
+        else gl.uniform1f(at('u_waveOn'), 0);
+        water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
+        swell.bind(p, 5, sea, camera);
+        reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
+      };
       if (air) {
         drawSky(camera, air);
-        hills.draw(venue, camera, air.ppm, air.thin);
+        hills.draw(venue, camera, air.ppm, surface);
       }
       const drawRings = () => {
         if (wakes) trails.draw(wakes, camera, air, p => swell.bind(p, 5, sea, camera));
@@ -391,18 +404,6 @@ export function createGroundRenderer(canvas) {
         gl.uniform1f(at('u_cp'), camera.cp);
         gl.uniform1f(at('u_focal'), camera.f);
         gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
-      };
-      // The water's look, the same for the flat tiles and the lifted fan.
-      const surface = p => {
-        const at = name => uniformLoc(gl, p, name);
-        gl.uniform1f(at('u_ppm'), air ? air.ppm : 1);
-        gl.uniform1f(at('u_dim'), air ? air.dim : 0);
-        gl.uniform1f(at('u_hazeThin'), air ? air.thin : 0);
-        if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
-        else gl.uniform1f(at('u_waveOn'), 0);
-        water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
-        swell.bind(p, 5, sea, camera);
-        reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
       };
       const lifted = !!(fan && sea && sea.up > 0 && air && venue && venue.amount >= 1);
       view(program);

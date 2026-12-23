@@ -245,6 +245,7 @@ Antti: fix the size so everything flows through scale, and audit what else it to
 - The world's zero is the start, not the middle of the window. A resize or a turned phone leaves the wake where it is and rebuilds nothing.
 - Lines in world pixels keep their screen width at race zoom (`worldMarkerScale`), and the flat buoy discs are the size of the buoy.
 - Lap times did not change: the same autopilot covered 196.37 m in 26.2 s before and after. Only the buoy penalty is judged differently.
+- **The sea runs to the horizon** (Antti, 23 December 2026: the water far out looked green). The tiles end about a kilometre out, and past them the far hills' mesh showed, which painted open sea as woods. Where the land is no higher than the water and the water map says water, `chaseHills.js` now draws the ground's own `waterFace`. Past the map's 6 km its edge carries on outwards.
 - The chase camera keeps its metres. On a big Mac window the course now looks smaller and passes about a third slower, on the phone about 1.6 times faster. If it feels slow on the Mac, bring the camera closer rather than touching the scale.
 
 ## Milestone: riding the wall, jumps and wipeouts (23 December 2026)
