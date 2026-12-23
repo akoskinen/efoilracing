@@ -35,8 +35,13 @@ test('a mast droplet stays bright until the water, then the ring fades in a seco
     ppm: 10, chordM: 0.06,
     mast: { sideM: 0.45, upM: 0.35, aftM: 0.03 }
   };
-  for (let i = 0; i < 50; i++) stepSpray(1 / 60, src);
-  assert.ok(spray.marks.length > 10, spray.marks.length);
+  let most = 0;
+  for (let i = 0; i < 600; i++) {
+    stepSpray(1 / 60, src);
+    most = Math.max(most, spray.marks.length);
+  }
+  // A few rings, so the ride is not a white trail, but not none.
+  assert.ok(most > 0 && most < 60, most);
   for (let i = 0; i < spray.count; i++) {
     if (spray.mast[i]) assert.ok(spray.z[i] >= 0);
   }

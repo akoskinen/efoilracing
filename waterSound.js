@@ -1,6 +1,7 @@
 // Ride audio follows the visible board and camera, including in replay.
 // See assets/audio/README.md for recording credits and loop points.
 import { BOARD_LIFT_KMH } from './riders.js';
+import { createMotor, createMotorSound, motorVoice } from './motorSound.js';
 // How fast the remembered top speed falls back after stopping (km/h a second).
 // Stopping from 30 km/h gives about 8 s of wash.
 const PEAK_DECAY_KMH_S = 3.5;
@@ -165,6 +166,8 @@ let water = null;
 let preparing = null;
 let recentPeak = 0;
 let quietFor = 0;
+const motor = createMotor();
+let hum = null;
 let muted = false;
 try { muted = localStorage.getItem(MUTE_KEY) === 'off'; } catch (_) { /* private mode */ }
 const muteListeners = new Set();
@@ -240,10 +243,15 @@ const silent = { bed: 0, wash: 0, wind: 0, music: 0, calls: null };
 export function stepRideSound(dt, ride) {
   recentPeak = Math.max(ride?.kmh ?? 0, recentPeak - PEAK_DECAY_KMH_S * dt);
   const mix = ride ? rideMix(ride, recentPeak) : silent;
+  // ride.motor: { throttle 0..1, wet 0..1 }.
+  if (ride?.motor) motor.step(dt, { ...ride.motor, speed: ride.kmh / Math.max(1, ride.maxKmh) });
+  else motor.step(dt, {});
   // Only the startup check should call resume() before permission is granted.
   if (!hasRun) return mix;
   const on = ride && !muted;
   water?.setMix(on ? mix : silent);
+  if (on && ride.motor && !hum) hum = createMotorSound(ac, ac.destination);
+  hum?.play(on && ride.motor ? motorVoice(motor, { wind: mix.wind, heightM: ride.heightM }) : { hz: motorVoice(motor).hz, level: 0 });
   quietFor = on ? 0 : quietFor + dt;
   if (quietFor > 2 && !preparing) {
     if (ac.state === 'running') ac.suspend().catch(() => {});

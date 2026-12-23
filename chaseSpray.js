@@ -25,7 +25,12 @@ const MAST_LIFE_S = 4;
 export const SPLASH_LIFE_S = 1.25;
 // Rail and wing-tip drops leave rings too. Only some of them do: the rail
 // throws as many drops as the mast, and every ring is drawn each frame.
-const SIDE_RING_ODDS = 0.35;
+const SIDE_RING_ODDS = 0.12;
+// The mast slips through clean water: a little feather of spray and hardly a
+// ring. At 2,600 drops a second, a ring each, it left a white contrail
+// (Antti, 23 December 2026).
+const MAST_DROPS_PER_S = 420;
+const MAST_RING_ODDS = 0.025;
 const MARKS_MAX = 6000;
 const MARKS_KEEP = 5000;
 
@@ -142,7 +147,7 @@ function emitMast(cloud, budget, f, at) {
     cloud.size[i] = mist ? 0.04 + Math.random() * 0.06 : 0.01 + Math.random() * 0.014;
     cloud.mist[i] = mist ? 1 : 0;
     cloud.mast[i] = 1;
-    cloud.ring[i] = 1;
+    cloud.ring[i] = Math.random() < MAST_RING_ODDS ? 1 : 0;
   }
   return Math.min(budget, 1);
 }
@@ -242,7 +247,7 @@ function stepCloud(cloud, dt, src) {
   }
   const mast = src.mast;
   if (mast && mast.upM > 0.02) {
-    cloud.carry = emitMast(cloud, cloud.carry + speedUp * foil * 2600 * step, frame, {
+    cloud.carry = emitMast(cloud, cloud.carry + speedUp * foil * MAST_DROPS_PER_S * step, frame, {
       x: src.x, y: src.y,
       sideM: mast.sideM || 0,
       upM: mast.upM,
@@ -250,7 +255,7 @@ function stepCloud(cloud, dt, src) {
       aftM: mast.aftM || 0
     });
   } else {
-    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * 2600 * step, frame, {
+    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * MAST_DROPS_PER_S * step, frame, {
       x: src.x, y: src.y,
       from: -src.chordM, span: src.chordM * 1.4,
       leftOdds: 0.5 + Math.sin(lean) * 0.35,

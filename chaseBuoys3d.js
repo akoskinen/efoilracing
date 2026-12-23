@@ -10,6 +10,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectClipped, projectHeight } from './chaseCam.js';
 import { buildInflatedTetra, makeBuoySolid } from './inflatedTetraBuoy.js';
 import { SUN_DIR } from './chaseAir.js';
+import { plainRipples } from './chaseBoard3d.js';
 
 /** Tip height above the water, in meters. */
 export const INFLATABLE_HEIGHT_M = 1.5;
@@ -20,6 +21,42 @@ const PANEL_TEX = 1024;
 const MAX_SUPERSAMPLED_PX = 2.5e6;
 /** All buoy renders of one frame together, before MSAA. */
 const MAX_FRAME_PX = 4e6;
+
+// The reflection: strongest at the waterline, gone this far down. Seen from a
+// low camera the water mirrors more, from above hardly at all.
+const REFLECT_LOW = 0.5;
+const REFLECT_HIGH = 0.1;
+const REFLECT_FADE_M = 1.7;
+const reflect = {
+  uAt: { value: new THREE.Vector3() }, // the buoy, world px, and px a metre
+  uShow: { value: 0 },
+  uRipple: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
+};
+
+// As on the board (chaseBoard3d.js): a point mirrored h below water that
+// slopes by g appears 2·h·g along the slope.
+function bendReflection(shader) {
+  Object.assign(shader.uniforms, reflect);
+  shader.vertexShader = 'varying float vDeepM;\nuniform vec3 uAt;\nuniform vec4 uRipple[3];\n'
+    + shader.vertexShader.replace('#include <project_vertex>', `
+vec4 wp = modelMatrix * vec4(transformed, 1.0);
+vec2 m = vec2(wp.x - uAt.x, -wp.y - uAt.y) / uAt.z;
+float down = max(0.0, -wp.z);
+vDeepM = -wp.z / uAt.z;
+// The mirror image of a point is seen in water nearer the eye, so its
+// ripples follow its depth too, or the whole buoy would sway as one.
+m += vec2(0.37, 0.93) * vDeepM;
+vec2 g = vec2(0.0);
+for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
+wp.xy += 2.0 * down * vec2(g.x, -g.y);
+vec4 mvPosition = viewMatrix * wp;
+gl_Position = projectionMatrix * mvPosition;`);
+  shader.fragmentShader = 'varying float vDeepM;\nuniform float uShow;\n'
+    + shader.fragmentShader.replace('#include <opaque_fragment>', `
+if (vDeepM < 0.0) discard;
+diffuseColor.a *= uShow * smoothstep(${REFLECT_FADE_M.toFixed(2)}, 0.0, vDeepM);
+#include <opaque_fragment>`);
+}
 
 let gl = null;
 let failed = false;
@@ -157,13 +194,20 @@ function setup() {
       new THREE.MeshStandardMaterial({ color: VINYL, map, roughness: 0.5, metalness: 0, clippingPlanes: water }),
       new THREE.MeshStandardMaterial({ color: VINYL, roughness: 0.5, metalness: 0, clippingPlanes: water })
     ];
+    const makeMirror = () => [map, null].map(m => {
+      // Darker and bluer than the vinyl, as the water takes some of it.
+      const mat = new THREE.MeshStandardMaterial({ color: 0xc3d3de, map: m, roughness: 0.8, metalness: 0, transparent: true });
+      mat.onBeforeCompile = bendReflection;
+      mat.customProgramCacheKey = () => `buoy-reflect-${m ? 1 : 0}`;
+      return mat;
+    });
 
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       gl = null;
     });
 
-    gl = { canvas, renderer, scene, camera, makeMaterials, mesh: null, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, makeMaterials, makeMirror, mesh: null, mirror: null, bufW: 0, bufH: 0 };
     return gl;
   }
   catch (err) {
@@ -183,13 +227,17 @@ function hullMesh() {
     gl.mesh = new THREE.Mesh(buildShape().geometry, gl.makeMaterials());
     gl.mesh.matrixAutoUpdate = false;
     gl.scene.add(gl.mesh);
+    gl.mirror = new THREE.Mesh(buildShape().geometry, gl.makeMirror());
+    gl.mirror.matrixAutoUpdate = false;
+    gl.mirror.frustumCulled = false;
+    gl.scene.add(gl.mirror);
   }
   return gl.mesh;
 }
 
 // The scene uses world pixels with y flipped (x right, y north, z up), which
 // is right-handed, so the hull's outward winding and normals stay correct.
-function placeMesh(mesh, b, ppm) {
+function placeMesh(mesh, b, ppm, up = 1) {
   const s = buildShape();
   const yaw = (b.facing || 0) - s.faceAz;
   const c = Math.cos(yaw);
@@ -198,7 +246,7 @@ function placeMesh(mesh, b, ppm) {
   mesh.matrix.set(
     c * k, 0, -sn * k, b.x,
     -sn * k, 0, -c * k, -b.y,
-    0, k, 0, -s.draft * ppm,
+    0, up * k, 0, -up * s.draft * ppm,
     0, 0, 0, 1
   );
   mesh.matrixWorldNeedsUpdate = true;
@@ -249,7 +297,7 @@ function screenBox(cam, list, ppm) {
   for (const b of list) {
     for (const dx of [-rad, rad]) {
       for (const dy of [-rad, rad]) {
-        for (const z of [0, top]) {
+        for (const z of [-top, top]) {
           const x = b.x + dx;
           const y = b.y + dy;
           const d = depthAt(cam, x, y, z);
@@ -340,6 +388,11 @@ function renderJob(cam, job, ppm) {
   const far = Math.max(near * 4, box.maxD * 1.1 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   placeMesh(hullMesh(), b, ppm);
+  placeMesh(gl.mirror, b, ppm, -1);
+  reflect.uAt.value.set(b.x, b.y, ppm);
+  plainRipples(reflect.uRipple.value, b.x, b.y, ppm, performance.now() / 1000);
+  const slant = cam.eyeZ / Math.max(1, Math.hypot(b.x - cam.eyeX, b.y - cam.eyeY, cam.eyeZ));
+  reflect.uShow.value = REFLECT_HIGH + (REFLECT_LOW - REFLECT_HIGH) * (1 - Math.min(1, slant)) ** 3;
   const glY = gl.bufH - job.sy - vh;
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);

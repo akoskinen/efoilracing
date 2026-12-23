@@ -53,6 +53,8 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `countries.js` | Country codes, flags and names for the Representing column |
 | `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
+| `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
+| `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
@@ -214,6 +216,16 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+
+## Milestone: foil wake and motor
+
+Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real foil leaves "that little looong V shape wake which can stay behind for quite a while" and hardly any white water.
+
+- **Cause.** About 2,600 mast droplets a second each left a white ring for 1.25 s. Now 420 a second (`MAST_DROPS_PER_S`), and 2.5% leave a ring. The mast adds no foam to the wave sim unless the prop breaches (`BREACH_FOAM_PER_S`). Rail and tip drops leave a ring 12% of the time.
+- **The V.** `chaseTrail.js` keeps the ridden line for `TRAIL_LIFE_S` (26 s), one point about every 0.7 to 1.2 m. The GPU moves two crests out from it at `TRAIL_SPREAD_MS` (0.5 m/s, narrower than the sim's 1.5 m/s waves) and shades them by slope with the sky and the sun, minus what flat water shows, so there is no colour of its own. A crest thinner than the screen can show is drawn wider and fainter. On the water the hull starts it wider and higher. The rail lays a second V while it touches.
+- The mast's 2D hairline is only drawn when the wave sim is not running.
+- **Buoys.** Each turn buoy draws a second, mirrored copy in the same render, bent by `plainRipples` and fading out 1.7 m down; stronger from a low camera (`REFLECT_LOW`, `REFLECT_HIGH`).
+- **Motor.** `createMotor` is torque against propeller load: a pinned trigger from rest reaches about 70% revs in the first second or so, and the rest comes only with boat speed. Revs jump in a breach (`wet` 0.12). `motorVoice` gives 58 to 292 Hz and a loudness that follows how hard the motor works, ducked by the wind and gone 60 m up. A replay has no trigger, so `replayMotor` in `engine.js` works one out from its speed. Measured with the real recordings: about 6 dB over the water at take-off, about 1 dB under the wind at 55 km/h.
 
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 

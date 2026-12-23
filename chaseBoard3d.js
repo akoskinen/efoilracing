@@ -278,6 +278,13 @@ export function setReflectionWaves(probe) {
  * makes it wait for everything the GPU still has to do.
  */
 export function setReflectionRipple(x, y, ppm, time) {
+  plainRipples(waveUniforms.uRipple.value, x, y, ppm, time);
+  waveUniforms.uWaveRect.value.set(x, y, ppm, 0);
+  waveUniforms.uWaveOn.value = 2;
+}
+
+/** Fills three Vector4s with the plain ripples as they are at world px (x, y). */
+export function plainRipples(out, x, y, ppm, time) {
   const turn = Math.PI * 2;
   PLAIN_RIPPLES.forEach(([dir, lengthM, slope], i) => {
     const k = turn / lengthM;
@@ -285,10 +292,8 @@ export function setReflectionRipple(x, y, ppm, time) {
     const ky = Math.sin(dir) * k;
     // Deep water: short ripples run slower than long ones.
     const phase = (x / ppm) * kx + (y / ppm) * ky - Math.sqrt(9.81 * k) * time;
-    waveUniforms.uRipple.value[i].set(kx, ky, phase % turn, slope);
+    out[i].set(kx, ky, phase % turn, slope);
   });
-  waveUniforms.uWaveRect.value.set(x, y, ppm, 0);
-  waveUniforms.uWaveOn.value = 2;
 }
 
 function buildMesh(json, bin, textures, water, below) {

@@ -25,6 +25,7 @@ import {
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
 import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
+import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
@@ -941,7 +942,7 @@ function drawChaseGround(dim) {
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = geoCanvasTransform ? waveInput() : null;
-  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings());
+  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes());
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && !READ_WAVES && isChaseZoom()) {
     setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
@@ -995,7 +996,8 @@ const HULL_FOAM_PER_S = 4;
 // (Antti, 14 December 2026).
 const MAST_WAVE_PRESS = 1.8;
 const MAST_WAVE_HALF_LEN_M = 0.9;
-const MAST_FOAM_PER_S = 1;
+// Flying, the mast leaves no foam. A prop breaking the surface does.
+const BREACH_FOAM_PER_S = 7;
 // Water under a moving source only feels it for (length / speed), so the
 // push grows with speed past the waves' own speed (WAVE_C_MS in
 // chaseWaves.js) to keep the wave as strong up to lift-off.
@@ -1010,7 +1012,7 @@ function smooth01(lo, hi, v) {
 }
 
 // A hull on the water, the mast once flying, and the low rail when it is in.
-function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs, rideM = RIDE_NOMINAL_M) {
+function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs, rideM = RIDE_NOMINAL_M, breach = false) {
   const foil = Math.max(0, Math.min(1, liftM / BOARD_LIFT_M));
   const moving = smooth01(0.2, 1.5, speedMs);
   const stance = foilStance(liftM, rollRad, rideM);
@@ -1029,8 +1031,8 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
     const cut = offsetRight(x, y, worldHeading, stance.waterSideM);
     out.push({
       x: cut.x, y: cut.y, heading: worldHeading,
-      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: 0.08,
-      press: MAST_WAVE_PRESS * mast * pace, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
+      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: breach ? 0.25 : 0.08,
+      press: MAST_WAVE_PRESS * mast * pace, foam: breach ? BREACH_FOAM_PER_S * mast : 0
     });
   }
   const rail = railSpraySource(stance, leanDeg || 0, liftM, x, y, worldHeading);
@@ -1072,7 +1074,7 @@ function waveInput() {
     cx = pos.x;
     cy = pos.y;
     pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
-      bankAngleDeg, speed * speedConversion / 3.6, rideHeightM);
+      bankAngleDeg, speed * speedConversion / 3.6, rideHeightM, propBreachS > 0);
     const ghostShowing = showGhost && currentGhost?.frames?.length
       && (lapActive || ghostPreviewStart || ghostUserSeeked);
     if (ghostShowing) {
@@ -1089,6 +1091,20 @@ function waveInput() {
 function audioHeightM() {
   // Ignore sub-millimetre rounding at the call and music thresholds.
   return Math.round(viewCamera().eyeZ / pixelsPerMeter() * 1000) / 1000;
+}
+
+// A recorded lap has no trigger, so its motor is worked out from the speed:
+// more while it gains, off while it drops.
+let replayMotorKmh = 0;
+let replayGain = 0;
+function replayMotor(dt, kmh) {
+  if (dt > 0) {
+    const gain = (kmh - replayMotorKmh) / dt;
+    if (Math.abs(gain) < 60) replayGain += (gain - replayGain) * (1 - Math.exp(-dt / 0.3));
+    replayMotorKmh = kmh;
+  }
+  const top = activeRider.maxSpeed * speedConversion;
+  return { throttle: isGhostPreviewPlaying() ? Math.max(0, Math.min(1, kmh / top + replayGain * 0.06)) : 0, wet: 1 };
 }
 
 // --- Audio Manager ---
@@ -1181,7 +1197,9 @@ const AudioManager = {
             kmh: replay?.speedKmh ?? speed * speedConversion,
             maxKmh: activeRider.maxSpeed * speedConversion,
             lift: (replay?.liftM ?? shownBoardLiftM) / BOARD_LIFT_M,
-            heightM: audioHeightM()
+            heightM: audioHeightM(),
+            motor: replay ? replayMotor(dt, replay.speedKmh || 0)
+                : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
         } : null);
         const { wind } = this.sounds;
         const music = this.sounds[this.musicId];
@@ -4473,6 +4491,7 @@ function clearTipWake() {
   hullWake = [];
   railRipple = [];
   rideOdoLast = null;
+  clearTrail(riderTrail);
   clearSpray();
   clearGhostSpray();
 }
@@ -4523,6 +4542,7 @@ function clearGhostTrails() {
   ghostRailOn = false;
   ghostOdoM = 0;
   ghostOdoLast = null;
+  clearTrail(ghostTrail);
   clearGhostSpray();
 }
 let ghostDeltaSearchIdx = 0;
@@ -6498,7 +6518,8 @@ function drawWake(){
   }
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
-  if (wakeTrail.length >= 2) {
+  // The mast's V is on the water itself (chaseTrail.js), so no line there.
+  if (wakeTrail.length >= 2 && !simWaves) {
     const origin = wakeOrigin();
     const wash = (p, alpha) => {
       // With the sim the foam is the wash, so only the flying hairline stays.
@@ -6526,7 +6547,7 @@ function drawWake(){
   drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
-  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
+  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2 && !(ghostReplay && simWaves)) {
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
       const alpha = WAKE_LINE_ALPHA * t;
@@ -6581,6 +6602,22 @@ function sprayRings() {
     lifeS: SPLASH_LIFE_S,
     alpha,
     ghostRgb: [1, 136 / 255, 1]
+  };
+}
+
+// The long V behind the board and the ghost (chaseTrail.js).
+const riderTrail = createTrail();
+const ghostTrail = createTrail();
+
+function foilWakes() {
+  if (SKIP_WAKE) return null;
+  const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
+  if (!(alpha > 0.001)) return null;
+  const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
+  return {
+    list: ghostShown ? [riderTrail, ghostTrail] : [riderTrail],
+    ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    alpha
   };
 }
 
@@ -7023,6 +7060,10 @@ function stepWakes(dt) {
   }
   // A breached prop throws water off the mast; a touchdown slaps the hull.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
+  layTrail(riderTrail, dt, {
+    x: cut.x, y: cut.y, heading, speedMs, foil, ppm,
+    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading)
+  });
   stepSpray(dt, {
     x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
     chordM: MAST_CHORD_M / 2,
@@ -7052,6 +7093,11 @@ function stepReplaySpray(dt) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
+  layTrail(riderTrail, dt, {
+    x: cut.x, y: cut.y, heading: replay.heading, speedMs, ppm,
+    foil: replay.liftM / BOARD_LIFT_M,
+    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
+  });
   stepSpray(dt, {
     x: cut.x, y: cut.y,
     heading: replay.heading,
@@ -7094,6 +7140,11 @@ function stepGhostSpray(dt) {
     };
   }
   const tracing = lapActive || isGhostPreviewPlaying();
+  layTrail(ghostTrail, tracing ? dt : 0, {
+    x: cut.x, y: cut.y, heading: world.heading, speedMs, ppm,
+    foil: world.liftM / BOARD_LIFT_M,
+    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
+  });
   stepGhostSprayCloud(tracing ? dt : 0, {
     x: cut.x, y: cut.y,
     heading: world.heading,

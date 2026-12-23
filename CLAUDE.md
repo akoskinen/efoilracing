@@ -25,7 +25,7 @@ Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell
 Leave this alone unless a bug in it is reported again.
 
 - Rail turn: Shift or a stick click, including a press held through upright. Rail spray, a thicker wake, and ripples. See `railTurn.js`.
-- Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in 1.25 s (`SPLASH_LIFE_S`). Rail and wing-tip drops leave rings too, about a third of them (`SIDE_RING_ODDS`). They do not bounce off the board. See `chaseSpray.js`. Every slim wake line (mast, wing tip, rail, and the ghost's) is a faint 15% hairline (`WAKE_LINE_ALPHA` in `engine.js`), so the droplets and rings do most of the work. The wing-tip and rail lines fade after 25 m or 3 s, whichever comes first (`TIP_WAKE_LIFE_S`), so they don't stay on the water when the rider stops. The mast line starts at the mast. Antti tried starting it where the drops land, and then no line at all, and settled on this on 13 December 2026.
+- (The mast's spray and line are much slighter since 23 December 2026, see "the foil's V wake" below; where this differs, that section wins.) Mast spray leans with the mast and climbs halfway from the water to the underside of the board at full speed. Droplets stay visible until they hit the water, then leave a ring that fades in 1.25 s (`SPLASH_LIFE_S`). Rail and wing-tip drops leave rings too, about a third of them (`SIDE_RING_ODDS`). They do not bounce off the board. See `chaseSpray.js`. Every slim wake line (mast, wing tip, rail, and the ghost's) is a faint 15% hairline (`WAKE_LINE_ALPHA` in `engine.js`), so the droplets and rings do most of the work. The wing-tip and rail lines fade after 25 m or 3 s, whichever comes first (`TIP_WAKE_LIFE_S`), so they don't stay on the water when the rider stops. The mast line starts at the mast. Antti tried starting it where the drops land, and then no line at all, and settled on this on 13 December 2026.
 - The pink ghost uses the same spray, tinted. A replay of your own lap stays white.
 - The globe can be dragged and thrown, pinch-out zooms in, and closer zooms ask for sharper Esri tiles. Imagery stays Esri. One course on a marker flies straight in and the mesh loads when the flight lands. Several layouts on one spot open a list.
 
@@ -166,6 +166,14 @@ Branch `cursor/menton-town`, on top of `cursor/real-water`. Details are in the r
 - Baked by `node tools/bakeTown.mjs <venue id>` from IGN's open data, so it works for places in France. The credit with source and date in `updateGeoAttribution` is a licence condition; keep it.
 - The roofs carry the aerial photo. The walls are painted in the shader, because no open data shows the fronts.
 - Not done, for later steps: trees and palms, rock detail on the breakwaters, boats and beach life.
+
+## Just landed: the foil's V wake, buoy reflections and the motor (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/foil-wake`, on top of `cursor/menton-town`. Details are in the roadmap under "Milestone: foil wake and motor".
+
+- Flying, the board leaves only a long, thin V (`chaseTrail.js`): two low crests, shaded by their slope, 26 s long, for the rider, the ghost and a replay. No white line. White water is for take-off, a breach, a touchdown and the rail while it touches. Do not bring back a ring per mast droplet: that was the "contrail".
+- The turn buoys reflect in the water (`chaseBuoys3d.js`), with the board's plain ripples.
+- The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed.
 
 ## Next: commentary
 

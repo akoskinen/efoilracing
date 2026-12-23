@@ -9,6 +9,7 @@ import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
 import { WATER_GLSL, createWater } from './chaseWater.js';
 import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
+import { createTrails } from './chaseTrail.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -177,6 +178,7 @@ export function createGroundRenderer(canvas) {
   const water = createWater(gl);
   const hills = createHills(gl, link);
   const drops = createRings(gl, link);
+  const trails = createTrails(gl, link);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -304,10 +306,11 @@ export function createGroundRenderer(canvas) {
      * `wave` (optional) is chaseWaves' step input; null lets it settle.
      * `venue` (optional) turns on real water and far hills:
      * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
+     * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
      * `rings` (optional) are the droplet rings on the water, over the tiles:
      * see chaseRings.js.
      */
-    draw(camera, quads, clear, air, wave, venue, rings) {
+    draw(camera, quads, clear, air, wave, venue, rings, wakes) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -322,7 +325,10 @@ export function createGroundRenderer(canvas) {
         drawSky(camera, air);
         hills.draw(venue, camera, air.ppm, air.thin);
       }
-      const drawRings = () => { if (rings) drops.draw(rings, camera); };
+      const drawRings = () => {
+        if (wakes) trails.draw(wakes, camera, air);
+        if (rings) drops.draw(rings, camera);
+      };
       if (!quads.length) {
         drawRings();
         return;
