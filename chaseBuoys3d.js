@@ -27,6 +27,10 @@ const MAX_FRAME_PX = 4e6;
 const REFLECT_LOW = 0.5;
 const REFLECT_HIGH = 0.1;
 const REFLECT_FADE_M = 1.7;
+// The buoy stands still, so its image sways less and slower than the board's,
+// the short ripples least (Antti, 23 December 2026).
+const REFLECT_SWAY = [0.6, 0.4, 0.25];
+const REFLECT_PACE = 0.7;
 const reflect = {
   uAt: { value: new THREE.Vector3() }, // the buoy, world px, and px a metre
   uShow: { value: 0 },
@@ -390,7 +394,8 @@ function renderJob(cam, job, ppm) {
   placeMesh(hullMesh(), b, ppm);
   placeMesh(gl.mirror, b, ppm, -1);
   reflect.uAt.value.set(b.x, b.y, ppm);
-  plainRipples(reflect.uRipple.value, b.x, b.y, ppm, performance.now() / 1000);
+  plainRipples(reflect.uRipple.value, b.x, b.y, ppm, performance.now() / 1000 * REFLECT_PACE);
+  reflect.uRipple.value.forEach((v, i) => { v.w *= REFLECT_SWAY[i]; });
   const slant = cam.eyeZ / Math.max(1, Math.hypot(b.x - cam.eyeX, b.y - cam.eyeY, cam.eyeZ));
   reflect.uShow.value = REFLECT_HIGH + (REFLECT_LOW - REFLECT_HIGH) * (1 - Math.min(1, slant)) ** 3;
   const glY = gl.bufH - job.sy - vh;
