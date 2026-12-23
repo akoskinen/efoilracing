@@ -23,7 +23,7 @@ import {
   CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
-import { drawChaseBoards, setReflectionWaves } from "./chaseBoard3d.js";
+import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
@@ -918,9 +918,12 @@ function drawChaseGround(dim) {
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null, air ? venueWater() : null);
+  const wave = geoCanvasTransform ? waveInput() : null;
+  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings());
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
-  setReflectionWaves(probe);
+  if (wave && !READ_WAVES && isChaseZoom()) {
+    setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
+  } else setReflectionWaves(probe);
   if (perf && probe) perf.refl = (perf.refl || 0) + 1;
   return air;
 }
@@ -1020,6 +1023,12 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
 }
 
 /** What chaseWaves needs this frame, or null when nothing is on the water. */
+// Reading the slopes back makes the page wait for the GPU. A Mac shrugs that
+// off; a phone or tablet, busy with the same frame, does not, so its board
+// reflection gets plain ripples instead. ?readback=1 or 0 to compare.
+const READ_WAVES = (new URLSearchParams(location.search).get('readback')
+  ?? (matchMedia('(pointer: coarse)').matches ? '0' : '1')) === '1';
+
 function waveInput() {
   if (SKIP_WAKE || atlas.open) return null;
   const now = performance.now();
@@ -1050,7 +1059,7 @@ function waveInput() {
     }
   }
   // The reflection ripples with the water under the board, close up only.
-  const probe = isChaseZoom() ? { x: cx, y: cy } : null;
+  const probe = READ_WAVES && isChaseZoom() ? { x: cx, y: cy } : null;
   return { centerX: cx, centerY: cy, ppm, dt, sources, probe };
 }
 
@@ -4861,6 +4870,7 @@ function worldMarkerScale() {
   return s < 0.995 ? 1 / s : 1;
 }
 
+const cameraKey = { cam: null };
 function viewCamera(overrides) {
   const s = overrides?.scale ?? followCam.scale ?? 1;
   const tx = overrides?.tx ?? followCam.tx;
@@ -4872,7 +4882,14 @@ function viewCamera(overrides) {
   const pitched = !isFlatView(pitch, bearing);
   let distance = overrides?.distance;
   if (!(distance > 0) && pitched && viewDistance > 1) distance = viewDistance;
-  return makeCamera({
+  const roll = overrides?.roll ?? (pitched ? headTilt.deg * Math.PI / 180 : 0);
+  // Every projected point asks for the camera, thousands of times a frame,
+  // and it moves once. Nobody may write to the camera they get.
+  const k = cameraKey;
+  if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
+    k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll) return k.cam;
+  Object.assign(k, { s, tx, ty, w, h, pitch, bearing, distance, roll });
+  k.cam = makeCamera({
     lx: (w / 2 - tx) / s,
     ly: (h / 2 - ty) / s,
     scale: s,
@@ -4881,8 +4898,9 @@ function viewCamera(overrides) {
     viewW: w,
     viewH: h,
     distance,
-    roll: overrides?.roll ?? (pitched ? headTilt.deg * Math.PI / 180 : 0)
+    roll
   });
+  return k.cam;
 }
 
 /** 1 on a top-down view, 0 once the chase tilt has arrived. */
@@ -6517,21 +6535,39 @@ function drawWake(){
 }
 
 // A mast droplet lands as a small ring on the water. It fades out over
-// SPLASH_LIFE_S.
+// SPLASH_LIFE_S. In a hard carve thousands are alive at once, so the ground
+// renderer draws them as GPU points (chaseRings.js). ?rings=2d strokes them
+// on the canvas as before, for comparison, and so does a browser without
+// the renderer.
+const RINGS_2D = new URLSearchParams(location.search).get('rings') === '2d';
+
+function sprayRings() {
+  if (RINGS_2D || SKIP_WAKE) return null;
+  // The rings come and go with the rider they belong to.
+  const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
+  if (!(alpha > 0.001)) return null;
+  return {
+    sets: [{ marks: spray.marks, ghost: false }, { marks: ghostSpray.marks, ghost: !ghostReplay }],
+    ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    lifeS: SPLASH_LIFE_S,
+    alpha,
+    ghostRgb: [1, 136 / 255, 1]
+  };
+}
+
 function drawSprayMarks(cloud, rgb) {
+  if (groundRenderer && !RINGS_2D) return;
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   const own = !wakeBatching;
   if (own) beginWakeBatch();
-  for (let i = 0; i < marks.length; i++) {
-    const m = marks[i];
+  for (const m of marks) {
     const fade = 1 - m.age / SPLASH_LIFE_S;
     if (fade <= 0) continue;
     const p = projectWorld(m.x, m.y);
     if (!p) continue;
-    const metres = 0.07 + 0.2 * m.age;
-    const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
+    const rad = (0.07 + 0.2 * m.age) * ppm * perspectiveFactor(p.depth) * 0.45;
     if (rad < 0.7) continue;
     setWakeInk(rgb, 0.5 * fade);
     strokeWakeRing(p.x, p.y, rad);
@@ -7821,12 +7857,12 @@ function perfShow() {
   if (!perf.el) {
     perf.el = document.createElement('div');
     perf.el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99999;pointer-events:none;' +
-      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre';
+      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre-wrap;max-width:calc(100vw - 24px)';
     document.body.appendChild(perf.el);
   }
   const n = Math.max(1, perf.frames);
   const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
-  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
+  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0', RINGS_2D ? 'rings=2d' : '', READ_WAVES ? 'readback' : ''].filter(Boolean).join(' ');
   // refl: the share of frames whose board reflection rippled with the waves.
   const refl = `  refl ${Math.round(100 * (perf.refl || 0) / n)}%`;
   perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}${refl}\nms/frame: ${parts}`;

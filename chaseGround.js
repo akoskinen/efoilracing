@@ -8,6 +8,8 @@ import { AIR_GLSL } from './chaseAir.js';
 import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
 import { WATER_GLSL, createWater } from './chaseWater.js';
 import { createHills } from './chaseHills.js';
+import { createRings } from './chaseRings.js';
+import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
 attribute vec2 a_delta;
@@ -174,13 +176,14 @@ export function createGroundRenderer(canvas) {
   const sky = link(SKY_VERT, SKY_FRAG);
   const water = createWater(gl);
   const hills = createHills(gl, link);
+  const drops = createRings(gl, link);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
 
   function drawSky(camera, air) {
     gl.useProgram(sky);
-    const loc = name => gl.getUniformLocation(sky, name);
+    const loc = name => uniformLoc(gl, sky, name);
     gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
     gl.uniform3f(loc('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
     gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
@@ -192,7 +195,7 @@ export function createGroundRenderer(canvas) {
     gl.uniform1f(loc('u_time'), air.time);
     gl.uniform1f(loc('u_hazeThin'), air.thin);
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
-    const posLoc = gl.getAttribLocation(sky, 'a_pos');
+    const posLoc = attribLoc(gl, sky, 'a_pos');
     gl.enableVertexAttribArray(posLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -301,8 +304,10 @@ export function createGroundRenderer(canvas) {
      * `wave` (optional) is chaseWaves' step input; null lets it settle.
      * `venue` (optional) turns on real water and far hills:
      * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
+     * `rings` (optional) are the droplet rings on the water, over the tiles:
+     * see chaseRings.js.
      */
-    draw(camera, quads, clear, air, wave, venue) {
+    draw(camera, quads, clear, air, wave, venue, rings) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -317,10 +322,14 @@ export function createGroundRenderer(canvas) {
         drawSky(camera, air);
         hills.draw(venue, camera, air.ppm, air.thin);
       }
-      if (!quads.length) return;
+      const drawRings = () => { if (rings) drops.draw(rings, camera); };
+      if (!quads.length) {
+        drawRings();
+        return;
+      }
 
       gl.useProgram(program);
-      const loc = name => gl.getUniformLocation(program, name);
+      const loc = name => uniformLoc(gl, program, name);
       gl.uniform1f(loc('u_eyeZ'), camera.eyeZ);
       gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
       gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
@@ -338,9 +347,9 @@ export function createGroundRenderer(canvas) {
       const shiftLoc = loc('u_shift');
       let shifted = false;
 
-      const posLoc = gl.getAttribLocation(program, 'a_delta');
-      const zLoc = gl.getAttribLocation(program, 'a_z');
-      const uvLoc = gl.getAttribLocation(program, 'a_uv');
+      const posLoc = attribLoc(gl, program, 'a_delta');
+      const zLoc = attribLoc(gl, program, 'a_z');
+      const uvLoc = attribLoc(gl, program, 'a_uv');
       gl.enableVertexAttribArray(posLoc);
       gl.enableVertexAttribArray(zLoc);
       gl.enableVertexAttribArray(uvLoc);
@@ -421,6 +430,7 @@ export function createGroundRenderer(canvas) {
       gl.disableVertexAttribArray(zLoc);
       gl.disableVertexAttribArray(uvLoc);
       if (shifted) gl.uniform2f(shiftLoc, 0, 0);
+      drawRings();
       forgetUnused(live);
       forgetStill();
     }

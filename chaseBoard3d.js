@@ -146,14 +146,26 @@ const waveUniforms = {
   uWave: { value: null },
   uWaveRect: { value: new THREE.Vector4(0, 0, 1, 0) },
   uWaveOn: { value: 0 },
-  uWaveMax: { value: 0.6 }
+  uWaveMax: { value: 0.6 },
+  // Three plain ripples instead, where reading the sim back costs too much:
+  // wave number x and y (per metre), phase, slope (setReflectionRipple).
+  uRipple: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
 };
+// Direction (radians), length (m) and slope of each plain ripple.
+const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
 
 // A point mirrored h below a surface tilted by slope g appears 2·h·g along
 // the slope, so the reflection wobbles most where it is deepest.
 const REFLECT_PROJECT = `
 vec4 wp = modelMatrix * vec4(transformed, 1.0);
-if (uWaveOn > 0.5) {
+if (uWaveOn > 1.5) {
+  vec2 m = vec2(wp.x - uWaveRect.x, -wp.y - uWaveRect.y) / uWaveRect.z;
+  vec2 g = vec2(0.0);
+  for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
+  float d = max(0.0, -wp.z);
+  wp.x += 2.0 * d * g.x;
+  wp.y -= 2.0 * d * g.y;
+} else if (uWaveOn > 0.5) {
   vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
   vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
@@ -168,7 +180,7 @@ gl_Position = projectionMatrix * mvPosition;
 
 function patchReflectVertex(shader) {
   Object.assign(shader.uniforms, waveUniforms);
-  shader.vertexShader = 'varying float vReflectZ;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\n'
+  shader.vertexShader = 'varying float vReflectZ;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\n'
     + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
 }
 
@@ -258,6 +270,25 @@ export function setReflectionWaves(probe) {
   waveUniforms.uWaveRect.value.set(probe.x, probe.y, probe.sizePx, 0);
   waveUniforms.uWaveMax.value = probe.slopeMax;
   waveUniforms.uWaveOn.value = 1;
+}
+
+/**
+ * Ripple the reflection without the sim: world px (x, y) near the board, px
+ * per metre and seconds. A phone uses this, because reading the sim back
+ * makes it wait for everything the GPU still has to do.
+ */
+export function setReflectionRipple(x, y, ppm, time) {
+  const turn = Math.PI * 2;
+  PLAIN_RIPPLES.forEach(([dir, lengthM, slope], i) => {
+    const k = turn / lengthM;
+    const kx = Math.cos(dir) * k;
+    const ky = Math.sin(dir) * k;
+    // Deep water: short ripples run slower than long ones.
+    const phase = (x / ppm) * kx + (y / ppm) * ky - Math.sqrt(9.81 * k) * time;
+    waveUniforms.uRipple.value[i].set(kx, ky, phase % turn, slope);
+  });
+  waveUniforms.uWaveRect.value.set(x, y, ppm, 0);
+  waveUniforms.uWaveOn.value = 2;
 }
 
 function buildMesh(json, bin, textures, water, below) {

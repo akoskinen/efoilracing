@@ -16,6 +16,8 @@
 // the pass that draws the ground anyway.
 ////////////////////////////////////////////////////////////
 
+import { uniformLoc } from './glLocations.js';
+
 const RIPPLE_N = 256;
 // Slopes are stored within this many times their own typical size.
 const RIPPLE_RANGE = 4;
@@ -196,7 +198,7 @@ export function createWater(gl) {
      * into world px. Null draws the photo.
      */
     bind(program, unit, water, camera, ppm, time) {
-      const loc = name => gl.getUniformLocation(program, name);
+      const loc = name => uniformLoc(gl, program, name);
       const s = water && water.scape;
       const on = !!(s && s.near && s.far && water.amount > 0);
       gl.uniform1f(loc('u_waterOn'), on ? water.amount : 0);

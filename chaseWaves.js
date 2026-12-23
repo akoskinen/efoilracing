@@ -20,6 +20,8 @@
 // null and the ground draws as before.
 ////////////////////////////////////////////////////////////
 
+import { uniformLoc } from './glLocations.js';
+
 export const WAVE_N = 512;
 export const WAVE_CELL_M = 0.15;
 // At most this many pressure sources a step: hull, mast and rail for the
@@ -457,7 +459,7 @@ export function createWaveSim(gl) {
 
     /** Set WAVE_GLSL's uniforms on `program` (in use), texture on `unit`. */
     bind(program, unit, eyeX, eyeY, eyeZ) {
-      const loc = name => gl.getUniformLocation(program, name);
+      const loc = name => uniformLoc(gl, program, name);
       const on = active && live && cellPx > 0;
       gl.uniform1f(loc('u_waveOn'), on ? 1 : 0);
       if (!on) return;

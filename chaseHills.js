@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////
 
 import { AIR_GLSL, SUN_DIR } from './chaseAir.js';
+import { attribLoc, uniformLoc } from './glLocations.js';
 import { HILL_AZ, HILL_RINGS, earthDrop, hillRadius } from './hillRing.js';
 
 export const HILL_VERT = `
@@ -147,7 +148,7 @@ export function createHills(gl, link) {
         count = mesh.index.length;
         held = s.hills;
       }
-      const loc = name => gl.getUniformLocation(program, name);
+      const loc = name => uniformLoc(gl, program, name);
       const at = water.toWorldLatLng(s.lat, s.lng);
       const ex = (camera.eyeX - at.x) / ppm;
       const ey = (camera.eyeY - at.y) / ppm;
@@ -162,8 +163,8 @@ export function createHills(gl, link) {
       gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
       gl.uniform1f(loc('u_hazeThin'), thin);
       gl.uniform1f(loc('u_fade'), water.amount);
-      const pos = gl.getAttribLocation(program, 'a_pos');
-      const look = gl.getAttribLocation(program, 'a_look');
+      const pos = attribLoc(gl, program, 'a_pos');
+      const look = attribLoc(gl, program, 'a_look');
       gl.enableVertexAttribArray(pos);
       gl.enableVertexAttribArray(look);
       gl.vertexAttribPointer(pos, 3, gl.FLOAT, false, 20, 0);
