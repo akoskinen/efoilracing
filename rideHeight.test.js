@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RIDE_NOMINAL_M, RIDE_TUNING, makeWobble, railFloorM, speedScaleAt,
-  mastEquivalentM, createRideHeight, createSplash
+  mastEquivalentM, createRideHeight, createSplash, hullDip
 } from './rideHeight.js';
 
 const MAST = 0.85, BEAM = 0.30, CLEAR = 0.07;
@@ -219,4 +219,51 @@ test('riding straight creeps higher; carving or flicking side to side gives it b
   const slow = rh.state.steadyM;
   go(4, t => (Math.floor(t / 1.0) % 2 ? 3 : -3));
   assert.ok(rh.state.steadyM > slow, 'slow weaving still climbs');
+});
+
+// A dive at a small lean: the deck comes down to `lowM` and back up.
+function dive(kmh, water, dt = DT) {
+  const p = createPitch();
+  const out = [];
+  for (let t = 0; t < 2.4; t += dt) {
+    const u = Math.max(0, Math.min(1, (t - 0.6) / 1.1));
+    const deckM = 0.5 - 0.48 * Math.sin(Math.PI * u) ** 2;
+    p.step(dt, deckM - MAST, kmh, 1, water ? { deckM, leanDeg: 10, halfBeamM: BEAM } : null);
+    const d = hullDip(deckM, 10, p.state.deg, BEAM);
+    out.push({ t, deg: p.state.deg, climb: p.state.climbMs2, ...d });
+  }
+  return out;
+}
+
+test('a dive puts the nose in first, and the water turns it back up', () => {
+  const dry = dive(18, false);
+  const wet = dive(18, true);
+  const first = wet.find(f => f.dipM > 0);
+  assert.ok(first && first.aheadM > 0.8, 'the nose touches first');
+  assert.ok(first.deg < 0, 'diving nose down');
+  const deepest = a => Math.max(...a.map(f => f.dipM));
+  assert.ok(deepest(wet) < deepest(dry) * 0.8, `${deepest(wet)} m against ${deepest(dry)}`);
+  const later = wet.find(f => f.t > first.t + 0.3);
+  assert.ok(later.deg > first.deg + 4, 'nose up again within 0.3 s');
+  assert.ok(Math.max(...wet.map(f => f.climb)) > 0.5, 'and the board is lifted');
+  // It settles back instead of ringing, and no frame jumps.
+  assert.ok(Math.abs(wet.at(-1).deg - dry.at(-1).deg) < 1.5);
+  for (let i = 1; i < wet.length; i++) assert.ok(Math.abs(wet[i].deg - wet[i - 1].deg) < 1.6);
+});
+
+test('the nose rocks the same at 30 and 120 frames a second', () => {
+  const peak = dt => Math.max(...dive(18, true, dt).map(f => f.deg));
+  assert.ok(Math.abs(peak(1 / 30) - peak(1 / 120)) < 1.2, `${peak(1 / 30)} and ${peak(1 / 120)}`);
+});
+
+test('a hull clear of the water is not pushed', () => {
+  const p = createPitch();
+  const q = createPitch();
+  for (let i = 0; i < 120; i++) {
+    const deckM = 0.5 + 0.05 * Math.sin(i / 15);
+    p.step(DT, deckM - MAST, 30, 1, { deckM, leanDeg: 0, halfBeamM: BEAM });
+    q.step(DT, deckM - MAST, 30, 1);
+  }
+  assert.equal(p.state.deg, q.state.deg);
+  assert.equal(p.state.climbMs2, 0);
 });

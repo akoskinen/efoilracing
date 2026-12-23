@@ -32,7 +32,7 @@ import {
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
 } from "./railTurn.js";
 import { inferGhostPose } from "./ghostPose.js";
-import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, railDipM
+import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, hullDip
 } from "./rideHeight.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
@@ -3934,10 +3934,18 @@ const RIDE_TOUCH_FULL_M = 0.1;
 const boardPitch = createPitch();
 let boardPitchRad = 0;
 
+// Where the hull is in the water, nose first in a dive (hullDip).
+let riderHull = { dipM: 0, aheadM: 0 };
+
 function stepBoardPitch(dt) {
   const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180, rideHeightM);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  boardPitchRad = boardPitch.step(dt, stance.wingZM, speed * speedConversion, foil) * Math.PI / 180;
+  const flying = foil >= 0.98 && Math.abs(bankAngleDeg) <= BANK_ANGLE_MAX;
+  const deg = boardPitch.step(dt, stance.wingZM, speed * speedConversion, foil, flying
+    ? { deckM: stance.deckM, leanDeg: bankAngleDeg, halfBeamM: BOARD_HALF_BEAM_REAL_M }
+    : null);
+  boardPitchRad = deg * Math.PI / 180;
+  riderHull = boardHullDip(stance, bankAngleDeg, shownBoardLiftM, deg);
 }
 
 // A recorded board's pitch from its wing a moment either side of `t`, so a
@@ -3948,6 +3956,9 @@ function ghostPitchRad(t, ghost) {
     const w = ghostFrameWorld(getGhostPosition(s, ghost));
     return w ? { w, z: foilStance(w.liftM, w.roll, w.rideM).wingZM } : null;
   };
+  // New laps carry the pitch itself, with the water's push on the nose in it.
+  const now = getGhostPosition(t, ghost)?.pitchDeg;
+  if (now != null && Number.isFinite(Number(now))) return Number(now) * Math.PI / 180;
   const h = GHOST_PITCH_SPAN_S;
   const a = at(Math.max(0, t - h));
   const b = at(t);
@@ -3963,6 +3974,7 @@ function resetRideHeight() {
   rideHeight.reset();
   boardPitch.reset();
   boardPitchRad = 0;
+  riderHull = { dipM: 0, aheadM: 0 };
   rideHeightM = RIDE_NOMINAL_M;
   rideSpeedScale = 1;
   propBreachS = 0;
@@ -3978,6 +3990,8 @@ function stepRideHeight(dt) {
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   let push = 0;
   if (propBreachS > 0) push -= RIDE_BREACH_SINK_MS2 * dt;
+  // The water under the nose, and the wing it turned up, carry the board out.
+  push += boardPitch.state.climbMs2 * dt;
   const st = rideHeight.step(dt, {
     throttle: ridePowerPct() / 100,
     leanDeg: Math.sign(bankAngleDeg) * carveDeg,
@@ -5138,6 +5152,7 @@ function recordGhostData(timeSec) {
     leanDeg: Math.round(bankAngleDeg * 10) / 10,
     liftM: Math.round(shownBoardLiftM * 1000) / 1000,
     rideM: Math.round(rideHeightM * 1000) / 1000,
+    pitchDeg: Math.round(boardPitchRad * 1800 / Math.PI) / 10,
     power: ridePowerPct()
   });
 }
@@ -5238,6 +5253,7 @@ function getGhostPosition(t, ghostData) {
         leanDeg: lerpRecorded(prev.leanDeg, next.leanDeg, ratio),
         liftM: lerpRecorded(prev.liftM, next.liftM, ratio),
         rideM: lerpRecorded(prev.rideM, next.rideM, ratio),
+        pitchDeg: lerpRecorded(prev.pitchDeg, next.pitchDeg, ratio),
         power: lerpRecorded(prev.power, next.power, ratio)
       };
     }
@@ -5575,6 +5591,7 @@ function ghostFrameWorld(frame) {
     rideM: Number.isFinite(rideM) && frame.rideM != null ? rideM : assumedRideM(leanDeg || 0),
     leanDeg: Number.isFinite(leanDeg) ? leanDeg : 0,
     roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0,
+    pitchDeg: frame.pitchDeg != null && Number.isFinite(Number(frame.pitchDeg)) ? Number(frame.pitchDeg) : undefined,
     power: Number.isFinite(power) ? power : undefined
   };
 }
@@ -6362,8 +6379,8 @@ function update(dt){
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
   }
   if (!thrust) speed -= activeRider.decelRate * 0.5 * dt;
-  if (rideHeight.state.touch) {
-    speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, rideHeight.state.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
+  if (riderHull.dipM > 0.004) {
+    speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, riderHull.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
   }
   // Over the top speed (it fell as the board dropped) eases back down.
   if (speed > top) speed = Math.max(top, speed - activeRider.decelRate * dt);
@@ -7066,17 +7083,17 @@ function breachSpray(cut, stance) {
   return { x: cut.x, y: cut.y, side: Math.sign(stance.tipSideM) || 1, strength: 1 };
 }
 
-// How deep a board's low rail is in the water in a dip. A rail turn is not one.
-function boardDipM(rideM, leanDeg, liftM) {
-  const deg = Math.abs(leanDeg);
-  if (!(liftM >= BOARD_LIFT_M * 0.98) || deg > BANK_ANGLE_MAX) return 0;
-  return railDipM(rideM, leanFloorM(deg), RAIL_CLEARANCE_REAL_M);
+// How deep a board's hull is in the water in a dip, and how far ahead of the
+// mast. A rail turn is not one.
+function boardHullDip(stance, leanDeg, liftM, pitchDeg = 0) {
+  if (!(liftM >= BOARD_LIFT_M * 0.98) || Math.abs(leanDeg) > BANK_ANGLE_MAX) return { dipM: 0, aheadM: 0 };
+  return hullDip(stance.deckM, leanDeg, pitchDeg, BOARD_HALF_BEAM_REAL_M);
 }
 
-// Follow a board's dips. The splash stays where the rail first touched.
-function stepSplash(splash, dt, dipM, stance, x, y, worldHeading) {
-  splash.step(dt, dipM, () => ({
-    ...offsetRight(x, y, worldHeading, stance.railSideM, stance.railAheadM),
+// Follow a board's dips. The splash stays where the hull first touched.
+function stepSplash(splash, dt, hull, stance, x, y, worldHeading) {
+  splash.step(dt, hull.dipM, () => ({
+    ...offsetRight(x, y, worldHeading, stance.railSideM, hull.aheadM),
     heading: worldHeading,
     side: Math.sign(stance.railSideM) || 1
   }));
@@ -7153,7 +7170,7 @@ function stepWakes(dt) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
-  stepSplash(riderSplash, dt, rideHeight.state.dipM, stance, pos.x, pos.y, heading);
+  stepSplash(riderSplash, dt, riderHull, stance, pos.x, pos.y, heading);
   // A breached prop throws water off the mast.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
   layTrail(riderTrail, dt, {
@@ -7181,7 +7198,7 @@ function stepReplaySpray(dt) {
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
   const extreme = recordedRideSpray(replay, cut, stance);
-  stepSplash(riderSplash, dt, boardDipM(replay.rideM, replay.leanDeg || 0, replay.liftM), stance, replay.x, replay.y, replay.heading);
+  stepSplash(riderSplash, dt, boardHullDip(stance, replay.leanDeg || 0, replay.liftM, replay.pitchDeg), stance, replay.x, replay.y, replay.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(replay.x, replay.y, replay.heading, stance.tipSideM);
@@ -7229,7 +7246,7 @@ function stepGhostSpray(dt) {
   const speedMs = (world.speedKmh || 0) / 3.6;
   const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
   const extreme = recordedRideSpray(world, cut, stance);
-  stepSplash(ghostSplash, dt, boardDipM(world.rideM, world.leanDeg || 0, world.liftM), stance, world.x, world.y, world.heading);
+  stepSplash(ghostSplash, dt, boardHullDip(stance, world.leanDeg || 0, world.liftM, world.pitchDeg), stance, world.x, world.y, world.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
@@ -9398,7 +9415,7 @@ function updateRideHeightGauge(replay) {
     if (value.textContent !== cm) value.textContent = cm;
   }
   gauge.classList.toggle('breach', !replay && propBreachS > 0);
-  gauge.classList.toggle('touch', !replay && rideHeight.state.touch);
+  gauge.classList.toggle('touch', !replay && riderHull.dipM > 0.004);
   const tick = document.getElementById('rhGhost');
   if (!tick) return;
   let ghostH = null;

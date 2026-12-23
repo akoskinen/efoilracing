@@ -349,13 +349,90 @@ export function boardPitchDeg({ kmh = 0, vz = 0, az = 0, foil = 1 }, tune = PITC
   return Math.max(-tune.maxDeg, Math.min(tune.maxDeg, pitch));
 }
 
+// The board floats. When it dives, its nose is the first thing in the water,
+// more than a metre ahead of the mast, and the water pushes it back up: a
+// little by buoyancy, more by the speed it meets the water with. That turns
+// the board nose-up about the wing while the tail goes on sinking, and the
+// steeper wing then flies it out. Forces are newtons on the hull, a slice at
+// a time, so how hard it rocks follows from the dive, the lean and the speed.
+export const HULL_TUNING = {
+  thickM: 0.1,
+  planeLift: 0.12,         // lift coefficient of the wet nose running forward
+  entryDrag: 2600,         // N per m² wetted and m/s of sinking
+  inertia: 26,             // kg m², the board and the share of the rider that turns with it
+  returnHz: 0.75,          // the foil and the rider bring the pitch back
+  returnDamping: 0.6,
+  waterDamping: 5,         // extra calm while the hull is wet, 1/s
+  massKg: 110,
+  heaveShare: 0.5,         // how much of the push also lifts the whole board
+  foilShare: 0.12,         // how much of the steeper wing's lift the rider lets through
+  maxDeg: 14
+};
+
+// Slices of the hull: metres ahead of the wing, and the half beam there as a
+// share of the widest. The board is 1.6 m, its middle 0.444 m ahead.
+const HULL_SLICE_M = 0.23;
+const HULL_SLICES = [
+  [1.13, 0.5], [0.9, 0.85], [0.67, 1], [0.44, 1], [0.21, 1], [-0.02, 0.9], [-0.25, 0.7]
+];
+
+/**
+ * How deep the lowest edge of the hull is in the water and how far ahead of
+ * the wing that is. deckM: the underside's height over the water at the mast.
+ */
+export function hullDip(deckM, leanDeg, pitchDeg, halfBeamM) {
+  const roll = Math.abs(leanDeg) / DEG;
+  const rise = Math.sin(pitchDeg / DEG) * Math.cos(roll);
+  let dipM = 0;
+  let aheadM = 0;
+  for (const [x, beam] of HULL_SLICES) {
+    const d = halfBeamM * beam * Math.sin(roll) - deckM - x * rise;
+    if (d > dipM) { dipM = d; aheadM = x; }
+  }
+  return { dipM, aheadM };
+}
+
+// The water's push on the hull: total lift and its turning moment, nose up.
+function hullPush(out, deckM, sinkMs, leanDeg, pitchRad, pitchVel, ms, halfBeamM, tune) {
+  const roll = Math.abs(leanDeg) / DEG;
+  const c = Math.cos(roll);
+  const sn = Math.max(0.05, Math.sin(roll));
+  const rise = Math.sin(pitchRad) * c;
+  out.lift = 0;
+  out.moment = 0;
+  out.wet = 0;
+  for (const [x, beam] of HULL_SLICES) {
+    const b = halfBeamM * beam;
+    const d = b * sn - deckM - x * rise;
+    if (d <= 0) continue;
+    const area = Math.min(2 * b * d, d * d / (2 * sn * Math.max(0.2, c)), 2 * b * tune.thickM);
+    const wetted = Math.min(2 * b, d / sn) * HULL_SLICE_M;
+    const down = Math.max(0, sinkMs - x * c * pitchVel);
+    // Only the bow is curved up to meet the water; the flat aft runs along it.
+    const bow = Math.max(0, Math.min(1, (x - 0.2) / 0.6));
+    const f = 1000 * G * area * HULL_SLICE_M
+      + 500 * ms * ms * tune.planeLift * bow * wetted
+      + tune.entryDrag * wetted * down;
+    out.lift += f * c;
+    out.moment += f * x * c;
+    out.wet += 1 / HULL_SLICES.length;
+  }
+  return out;
+}
+
 /**
  * Follows one board's wing height every frame and eases the pitch toward
  * boardPitchDeg, as a board with weight on it does (PITCH_TUNING.tauS).
  */
-export function createPitch(tune = PITCH_TUNING) {
-  const s = { lastZ: null, vz: 0, az: 0, deg: 0 };
-  function step(dt, wingZ, kmh, foil) {
+export function createPitch(tune = PITCH_TUNING, hull = HULL_TUNING) {
+  const s = { lastZ: null, vz: 0, az: 0, rideDeg: 0, rock: 0, rockVel: 0, lastDeck: null, climbMs2: 0, deg: 0 };
+  const push = { lift: 0, moment: 0, wet: 0 };
+  /**
+   * `at`, on the foil: { deckM, leanDeg, halfBeamM }, where the hull is over
+   * the water. Leave it out off the foil and in a rail turn.
+   * Afterwards s.climbMs2 is how hard the water's push lifts the board.
+   */
+  function step(dt, wingZ, kmh, foil, at = null) {
     if (!(dt > 0)) return s.deg;
     if (s.lastZ == null) s.lastZ = wingZ;
     const k = 1 - Math.exp(-dt / tune.motionTauS);
@@ -364,14 +441,35 @@ export function createPitch(tune = PITCH_TUNING) {
     s.vz = vz;
     s.lastZ = wingZ;
     const target = boardPitchDeg({ kmh, vz: s.vz, az: s.az, foil }, tune);
-    s.deg += (target - s.deg) * (1 - Math.exp(-dt / tune.tauS));
+    s.rideDeg += (target - s.rideDeg) * (1 - Math.exp(-dt / tune.tauS));
+
+    // The water rocks the board on top of that, in small steps.
+    const sink = at && s.lastDeck != null ? Math.max(-3, Math.min(3, (s.lastDeck - at.deckM) / dt)) : 0;
+    s.lastDeck = at ? at.deckM : null;
+    const w = 2 * Math.PI * hull.returnHz;
+    const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+    const h = dt / n;
+    let lift = 0;
+    for (let i = 0; i < n; i++) {
+      push.lift = push.moment = push.wet = 0;
+      if (at) hullPush(push, at.deckM, sink, at.leanDeg, s.rideDeg / DEG + s.rock, s.rockVel, kmh / 3.6, at.halfBeamM, hull);
+      s.rockVel += (push.moment / hull.inertia - w * w * s.rock
+        - (2 * hull.returnDamping * w + hull.waterDamping * push.wet) * s.rockVel) * h;
+      s.rock += s.rockVel * h;
+      lift += push.lift / n;
+    }
+    const most = hull.maxDeg / DEG;
+    if (s.rock > most) { s.rock = most; s.rockVel = Math.min(0, s.rockVel); }
+    const v = Math.max(tune.minKmh, kmh) / tune.refKmh;
+    const alpha = Math.min(tune.alphaMaxDeg, tune.alphaRefDeg / (v * v));
+    s.climbMs2 = at
+      ? hull.heaveShare * lift / hull.massKg + hull.foilShare * G * Math.max(0, s.rock) * DEG / alpha
+      : 0;
+    s.deg = s.rideDeg + s.rock * DEG;
     return s.deg;
   }
   function reset() {
-    s.lastZ = null;
-    s.vz = 0;
-    s.az = 0;
-    s.deg = 0;
+    Object.assign(s, { lastZ: null, vz: 0, az: 0, rideDeg: 0, rock: 0, rockVel: 0, lastDeck: null, climbMs2: 0, deg: 0 });
   }
   return { state: s, step, reset };
 }
