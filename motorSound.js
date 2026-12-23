@@ -19,9 +19,10 @@ export const MOTOR_TUNING = {
   drag: 0.05,
   inertia: 0.6,
   lowHz: 130,       // the tone just turning over, and flat out
-  highHz: 640,
-  whistle: 0.2,     // how much of the octave above comes in with the revs
-  level: 0.03
+  highHz: 820,
+  whistle: 0.45,    // how much of the octave above comes in with the revs
+  level: 0.026,
+  nearM: 4          // full loudness this close; it dies off fast with distance
 };
 
 /** One motor. Revs run from 0 to 1, flat out at top speed. */
@@ -44,12 +45,13 @@ export function createMotor(tune = MOTOR_TUNING) {
   return m;
 }
 
-/** What to play: pitch in Hz and loudness 0..1. `wind` 0..1 masks it, `heightM` is the camera's. */
-export function motorVoice({ revs, effort }, { wind = 0, heightM = 0 } = {}, tune = MOTOR_TUNING) {
-  const near = clamp01(1 - (heightM - 4) / 56);
+/** What to play: pitch in Hz and loudness 0..1. `wind` 0..1 masks it, `distanceM` is from the board to the camera. */
+export function motorVoice({ revs, effort }, { wind = 0, distanceM = 0 } = {}, tune = MOTOR_TUNING) {
+  // Barely there at 12 m, gone at 40 m.
+  const near = Math.min(1, tune.nearM / Math.max(0.01, distanceM)) ** 1.8 * clamp01((40 - distanceM) / 20);
   return {
     hz: tune.lowHz + (tune.highHz - tune.lowHz) * revs,
-    level: clamp01(revs / 0.12) * (0.16 + 0.24 * revs + 0.6 * effort) * (1 - 0.92 * clamp01(wind)) * near * near
+    level: clamp01(revs / 0.12) * (0.16 + 0.24 * revs + 0.6 * effort) * (1 - 0.92 * clamp01(wind)) * near
   };
 }
 

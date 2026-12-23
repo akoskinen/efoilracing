@@ -1093,6 +1093,12 @@ function audioHeightM() {
   return Math.round(viewCamera().eyeZ / pixelsPerMeter() * 1000) / 1000;
 }
 
+// From the drawn board (rider or replay) to the same eye.
+function audioDistanceM(x, y) {
+  const cam = viewCamera();
+  return Math.hypot(cam.eyeX - x, cam.eyeY - y, cam.eyeZ) / pixelsPerMeter();
+}
+
 // A recorded lap has no trigger, so its motor is worked out from the speed:
 // more while it gains, off while it drops.
 let replayMotorKmh = 0;
@@ -1198,6 +1204,10 @@ const AudioManager = {
             maxKmh: activeRider.maxSpeed * speedConversion,
             lift: (replay?.liftM ?? shownBoardLiftM) / BOARD_LIFT_M,
             heightM: audioHeightM(),
+            distanceM: replay ? audioDistanceM(replay.x, replay.y) : audioDistanceM(pos.x, pos.y),
+            // How hard the low rail is in the water, as its spray has it.
+            rail: (replay?.liftM ?? shownBoardLiftM) >= BOARD_LIFT_M * 0.98
+                ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
             motor: replay ? replayMotor(dt, replay.speedKmh || 0)
                 : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
         } : null);

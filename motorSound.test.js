@@ -23,11 +23,14 @@ test('letting go spins down, and a prop out of the water races', () => {
   assert.ok(run(m, 6, { throttle: 0, speed: 0 }) < 0.06);
 });
 
-test('the hum rises with the revs and hides in the wind and from above', () => {
+test('the hum rises with the revs and hides in the wind and with distance', () => {
   const slow = motorVoice({ revs: 0.4, effort: 0.6 });
   const fast = motorVoice({ revs: 0.9, effort: 0.6 });
   assert.ok(fast.hz > slow.hz * 1.5);
   assert.ok(motorVoice({ revs: 0.9, effort: 0.6 }, { wind: 1 }).level < fast.level * 0.5);
-  assert.equal(motorVoice({ revs: 0.9, effort: 1 }, { heightM: 80 }).level, 0);
+  const at = distanceM => motorVoice({ revs: 0.9, effort: 1 }, { distanceM }).level;
+  assert.equal(at(3), at(0));
+  assert.ok(at(12) < at(3) * 0.2 && at(12) > 0);
+  assert.equal(at(45), 0);
   assert.equal(motorVoice({ revs: 0, effort: 0 }).level, 0);
 });

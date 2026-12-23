@@ -8,6 +8,7 @@ const PEAK_DECAY_KMH_S = 3.5;
 const MASTER_LEVEL = 0.24;
 const HULL_LEVEL = 0.46;
 const WASH_BOOST = 1.35;
+const RAIL_LEVEL = 0.24;
 const MUTE_KEY = 'efoil_sound';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -27,8 +28,14 @@ export function washAmount(kmh, recentPeakKmh) {
   return clamp01((recentPeakKmh - Math.max(0, kmh) - 4) / 18) * clamp01(1 - kmh / BOARD_LIFT_KMH);
 }
 
+/** The rail tearing the water in a rail turn. `rail` is railSprayGain's 0..1.75. */
+export function railSplash(rail, kmh, distanceM = 0) {
+  if (!(rail > 0)) return 0;
+  return rail / 1.75 * clamp01((kmh - 4) / 30) * Math.min(1, 12 / Math.max(1, distanceM)) ** 0.7 * clamp01(1 - (distanceM - 20) / 80);
+}
+
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, maxKmh, lift, heightM }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, maxKmh, lift, heightM, rail = 0, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
@@ -36,6 +43,7 @@ export function rideMix({ kmh, maxKmh, lift, heightM }, recentPeakKmh = kmh) {
     bed: (0.32 + 0.68 * push + 0.16 * wake) * (1 - foil),
     wash: 0.55 * push + 0.7 * wake,
     wind: foil * clamp01(kmh / Math.max(1, maxKmh)) ** 0.7,
+    rail: railSplash(rail, kmh, distanceM),
     music: musicLevel(heightM),
     calls: heightM >= 80 ? 'hawk' : heightM > 60 ? 'birds' : null
   };
@@ -109,6 +117,53 @@ function createBirdCalls(ctx, out, buffer) {
   };
 }
 
+// The hull recording again, played faster and brighter from two random places
+// at once, so slow lapping turns into quick, dense splashing. The sources run
+// only while the rail is down. The first touch lands a little harder.
+function createRailSplash(ctx, out, buffer) {
+  let playing = null;
+  let last = 0;
+  return function step(level, at) {
+    if (level > 0 && !playing) {
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, at);
+      const thin = ctx.createBiquadFilter();
+      thin.type = 'highpass';
+      thin.frequency.value = 320;
+      const bright = ctx.createBiquadFilter();
+      bright.type = 'highshelf';
+      bright.frequency.value = 2200;
+      bright.gain.value = 4;
+      thin.connect(bright).connect(gain).connect(out);
+      const sources = [1.25, 1.6].map(rate => {
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        source.loopStart = LOOP_START;
+        source.loopEnd = LOOP_START + 31;
+        source.playbackRate.value = rate;
+        source.connect(thin);
+        source.start(at, LOOP_START + Math.random() * 30);
+        return source;
+      });
+      sources[0].onended = () => gain.disconnect();
+      playing = { gain: gain.gain, sources };
+      playing.gain.setTargetAtTime(level * RAIL_LEVEL * 1.7, at, 0.025);
+      playing.gain.setTargetAtTime(level * RAIL_LEVEL, at + 0.16, 0.14);
+      last = level;
+    } else if (playing && level <= 0) {
+      playing.gain.cancelScheduledValues(at);
+      playing.gain.setTargetAtTime(0, at, 0.16);
+      for (const source of playing.sources) source.stop(at + 1.1);
+      playing = null;
+      last = 0;
+    } else if (playing && Math.abs(level - last) > 0.02) {
+      playing.gain.setTargetAtTime(level * RAIL_LEVEL, at, 0.08);
+      last = level;
+    }
+  };
+}
+
 export async function createWaterSound(ctx, out, report = () => {}) {
   const ready = (key, source) => {
     report(key, !!source);
@@ -121,6 +176,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   ]);
   if (!lake && !hull && !calls) return null;
   const stepCalls = calls && createBirdCalls(ctx, out, calls);
+  const stepRail = hull && createRailSplash(ctx, out, hull.buffer);
 
   const master = ctx.createGain();
   master.gain.value = 0;
@@ -137,8 +193,9 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
+      stepRail?.(rail, at);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);
@@ -151,6 +208,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
     },
     stop() {
       stepCalls?.(null, ctx.currentTime);
+      stepRail?.(0, ctx.currentTime);
       lake?.stop();
       hull?.stop();
       master.disconnect();
@@ -237,7 +295,7 @@ export function setStreamLevel(audio, level) {
   }
 }
 
-const silent = { bed: 0, wash: 0, wind: 0, music: 0, calls: null };
+const silent = { bed: 0, wash: 0, rail: 0, wind: 0, music: 0, calls: null };
 
 /** Pass null on the globe, under a dialog or while paused. */
 export function stepRideSound(dt, ride) {
@@ -251,7 +309,7 @@ export function stepRideSound(dt, ride) {
   const on = ride && !muted;
   water?.setMix(on ? mix : silent);
   if (on && ride.motor && !hum) hum = createMotorSound(ac, ac.destination);
-  hum?.play(on && ride.motor ? motorVoice(motor, { wind: mix.wind, heightM: ride.heightM }) : { hz: motorVoice(motor).hz, level: 0 });
+  hum?.play(on && ride.motor ? motorVoice(motor, { wind: mix.wind, distanceM: ride.distanceM }) : { hz: motorVoice(motor).hz, level: 0 });
   quietFor = on ? 0 : quietFor + dt;
   if (quietFor > 2 && !preparing) {
     if (ac.state === 'running') ac.suspend().catch(() => {});

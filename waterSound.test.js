@@ -113,3 +113,13 @@ test('the recordings loop inside their padding and wash lifts only the hull', as
   assert.equal(sources.length, 4);
   sound.stop();
 });
+
+test('the rail splashes only while it is in the water, harder with speed and lean', () => {
+  const at = more => rideMix({ kmh: 40, maxKmh: 60, lift: 1, heightM: 4, ...more }).rail;
+  assert.equal(at({}), 0);
+  assert.ok(at({ rail: 1 }) > 0.3);
+  assert.ok(at({ rail: 1.75 }) > at({ rail: 1 }));
+  assert.ok(at({ rail: 1, kmh: 15 }) < at({ rail: 1 }));
+  assert.ok(at({ rail: 1, distanceM: 60 }) < at({ rail: 1, distanceM: 12 }));
+  assert.equal(at({ rail: 1, distanceM: 120 }), 0);
+});
