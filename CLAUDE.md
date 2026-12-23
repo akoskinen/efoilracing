@@ -211,6 +211,7 @@ Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in 
 - When the wing can't pull hard enough to stay in, the board flies: head-on over the crest, off the end of the ceiling, or over the falls. Landing too hard, crooked or tilted is a wipeout, and so is the tube shutting on the rider. The board tumbles, floats, rights itself after about 3 s and starts from a standstill.
 - A pumped jump works on any water: three squeezes of the trigger in rhythm, then a fourth pulled to the end, above 18 km/h and nearly upright (`createPump`).
 - **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
+- Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The board moves by `movePxPerMeter`, never by `pixelsPerMeter()`: that one is always 4, because `_geoPxPerMeter` comes out as NaN (see the roadmap, "Known: the drawn scale"). The meter shows the speed over the ground (`rideKmh`).
 - The camera stays inside the open tube and turns its eye to keep the board in the picture (`stepGaze`, `wantEyePush` in `engine.js`).
 
 ## Next: commentary

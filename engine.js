@@ -238,6 +238,8 @@ function computeGeoCanvasTransform() {
   geoCanvasTransform = {
     zoom,
     scale,
+    // Pixels to a real metre here. The board moves by this one on every course.
+    ppm: mercPerMeter * scale,
     offsetX: canvas.width / 2 - cx * scale,
     offsetY: canvas.height / 2 - cy * scale
   };
@@ -1192,7 +1194,7 @@ const JUMP_KMH = 18;
 const JUMP_MS = [3.4, 4.6];
 
 function waveRideSea() {
-  const s = { ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, heightAt: seaLevelAt, swellAt: swellOnlyAt };
+  const s = { ppm: movePxPerMeter(), heightAt: seaLevelAt, swellAt: swellOnlyAt };
   if (sea.surf && sea.up > 0) {
     // Where the waves are now, not a frame ago: this wall moves fast.
     sea.time = rideNowMs() / 1000;
@@ -1316,6 +1318,27 @@ function takeWaveEvent() {
   }
 }
 
+/**
+ * Pixels a metre of riding covers. Off the surf spots that is the map's own
+ * scale, as advancePositionBySpeed has it. At a surf spot it is the scale the
+ * waves and the board are drawn in, on the wave and off it, or the speed would
+ * jump where the wave ends (Antti, 23 December 2026).
+ */
+function movePxPerMeter() {
+  if (sea.surf) return sea.surf.place.ppm;
+  return geoCanvasTransform?.ppm || pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+}
+
+/** The speed to show: over the ground, so it runs on through a wave, a jump and a landing. */
+function rideKmh() {
+  const own = speed * speedConversion;
+  const over = waveRide.state.mode === 'face' ? waveRide.state.over : null;
+  if (!over || lapActive) return own;
+  // A hull that only bobs in a passing wave is standing still.
+  const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  return own + (Math.hypot(...over) * 3.6 - own) * foil;
+}
+
 /** The board's own step along the water. False where the plain sea carries it. */
 function stepOnWater(dt) {
   if (lapActive || !(dt > 0)) {
@@ -1328,7 +1351,7 @@ function stepOnWater(dt) {
   const water = waveRideSea();
   const go = waveRide.ride(dt, water, { x: pos.x, y: pos.y, heading, ms, foil });
   if (go) { pos.x = go.x; pos.y = go.y; }
-  speed = Math.max(0, speed - waveRide.state.scrub * 3.6 / speedConversion * dt);
+  speed = Math.max(0, speed + (waveRide.state.drift - waveRide.state.scrub * dt) * 3.6 / speedConversion);
   if (!waveRide.busy()) {
     const ready = foil > 0.98 && ms * 3.6 > JUMP_KMH && Math.abs(bankAngleDeg) < 25;
     const pull = jumpPump.step(dt, ridePowerPct() / 100, ready);
@@ -1620,7 +1643,7 @@ const AudioManager = {
     step(dt, active) {
         const replay = ghostReplay && !lapActive ? ghostReplaySample : null;
         const mix = stepRideSound(dt, active ? {
-            kmh: replay?.speedKmh ?? speed * speedConversion,
+            kmh: replay?.speedKmh ?? rideKmh(),
             maxKmh: activeRider.maxSpeed * speedConversion,
             lift: (replay?.liftM ?? shownBoardLiftM) / BOARD_LIFT_M,
             heightM: audioHeightM(),
@@ -4844,7 +4867,7 @@ function chaseOrbit() {
 
 // The pose the speed blend has right now, so the pad takes over without a jump.
 function padChaseFromBlend() {
-  const kmh = speed * speedConversion;
+  const kmh = rideKmh();
   const t = chaseSpeedBlend(kmh, chaseSettings);
   const mix = (a, b) => a + (b - a) * t;
   const surf = (a, b) => a + (b - a) * surfRide.cam;
@@ -5380,7 +5403,7 @@ function setChaseSettings(next) {
 
 function currentChasePose() {
   const replay = ghostReplaySample;
-  const kmh = replay ? replay.speedKmh : speed * speedConversion;
+  const kmh = replay ? replay.speedKmh : rideKmh();
   const liftM = replay ? replay.liftM : shownBoardLiftM;
   return chaseFraming(
     kmh,
@@ -7005,6 +7028,14 @@ function update(dt){
   stepCraftPose(dt);
 }
 
+// The motor holds the speed its trigger asks for, and eases in and out of its
+// work around it: all or nothing would shove the board over every crest.
+const SURF_MOTOR_BAND_KMH = 5.4;
+function surfThrust(want, drag) {
+  const off = (want - speed) * speedConversion / SURF_MOTOR_BAND_KMH;
+  return off > 0 ? drag + activeRider.accelRate * Math.min(1, off) : drag * Math.max(0, 1 + off);
+}
+
 function updateRide(dt) {
   // Replay watches the loaded lap. The rider's board stays where it is
   // so turning Replay off puts the camera back on it.
@@ -7049,7 +7080,7 @@ function updateRide(dt) {
     const drag = (1 - foil) * (0.35 + 0.09 * ms * ms) + foil * (0.32 + 0.0058 * ms * ms)
       + surf.foam * 2.2 + Math.max(0, ms - 15 * Math.max(1, sea.surf.place.slow)) * 0.6;
     speed += (surf.push - Math.min(drag, ms * 4)) * 3.6 / speedConversion * dt;
-    if (power > 0 && thrust && speed < power * top) speed = Math.min(power * top, speed + (activeRider.accelRate + drag * 3.6 / speedConversion) * dt);
+    if (power > 0 && thrust) speed += surfThrust(power * top, drag * 3.6 / speedConversion) * dt;
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
   } else if (pad.connected && !keys['ArrowUp'] && !keys['ArrowDown']) {
     // Holding the trigger holds the power, so a slope moves the speed it holds.
@@ -7092,7 +7123,13 @@ function updateRide(dt) {
     flyBoard(dt);
   } else {
     heading += turnFactor * dt;
-    if (!stepOnWater(dt)) advancePositionBySpeed(speedKmh, dt);
+    if (!stepOnWater(dt)) {
+      if (surf) {
+        const step = speedKmh / 3.6 * movePxPerMeter() * dt;
+        pos.x += Math.cos(heading) * step;
+        pos.y += Math.sin(heading) * step;
+      } else advancePositionBySpeed(speedKmh, dt);
+    }
   }
   speedKmh = speed * speedConversion;
   updateFollowCamera(dt);
@@ -10127,7 +10164,7 @@ function formatLapClock(sec) {
 
 function updateRideMeter(speedKmh) {
     const replay = ghostReplay ? ghostReplaySample : null;
-    const shownKmh = replay ? replay.speedKmh : speedKmh;
+    const shownKmh = replay ? replay.speedKmh : rideKmh();
     const shownBank = replay ? replay.leanDeg : bankAngleDeg;
     const label = document.getElementById('lapTimeLabel');
     const clockName = replay ? 'Replay' : sea.surf ? 'Tube time:' : 'Laptime:';
@@ -10147,7 +10184,7 @@ function updateRideMeter(speedKmh) {
       const maxKmh = activeRider.maxSpeed * speedConversion || 1;
       const pct = replay
         ? shownKmh / maxKmh
-        : speed / activeRider.maxSpeed;
+        : shownKmh / maxKmh;
       fill.style.width = `${Math.max(0, Math.min(1, pct)) * 100}%`;
       fill.style.backgroundSize = `${bar.clientWidth}px 100%`;
     }

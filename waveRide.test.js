@@ -31,7 +31,7 @@ function setOut({ h = 3.2, T, u, kmh, deg }) {
       else me.ms = Math.max(0, me.ms + ((at ? -9.81 * at.f[2] : 0) - 0.32 - 0.0058 * me.ms ** 2) * DT);
       st.ax = at ? boardAxes(at.f, at.n) : boardAxes([Math.cos(me.hd), Math.sin(me.hd), 0], [0, 0, 1]);
       const go = me.ride.ride(DT, sea, { x: me.x, y: me.y, heading: me.hd, ms: me.ms, foil: me.ms > 4.2 ? 1 : 0 });
-      me.ms = Math.max(0, me.ms - st.scrub * DT);
+      me.ms = Math.max(0, me.ms + st.drift - st.scrub * DT);
       if (go) Object.assign(me, go);
       else { me.x += Math.cos(me.hd) * me.ms * DT; me.y += Math.sin(me.hd) * me.ms * DT; }
     }
@@ -204,4 +204,37 @@ test('a board moved somewhere else starts there', () => {
   const { x, y } = me;
   me.step();
   assert.ok(Math.hypot(me.x - x, me.y - y) < 1);
+});
+
+// Over a wave toward the sea with the trigger held: the speed over the ground,
+// frame by frame, and what the board says it is.
+function overTheTop(h, kmh, frames = 360) {
+  const me = setOut({ h, T: -9, u: 7.5, kmh, deg: 180 });
+  const hold = kmh / 3.6;
+  const out = [];
+  for (let i = 0; i < frames; i++) {
+    const { x, y } = me;
+    me.step((m, at) => { m.ms = Math.min(Math.max(m.ms, hold), m.ms + ((at ? -9.81 * at.f[2] : 0) + 1.2) * DT); });
+    const st = me.ride.state;
+    out.push({ go: Math.hypot(me.x - x, me.y - y) / DT, over: st.over && Math.hypot(...st.over), mode: st.mode });
+  }
+  return out;
+}
+
+test('nothing jumps where a wave begins or ends', () => {
+  for (const [h, kmh] of [[1.5, 33], [3.2, 33], [3.2, 28], [6, 40]]) {
+    const run = overTheTop(h, kmh);
+    assert.ok(run.some(f => f.mode === 'face') && run.some(f => f.mode === 'off'), `${h} m`);
+    for (let i = 2; i < run.length; i++) {
+      assert.ok(Math.abs(run[i].go - run[i - 1].go) < 0.35, `${h} m, frame ${i}: ${run[i - 1].go} to ${run[i].go} m/s`);
+    }
+  }
+});
+
+test('a board keeps its way over a crest', () => {
+  const run = overTheTop(3.2, 33);
+  const least = Math.min(...run.slice(2).map(f => f.go)) * 3.6;
+  assert.ok(least > 24, `down to ${least} km/h`);
+  // The speed shown is the speed it goes.
+  for (const f of run.slice(2)) if (f.over) assert.ok(Math.abs(f.over - Math.hypot(f.go, 0)) < 0.8, `${f.over} for ${f.go}`);
 });

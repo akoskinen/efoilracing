@@ -214,6 +214,9 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     v: [0, 0, 0], ax: boardAxes([1, 0, 0], [0, 0, 1]), spin: [0, 0, 0],
     t: 0, pop: 0, topM: 0, why: '', wetS: 0,
     last: null, climb: 0, inside: 0,
+    drift: 0,               // m/s the board gained on the water this frame, see ride()
+    over: null,             // the way it goes over the ground, m/s
+    flow: null,
     scrub: 0,               // m/s² the board loses ploughing round a sharp bend
     // What just happened: { kind: 'leave' | 'land' | 'crash' | 'up', hit }.
     event: null
@@ -221,7 +224,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
   const busy = () => s.mode === 'air' || s.mode === 'down';
 
   function reset() {
-    Object.assign(s, { mode: 'off', gap: 0, gapV: 0, last: null, climb: 0, event: null, inside: 0, at: null });
+    Object.assign(s, { mode: 'off', gap: 0, gapV: 0, last: null, climb: 0, event: null, inside: 0, at: null, flow: null, over: null, drift: 0 });
   }
 
   /** Off the water at `v`, turning with `spin`, from where the board is drawn. */
@@ -238,12 +241,17 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     });
   }
 
-  /** Take the board onto the wave under it, if there is one. */
-  function board(sea, x, y) {
+  /**
+   * Take the board onto the wave under it, if there is one. `lateM` is how far
+   * the wave ran since the board was put there: without it, the first step on
+   * the wave threw the board that much forward.
+   */
+  function board(sea, x, y, lateM = 0) {
     const fr = sea.place ? surfFrame(sea.place, sea.waves, x, y) : null;
     if (!fr) return false;
-    const from = roadFrom(surfCut(fr.T), fr.u / fr.h);
-    Object.assign(s, { mode: 'face', px: null, wave: fr.w.i, across: fr.across, back: from.back, road: from.back ? fr.u : from.a * fr.h });
+    const u = fr.u + lateM;
+    const from = roadFrom(surfCut(fr.T), u / fr.h);
+    Object.assign(s, { mode: 'face', px: null, flow: null, wave: fr.w.i, across: fr.across, back: from.back, road: from.back ? u : from.a * fr.h });
     return true;
   }
 
@@ -255,9 +263,11 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
   function ride(dt, sea, o) {
     s.event = null;
     s.scrub = 0;
+    s.drift = 0;
+    s.over = null;
     // Put somewhere else since the last frame: start afresh there.
     if (s.mode === 'face' && s.px != null && Math.hypot(o.x - s.px, o.y - s.py) > 3 * sea.ppm) reset();
-    if (s.mode !== 'face' && !board(sea, o.x, o.y)) return level(dt, sea, o);
+    if (s.mode !== 'face' && !board(sea, o.x, o.y, sea.place ? sea.place.speed * dt : 0)) return level(dt, sea, o);
     const p = sea.place;
     const w = p && sea.waves.find(v => v.i === s.wave);
     let at = w && waveSurface(p, w, s.across, s.road, s.back, o.heading, tune);
@@ -294,6 +304,12 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
       return out;
     }
     s.at = at;
+    // The water runs slower high on the wave, but the board has a weight of its
+    // own and does not slow or speed up with it: what changes is how fast it
+    // goes through the water. A hull lies in the water and goes along.
+    if (s.flow != null) s.drift = clamp(at.ahead * (at.flow - s.flow), -0.4, 0.4) * o.foil;
+    s.flow = at.flow;
+    s.over = add(add(at.f.map(c => c * o.ms), at.up, at.flow), [p.dx, p.dy, 0], p.speed);
 
     // What the foil must hold: gravity across the road, and the road's bend.
     const lift = go * go * at.bend + G * at.n[2];
