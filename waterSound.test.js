@@ -157,7 +157,7 @@ test('the beach is loud by the shore and the swell out at sea, neither on a lake
 });
 
 test('a lip crashes loud and sharp close by, slower and duller but still felt far off', () => {
-  for (const h of [3, 30]) {
+  for (const h of [10, 30]) {
     const near = lipBoom(h, 30);
     const mid = lipBoom(h, 180);
     const far = lipBoom(h, 600);
@@ -176,11 +176,11 @@ test('a lip crashes loud and sharp close by, slower and duller but still felt fa
   assert.ok(next.level < lipBoom(3, 40).level && Math.abs(next.leadS * next.rate - 0.25) < 1e-9);
 });
 
-test('a small wave slaps, only a big one explodes', () => {
-  const loud = h => { const b = lipBoom(h, 30); return b.level * b.punch * 10 ** (-Math.max(0, b.bassDb) / 40); };
-  for (let h = 1; h < 4; h += 0.1) assert.ok(loud(h + 0.1) > loud(h), `louder with height at ${h}`);
-  // 6 dB is half the amplitude.
-  assert.ok(loud(1.8) < loud(2.5) / 2 && loud(1) > loud(2.5) / 8, 'softer, but still there');
-  assert.ok(lipBoom(1, 30).bassDb < -10 && lipBoom(1.8, 30).bassDb < -2, 'no deep boom');
-  assert.ok(lipBoom(1, 30).rumbleS < 1 && lipBoom(3, 30).rumbleS === Infinity, 'no long rumble');
+test('the crash grows with the wave: a slap at 1 m, the whole explosion from 10 m', () => {
+  const db = h => { const b = lipBoom(h, 30); return 20 * Math.log10(b.level * b.punch * 10 ** (-Math.max(0, b.bassDb) / 40)); };
+  for (let h = 1; h < 30; h += 0.1) assert.ok(db(h + 0.1) > db(h) - 1e-9, `louder with height at ${h}`);
+  // Each of the heights Antti named is a step you can hear.
+  assert.ok(db(2) - db(1) > 5 && db(5) - db(2) > 3 && db(10) - db(5) > 2.5);
+  assert.ok(lipBoom(1, 30).bassDb < -10 && lipBoom(5, 30).bassDb > 1, 'the deep boom comes with size');
+  assert.ok(lipBoom(1, 30).rumbleS < 1 && lipBoom(8, 30).rumbleS === Infinity, 'and so does the long rumble');
 });

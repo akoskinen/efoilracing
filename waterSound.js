@@ -80,30 +80,41 @@ export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0, lee 
  * Behind the wave (`shut`, 0..1) only the thud comes through. `part` is 1 for the
  * first crash of a wave and less for the sections that land after it.
  *
- * Under SMALL_M it is no explosion any more (Antti, 23 December 2026): quieter,
- * without the deep boom and the long rumble, down to a slap on a 1 m wave.
+ * It grows with the wave (Antti, 23 December 2026): a short, gentle slap at 1 m,
+ * a little louder at 2 m, louder at 5 m, and from FULL_M the whole explosion with
+ * its deep boom and long rumble. Waves asked for at 10 m come in at 8 to 10.
  */
-const SMALL_M = 2.5;
+const FULL_M = 8;
+// Decibels under the full crash, by wave height in metres.
+const CRASH_DB = [[1, -11], [2, -5], [5, -2.5], [FULL_M, 0]];
+function crashDb(h) {
+  const i = CRASH_DB.findIndex(([m]) => h < m);
+  if (i < 1) return i ? 0 : CRASH_DB[0][1];
+  const [[m0, a], [m1, b]] = [CRASH_DB[i - 1], CRASH_DB[i]];
+  return a + (b - a) * Math.log(h / m0) / Math.log(m1 / m0);
+}
 const BOOM_LEAD_S = 0.25;
 export function lipBoom(h, distM, shut = 0, part = 1) {
   const size = clamp01((h - 3) / 27);
-  const small = clamp01((SMALL_M - h) / (SMALL_M - 1));
+  const small = clamp01(1 - Math.log(Math.max(1, h)) / Math.log(FULL_M));
+  // The sound itself changes later than the loudness, so 5 m still booms.
+  const thin = small * small;
   // 0 within a few wave heights, 1 from 400 m further out.
   const far = clamp01((distM - 25 - 2 * h) / 400);
   // No two sections sound quite the same. They carry less far than the first
   // crash, and hardly through a wave, or the sea behind the break is never calm.
   const more = part < 1;
-  const rate = Math.max(0.8, (1 - 0.2 * far) * (more ? 0.92 + 0.16 * (part * 13.7 % 1) : 1)) * (1 + 0.15 * small);
+  const rate = Math.max(0.8, (1 - 0.2 * far) * (more ? 0.92 + 0.16 * (part * 13.7 % 1) : 1)) * (1 + 0.15 * thin);
   return {
-    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** (more ? 1.2 : 0.6) * (1 - (more ? 0.88 : 0.65) * shut) * part * 10 ** (-0.55 * small * (2 - small)),
+    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** (more ? 1.2 : 0.6) * (1 - (more ? 0.88 : 0.65) * shut) * part * 10 ** (crashDb(h) / 20),
     rate,
-    bassDb: 2 + 4 * size + 2 * far - 14 * small,
-    sharpDb: 5 * (1 - far) * (1 - shut) * (1 - 0.6 * small),
+    bassDb: 2 + 4 * size + 2 * far - 14 * thin,
+    sharpDb: 5 * (1 - far) * (1 - shut) * (1 - 0.6 * thin),
     // How much the hit itself stands out over the rumble after it.
-    punch: 1 + 0.7 * (1 - far) * (1 - shut) * (1 - 0.6 * small),
+    punch: 1 + 0.7 * (1 - far) * (1 - shut) * (1 - 0.6 * thin),
     // How long it rumbles on after the hit, seconds. A section is one hit: the
     // long rumble belongs to the whole wave.
-    rumbleS: more ? 0.7 + 0.6 * part : small > 0 ? 3.2 - 2.4 * small : Infinity,
+    rumbleS: more ? 0.7 + 0.6 * part : small > 0 ? 0.8 / small ** 1.5 : Infinity,
     // Air swallows the high notes on the way.
     cutHz: Math.max(900, 20000 * Math.exp(-distM / 600)) * 0.05 ** (0.8 * shut),
     // The recording starts this long before the hit.
