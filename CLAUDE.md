@@ -229,7 +229,7 @@ Branch `cursor/true-scale`, on top of `cursor/wave-physics`. Details and the aud
 Branch `cursor/ocean-sound`, on top of `cursor/true-scale`. Details are in the roadmap under "Milestone: the sound of the sea".
 
 - Small breakers near a beach, swell where it breaks, a roar for white water and crashes as a lip lands, delayed by the speed of sound to the camera (Antti, 23 December 2026). None of it on lakes. Everything goes by the camera, never the board.
-- The crash is Antti's own recording. Close by it is loud and sharp, at full speed; far off it slows to 0.8x and stays loud enough to be felt (`lipBoom`). The two sea loops are CC0 (`assets/audio/README.md`).
+- The crash is Antti's own recording. Close by it is loud and sharp, at full speed; far off it slows to 0.8x and stays loud enough to be felt (`lipBoom`). Under 2.5 m it is no explosion: quieter, without the deep boom and the long rumble (`SMALL_M`, Antti, 23 December 2026). The two sea loops are CC0 (`assets/audio/README.md`).
 - **It is calm between waves and behind one.** A wave blocks its own noise when its crest cuts the line from the camera to the white water (`wallBetween` in `surf.js`). Do not make the open sea noisy again.
 - After the first crash the lip keeps crashing where a wide piece of the crest lands at once (`lipSections`, from the same `crestJitter` as the picture), over a roar that surges with them and fizzles out at the beach (`surfHeard`).
 

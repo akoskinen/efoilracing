@@ -79,23 +79,31 @@ export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0, lee 
  * heavier, and it stays loud enough to be felt (Antti, 23 December 2026).
  * Behind the wave (`shut`, 0..1) only the thud comes through. `part` is 1 for the
  * first crash of a wave and less for the sections that land after it.
+ *
+ * Under SMALL_M it is no explosion any more (Antti, 23 December 2026): quieter,
+ * without the deep boom and the long rumble, down to a slap on a 1 m wave.
  */
+const SMALL_M = 2.5;
 const BOOM_LEAD_S = 0.25;
 export function lipBoom(h, distM, shut = 0, part = 1) {
   const size = clamp01((h - 3) / 27);
+  const small = clamp01((SMALL_M - h) / (SMALL_M - 1));
   // 0 within a few wave heights, 1 from 400 m further out.
   const far = clamp01((distM - 25 - 2 * h) / 400);
   // No two sections sound quite the same. They carry less far than the first
   // crash, and hardly through a wave, or the sea behind the break is never calm.
   const more = part < 1;
-  const rate = Math.max(0.8, (1 - 0.2 * far) * (more ? 0.92 + 0.16 * (part * 13.7 % 1) : 1));
+  const rate = Math.max(0.8, (1 - 0.2 * far) * (more ? 0.92 + 0.16 * (part * 13.7 % 1) : 1)) * (1 + 0.15 * small);
   return {
-    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** (more ? 1.2 : 0.6) * (1 - (more ? 0.88 : 0.65) * shut) * part,
+    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** (more ? 1.2 : 0.6) * (1 - (more ? 0.88 : 0.65) * shut) * part * 10 ** (-0.55 * small * (2 - small)),
     rate,
-    bassDb: 2 + 4 * size + 2 * far,
-    sharpDb: 5 * (1 - far) * (1 - shut),
+    bassDb: 2 + 4 * size + 2 * far - 14 * small,
+    sharpDb: 5 * (1 - far) * (1 - shut) * (1 - 0.6 * small),
     // How much the hit itself stands out over the rumble after it.
-    punch: 1 + 0.7 * (1 - far) * (1 - shut),
+    punch: 1 + 0.7 * (1 - far) * (1 - shut) * (1 - 0.6 * small),
+    // How long it rumbles on after the hit, seconds. A section is one hit: the
+    // long rumble belongs to the whole wave.
+    rumbleS: more ? 0.7 + 0.6 * part : small > 0 ? 3.2 - 2.4 * small : Infinity,
     // Air swallows the high notes on the way.
     cutHz: Math.max(900, 20000 * Math.exp(-distM / 600)) * 0.05 ** (0.8 * shut),
     // The recording starts this long before the hit.
@@ -339,11 +347,11 @@ function createOcean(ctx, out, fallback) {
     air.frequency.value = b.cutHz;
     const gain = ctx.createGain();
     // The bass is on top, so make room for it.
-    const level = b.level * BOOM_LEVEL * 10 ** (-b.bassDb / 40);
+    const level = b.level * BOOM_LEVEL * 10 ** (-Math.max(0, b.bassDb) / 40);
     gain.gain.setValueAtTime(level * b.punch, at);
     gain.gain.setTargetAtTime(level, at + b.leadS + 0.18, 0.3);
-    // A section is one hit. The long rumble belongs to the whole wave.
-    if (part < 1) gain.gain.setTargetAtTime(0, at + b.leadS + 0.7 + 0.6 * part, 0.45);
+    const ends = b.rumbleS < Infinity;
+    if (ends) gain.gain.setTargetAtTime(0, at + b.leadS + b.rumbleS, 0.45);
     source.connect(bass).connect(sharp).connect(air).connect(gain).connect(limit);
     const one = { source, gain };
     source.onended = () => {
@@ -351,7 +359,7 @@ function createOcean(ctx, out, fallback) {
       ringing = ringing.filter(r => r !== one);
     };
     source.start(at);
-    if (part < 1) source.stop(at + b.leadS + 3.5);
+    if (ends) source.stop(at + b.leadS + b.rumbleS + 2.3);
     ringing.push(one);
   }
 

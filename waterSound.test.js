@@ -175,3 +175,12 @@ test('a lip crashes loud and sharp close by, slower and duller but still felt fa
   const next = lipBoom(3, 40, 0, 0.6);
   assert.ok(next.level < lipBoom(3, 40).level && Math.abs(next.leadS * next.rate - 0.25) < 1e-9);
 });
+
+test('a small wave slaps, only a big one explodes', () => {
+  const loud = h => { const b = lipBoom(h, 30); return b.level * b.punch * 10 ** (-Math.max(0, b.bassDb) / 40); };
+  for (let h = 1; h < 4; h += 0.1) assert.ok(loud(h + 0.1) > loud(h), `louder with height at ${h}`);
+  // 6 dB is half the amplitude.
+  assert.ok(loud(1.8) < loud(2.5) / 2 && loud(1) > loud(2.5) / 8, 'softer, but still there');
+  assert.ok(lipBoom(1, 30).bassDb < -10 && lipBoom(1.8, 30).bassDb < -2, 'no deep boom');
+  assert.ok(lipBoom(1, 30).rumbleS < 1 && lipBoom(3, 30).rumbleS === Infinity, 'no long rumble');
+});
