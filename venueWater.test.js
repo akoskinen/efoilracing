@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fillRings, maskAt, maskWindow, mercator, mercatorPerMetre, waterMask, windowTiles } from './waterMask.js';
 import { HILL_AZ, HILL_RINGS, HILL_ZOOM, earthDrop, hillRadius, hillRing, terrarium } from './hillRing.js';
+import { hillClearM } from './chaseHills.js';
 import { VENUE_REACH_M } from './venueScape.js';
 
 const LAT = 43.78;
@@ -68,6 +69,24 @@ test('a mountain shows and flat land does not', () => {
   assert.equal(south, 0);
   assert.ok(earthDrop(32000) > 50 && earthDrop(32000) < 80);
   assert.equal(HILL_ZOOM, 10);
+});
+
+test('the rider never ends up under a hill', () => {
+  // Every corner of the mesh cell over the rider, and of its neighbours, is
+  // close enough to be flat, wherever the ride goes.
+  for (let away = 0; away <= 20000; away += 50) {
+    let j = 0;
+    while (j < HILL_RINGS - 2 && hillRadius(j + 1) < away) j++;
+    if (away < hillRadius(0)) continue;
+    const half = Math.PI / HILL_AZ;
+    for (const ring of [j, j + 1]) {
+      for (const a of [0, half, 2 * half]) {
+        const r = hillRadius(ring);
+        const d = Math.hypot(r * Math.cos(a) - away, r * Math.sin(a));
+        assert.ok(d < hillClearM(away), `${away} m out, a corner ${Math.round(d)} m away`);
+      }
+    }
+  }
 });
 
 test('every shared track has a shipped venue with its files', () => {

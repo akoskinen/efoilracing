@@ -20,13 +20,17 @@ uniform float u_sp;
 uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
+uniform float u_clear;
 varying vec3 v_rel;
 varying vec2 v_look;
 varying float v_up;
 varying vec2 v_at;
 void main() {
   // Metres here; the projection only cares about directions.
-  vec3 d = a_pos - u_eye;
+  vec3 at = a_pos;
+  // Flat round the rider, or a long ride ends up under a hill (hillClearM).
+  at.z = min(at.z, 0.0) + max(at.z, 0.0) * smoothstep(u_clear, u_clear * 2.2, length(at.xy - u_eye.xy));
+  vec3 d = at - u_eye;
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
   v_rel = d;
@@ -71,6 +75,15 @@ void main() {
   gl_FragColor = vec4(c, u_fade);
 }
 `;
+
+/**
+ * How far round the eye the hills stay flat, for an eye `awayM` from the
+ * middle of the rings. The mesh gets coarser outwards, so it grows: every
+ * corner of the triangles near the rider has to be inside.
+ */
+export function hillClearM(awayM) {
+  return 600 + 0.25 * awayM;
+}
 
 /** Vertices [x, y, z, light, rock] in metres round the venue, and triangle indices, far to near. */
 export function hillMesh(ring) {
@@ -136,7 +149,10 @@ export function createHills(gl, link) {
       }
       const loc = name => gl.getUniformLocation(program, name);
       const at = water.toWorldLatLng(s.lat, s.lng);
-      gl.uniform3f(loc('u_eye'), (camera.eyeX - at.x) / ppm, (camera.eyeY - at.y) / ppm, camera.eyeZ / ppm);
+      const ex = (camera.eyeX - at.x) / ppm;
+      const ey = (camera.eyeY - at.y) / ppm;
+      gl.uniform3f(loc('u_eye'), ex, ey, camera.eyeZ / ppm);
+      gl.uniform1f(loc('u_clear'), hillClearM(Math.hypot(ex, ey)));
       gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
       gl.uniform3fv(loc('u_r3'), camera.r3);
       gl.uniform3fv(loc('u_u3'), camera.u3);
