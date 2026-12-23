@@ -11,7 +11,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, setSoundMuted, onSoundMuted
+  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL
 } from "./waterSound.js";
 import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
@@ -26,7 +26,7 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
 import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
-import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
@@ -71,6 +71,7 @@ const followCam = { tx: 0, ty: 0, scale: 1 };
 // 600 px. index.html lays the HUD out in the corners for it (body.phone).
 const fingerPointer = matchMedia('(pointer: coarse)');
 const ON_PHONE = fingerPointer.matches && Math.min(screen.width, screen.height) < 600;
+if (fingerPointer.matches) setSprayDensity(0.5);
 document.body.classList.toggle('phone', ON_PHONE);
 document.body.classList.toggle('no-fullscreen',
   !document.documentElement.requestFullscreen && !document.documentElement.webkitRequestFullscreen);
@@ -1099,6 +1100,12 @@ function audioDistanceM(x, y) {
   return Math.hypot(cam.eyeX - x, cam.eyeY - y, cam.eyeZ) / pixelsPerMeter();
 }
 
+// How much flying water that eye is in, the rider's or the ghost's.
+function spraySoundLevel() {
+  const cam = viewCamera();
+  return sprayAround(cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
+}
+
 // A recorded lap has no trigger, so its motor is worked out from the speed:
 // more while it gains, off while it drops.
 let replayMotorKmh = 0;
@@ -1208,13 +1215,14 @@ const AudioManager = {
             // How hard the low rail is in the water, as its spray has it.
             rail: (replay?.liftM ?? shownBoardLiftM) >= BOARD_LIFT_M * 0.98
                 ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
+            spray: spraySoundLevel(),
             motor: replay ? replayMotor(dt, replay.speedKmh || 0)
                 : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
         } : null);
         const { wind } = this.sounds;
         const music = this.sounds[this.musicId];
         if (!testingPlayer(wind)) {
-            setStreamLevel(wind, mix.wind);
+            setStreamLevel(wind, mix.wind * WIND_LEVEL);
             if (mix.wind > 0 && !isSoundMuted()) this.ensureWindPlaying();
             else this.pauseWind();
         }
@@ -8024,8 +8032,12 @@ function gameLoop(timestamp) {
   if (rideIntroFrame) setRideHudOpacity(rideIntroFrame.hud);
 
   if (!settleReveal && !rideSimPaused) {
-    if (ghostReplay && !lapActive) {
-      stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+    const replaying = ghostReplay && !lapActive;
+    if (replaying) stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+    update(dt);
+    // After the board has moved, or the water it throws starts a frame's ride
+    // behind the mast.
+    if (replaying) {
       stepGhostSpray(dt);
     } else {
       wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
@@ -8036,7 +8048,6 @@ function gameLoop(timestamp) {
         wakeTrail.shift();
       }
     }
-    update(dt);
   } else if (rideIntroFrame || camFlight) {
     // Leaving a lap pauses the simulation, but the camera must still rise.
     updateFollowCamera(dt);

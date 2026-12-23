@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BOARD_LIFT_KMH, SPEED_CONVERSION } from './riders.js';
 import {
-  createWaterSound, rideMix, washAmount, lapSoundtrack
+  createWaterSound, rideMix, washAmount, lapSoundtrack, windInEars
 } from './waterSound.js';
 
 const mix = (kmh, lift = 0, heightM = 0) => rideMix({ kmh, lift, heightM, maxKmh: 60 });
@@ -21,7 +21,7 @@ test('water builds up to takeoff, then hands off to wind as the hull rises', () 
   assert.equal(mix(20, 1).bed, 0);
   assert.ok(mix(20, 0.5).wind > 0 && mix(20, 0.5).wind < mix(20, 1).wind);
   assert.ok(mix(20, 1).wind < mix(55, 1).wind);
-  assert.equal(mix(80, 1).wind, 1, 'fast replay stays in range');
+  assert.ok(Math.abs(mix(80, 1).wind - 1) < 1e-9, 'fast replay stays in range');
 });
 
 test('both soundtracks follow camera height independently of bird bands', () => {
@@ -122,4 +122,11 @@ test('the rail splashes only while it is in the water, harder with speed and lea
   assert.ok(at({ rail: 1, kmh: 15 }) < at({ rail: 1 }));
   assert.ok(at({ rail: 1, distanceM: 60 }) < at({ rail: 1, distanceM: 12 }));
   assert.equal(at({ rail: 1, distanceM: 120 }), 0);
+});
+
+test('the wind blows in the ears from 30 km/h and keeps growing', () => {
+  for (let k = 16; k <= 62; k++) assert.ok(windInEars(k) > windInEars(k - 1), k);
+  assert.ok(windInEars(16) < 0.25);
+  assert.ok(windInEars(30) > 0.55, 'most of it is there by 30');
+  assert.ok(windInEars(62) > 0.99);
 });

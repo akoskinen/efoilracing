@@ -26,11 +26,23 @@ export const SPLASH_LIFE_S = 1.25;
 // Rail and wing-tip drops leave rings too. Only some of them do: the rail
 // throws as many drops as the mast, and every ring is drawn each frame.
 const SIDE_RING_ODDS = 0.12;
-// The mast slips through clean water: a little feather of spray and hardly a
-// ring. At 2,600 drops a second, a ring each, it left a white contrail
-// (Antti, 23 December 2026).
-const MAST_DROPS_PER_S = 420;
-const MAST_RING_ODDS = 0.025;
+// At full speed the mast throws a dense plume of very fine drops: narrow at
+// the water, a haze near the mast, and it hangs in the air for metres behind
+// (Antti's photo of Kai at full speed, 23 December 2026). The plume is only in
+// the air. A ring for every drop drew a white contrail on the water, so
+// hardly any of them leave one.
+const MAST_DROPS_PER_S = 8000;
+const MAST_RING_ODDS = 0.004;
+const MAST_ON_KMH = 14;
+const MAST_FULL_KMH = 52;
+// With the rail down the mast is nearly all under water.
+const SUNK_DROPS_PER_S = 420;
+// `mist` 2 is that haze: soft puffs that slow down fast and sink slowly.
+const HAZE = 2;
+const HAZE_DRAG = 2.6;
+const HAZE_GRAVITY = 2.2;
+// How close to the drops the eye has to be to hear them.
+const HEAR_M = 6;
 const MARKS_MAX = 6000;
 const MARKS_KEEP = 5000;
 
@@ -39,6 +51,18 @@ export function mastClimb(speedMs) {
   const kmh = Math.max(0, speedMs) * 3.6;
   const t = Math.max(0, Math.min(1, (kmh - SHEET_ON_KMH) / (SHEET_FULL_KMH - SHEET_ON_KMH)));
   return MAST_SHEET_FULL * t;
+}
+
+/** Drops a second off the mast. Slow, it only dribbles. */
+export function mastDrops(speedMs) {
+  const t = (Math.max(0, speedMs) * 3.6 - MAST_ON_KMH) / (MAST_FULL_KMH - MAST_ON_KMH);
+  return MAST_DROPS_PER_S * Math.max(0, Math.min(1, t)) ** 1.4;
+}
+
+// Phones and tablets throw fewer drops.
+let density = 1;
+export function setSprayDensity(k) {
+  density = k;
 }
 
 /** A point on the mast, `u` of the way from the waterline toward the board. */
@@ -83,6 +107,17 @@ function makeCloud() {
 export const spray = makeCloud();
 export const ghostSpray = makeCloud();
 
+// Start droplet `i` some way back in this frame, where the board was then.
+// Born all at once at the board, a frame's drops fly as one puff, and at speed
+// the plume breaks into a row of them.
+function backdate(cloud, i, f) {
+  const t = Math.random() * f.dt;
+  cloud.x[i] += (cloud.vx[i] - f.fx * f.v * f.ppm) * t;
+  cloud.y[i] += (cloud.vy[i] - f.fy * f.v * f.ppm) * t;
+  cloud.z[i] = Math.max(0.001, cloud.z[i] + cloud.vz[i] * t);
+  cloud.age[i] = t;
+}
+
 // Launch `budget` droplets (keeping the fraction for next frame) from a
 // cut in the water at `at`, spread along the heading over `span` metres
 // from `from`. `leftOdds` is the chance a droplet goes off the left side.
@@ -112,12 +147,15 @@ function emit(cloud, budget, f, at) {
     cloud.mist[i] = mist ? 1 : 0;
     cloud.mast[i] = 0;
     cloud.ring[i] = !mist && Math.random() < (at.ringOdds || 0) ? 1 : 0;
+    backdate(cloud, i, f);
   }
   return Math.min(budget, 1);
 }
 
-// Mast sheet: born on the trailing edge, from the waterline up `climb` of
-// the way to the board, leaving along the mast rather than straight up.
+// Mast plume. Most drops leave the cut in the water, low and to either side,
+// and trail off in two thin ribbons. The rest climb the mast and leave its
+// trailing edge, up to `climb` of the way to the board, along the mast rather
+// than straight up. A tenth is haze.
 function emitMast(cloud, budget, f, at) {
   const climb = Math.max(0, Math.min(MAST_SHEET_FULL, at.climb));
   const sideM = at.sideM;
@@ -128,13 +166,17 @@ function emitMast(cloud, budget, f, at) {
   while (budget >= 1 && cloud.count < SPRAY_MAX) {
     budget -= 1;
     const i = cloud.count++;
-    const mist = Math.random() < 0.14;
-    const along = mastSheetOffset(sideM, upM, Math.random() * climb);
+    const kind = Math.random();
+    const mist = kind < 0.1;
+    const low = kind > 0.4;
+    const along = mastSheetOffset(sideM, upM, Math.random() * (low ? Math.min(0.06, climb) : climb));
     const thick = (Math.random() - 0.5) * 0.025;
     const aft = (at.aftM || 0) + Math.random() * 0.02;
-    const fwd = f.v * (0.1 + Math.random() * 0.25);
-    const climbV = 0.6 + Math.random() * 1.4;
-    const out = (Math.random() < 0.5 ? -1 : 1) * f.v * (0.015 + Math.random() * 0.04);
+    const fwd = f.v * (0.03 + Math.random() * 0.27);
+    // Most stay low and a few fly high.
+    const push = Math.min(1, 0.35 + f.v / 18);
+    const climbV = (0.5 + 2.1 * Math.random() ** (low ? 1.8 : 1)) * push;
+    const out = (Math.random() < 0.5 ? -1 : 1) * f.v * (0.008 + Math.random() * 0.036);
     const lateral = along.lateral + thick;
     cloud.x[i] = at.x + (f.rx * lateral - f.fx * aft) * f.ppm;
     cloud.y[i] = at.y + (f.ry * lateral - f.fy * aft) * f.ppm;
@@ -143,11 +185,12 @@ function emitMast(cloud, budget, f, at) {
     cloud.vy[i] = (f.fy * fwd + f.ry * (climbV * ux + out)) * f.ppm;
     cloud.vz[i] = (mist ? climbV * 0.55 : climbV) * uz;
     cloud.age[i] = 0;
-    cloud.life[i] = MAST_LIFE_S;
-    cloud.size[i] = mist ? 0.04 + Math.random() * 0.06 : 0.01 + Math.random() * 0.014;
-    cloud.mist[i] = mist ? 1 : 0;
-    cloud.mast[i] = 1;
-    cloud.ring[i] = Math.random() < MAST_RING_ODDS ? 1 : 0;
+    cloud.life[i] = mist ? 0.45 + Math.random() * 0.6 : MAST_LIFE_S;
+    cloud.size[i] = mist ? 0.06 + Math.random() * 0.12 : 0.004 + 0.013 * Math.random() ** 3;
+    cloud.mist[i] = mist ? HAZE : 0;
+    cloud.mast[i] = mist ? 0 : 1;
+    cloud.ring[i] = !mist && Math.random() < MAST_RING_ODDS ? 1 : 0;
+    backdate(cloud, i, f);
   }
   return Math.min(budget, 1);
 }
@@ -201,6 +244,7 @@ function stepCloud(cloud, dt, src) {
   cloud.boardVy = fy * v * ppm;
 
   const drag = Math.exp(-DRAG * step);
+  const hazeDrag = Math.exp(-HAZE_DRAG * step);
   if (step > 0 && cloud.marks.length) {
     const marks = cloud.marks;
     let keep = 0;
@@ -214,9 +258,10 @@ function stepCloud(cloud, dt, src) {
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = cloud.count - 1; i >= 0; i--) {
     cloud.age[i] += step;
-    cloud.vz[i] -= GRAVITY * step;
-    cloud.vx[i] *= drag;
-    cloud.vy[i] *= drag;
+    const haze = cloud.mist[i] === HAZE;
+    cloud.vz[i] -= (haze ? HAZE_GRAVITY : GRAVITY) * step;
+    cloud.vx[i] *= haze ? hazeDrag : drag;
+    cloud.vy[i] *= haze ? hazeDrag : drag;
     cloud.x[i] += cloud.vx[i] * step;
     cloud.y[i] += cloud.vy[i] * step;
     cloud.z[i] += cloud.vz[i] * step;
@@ -228,7 +273,7 @@ function stepCloud(cloud, dt, src) {
   // Spray starts once the board is flying and fills in towards top speed.
   const kmh = v * 3.6;
   const speedUp = Math.max(0, Math.min(1, (kmh - 14) / 30));
-  const frame = { fx, fy, rx, ry, v, ppm };
+  const frame = { fx, fy, rx, ry, v, ppm, dt: step };
   const lean = src.rollRad || 0;
   const foil = Math.max(0, src.foil);
   // The rail goes first, so a full sheet is not crowded out by the mast.
@@ -247,7 +292,7 @@ function stepCloud(cloud, dt, src) {
   }
   const mast = src.mast;
   if (mast && mast.upM > 0.02) {
-    cloud.carry = emitMast(cloud, cloud.carry + speedUp * foil * MAST_DROPS_PER_S * step, frame, {
+    cloud.carry = emitMast(cloud, cloud.carry + mastDrops(v) * density * foil * step, frame, {
       x: src.x, y: src.y,
       sideM: mast.sideM || 0,
       upM: mast.upM,
@@ -255,7 +300,7 @@ function stepCloud(cloud, dt, src) {
       aftM: mast.aftM || 0
     });
   } else {
-    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * MAST_DROPS_PER_S * step, frame, {
+    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * SUNK_DROPS_PER_S * step, frame, {
       x: src.x, y: src.y,
       from: -src.chordM, span: src.chordM * 1.4,
       leftOdds: 0.5 + Math.sin(lean) * 0.35,
@@ -296,6 +341,30 @@ export function stepSpray(dt, src) {
 
 export function stepGhostSpray(dt, src) {
   stepCloud(ghostSpray, dt, src);
+}
+
+/**
+ * How deep an eye is in the flying water, 0 to 1: near 1 right in the plume,
+ * 0 from HEAR_M away. x and y in world pixels, `z` in metres.
+ */
+export function sprayAround(x, y, z) {
+  let sum = 0;
+  const far = HEAR_M * HEAR_M;
+  for (const cloud of [spray, ghostSpray]) {
+    const { ppm, bounds: b } = cloud;
+    if (!b || cloud.frozen) continue;
+    const reach = HEAR_M * ppm;
+    if (x < b.minX - reach || x > b.maxX + reach || y < b.minY - reach || y > b.maxY + reach) continue;
+    // Every fourth drop is plenty.
+    for (let i = 0; i < cloud.count; i += 4) {
+      const dx = (cloud.x[i] - x) / ppm;
+      const dy = (cloud.y[i] - y) / ppm;
+      const dz = cloud.z[i] - z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < far) sum += 1 / (1 + d2) - 1 / (1 + far);
+    }
+  }
+  return 1 - Math.exp(-sum * 4 / (600 * density));
 }
 
 function clearCloud(cloud) {

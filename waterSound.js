@@ -9,6 +9,9 @@ const MASTER_LEVEL = 0.24;
 const HULL_LEVEL = 0.46;
 const WASH_BOOST = 1.35;
 const RAIL_LEVEL = 0.24;
+const SPRAY_LEVEL = 0.26;
+// The wind recording is quiet, so it plays above its own level.
+export const WIND_LEVEL = 1.9;
 const MUTE_KEY = 'efoil_sound';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -34,16 +37,24 @@ export function railSplash(rail, kmh, distanceM = 0) {
   return rail / 1.75 * clamp01((kmh - 4) / 30) * Math.min(1, 12 / Math.max(1, distanceM)) ** 0.7 * clamp01(1 - (distanceM - 20) / 80);
 }
 
+/** Wind in the ears, 0..1: light just off the water, blowing from 30 km/h, still growing after. */
+export function windInEars(kmh) {
+  const t = clamp01((kmh - 15) / 18);
+  return 0.18 + 0.47 * t * t * (3 - 2 * t) + 0.35 * clamp01((kmh - 30) / 32);
+}
+
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, maxKmh, lift, heightM, rail = 0, distanceM = 0 }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, lift, heightM, rail = 0, spray = 0, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
   return {
     bed: (0.32 + 0.68 * push + 0.16 * wake) * (1 - foil),
     wash: 0.55 * push + 0.7 * wake,
-    wind: foil * clamp01(kmh / Math.max(1, maxKmh)) ** 0.7,
+    wind: foil * windInEars(kmh),
     rail: railSplash(rail, kmh, distanceM),
+    // The camera among the drops off the mast (sprayAround in chaseSpray.js).
+    spray: clamp01(spray),
     music: musicLevel(heightM),
     calls: heightM >= 80 ? 'hawk' : heightM > 60 ? 'birds' : null
   };
@@ -119,23 +130,26 @@ function createBirdCalls(ctx, out, buffer) {
 
 // The hull recording again, played faster and brighter from two random places
 // at once, so slow lapping turns into quick, dense splashing. The sources run
-// only while the rail is down. The first touch lands a little harder.
-function createRailSplash(ctx, out, buffer) {
+// only while there is a splash to hear. The rail's first touch lands a little
+// harder. Spray round the camera is the same water, faster still and thinner.
+const RAIL_SPLASH = { full: RAIL_LEVEL, rates: [1.25, 1.6], thinHz: 320, hit: 1.7, rise: 0.025, from: 0 };
+const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [1.55, 2.05], thinHz: 480, hit: 1, rise: 0.1, from: 0.04 };
+function createSplash(ctx, out, buffer, { full, rates, thinHz, hit, rise, from }) {
   let playing = null;
   let last = 0;
   return function step(level, at) {
-    if (level > 0 && !playing) {
+    if (level > from && !playing) {
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0, at);
       const thin = ctx.createBiquadFilter();
       thin.type = 'highpass';
-      thin.frequency.value = 320;
+      thin.frequency.value = thinHz;
       const bright = ctx.createBiquadFilter();
       bright.type = 'highshelf';
       bright.frequency.value = 2200;
       bright.gain.value = 4;
       thin.connect(bright).connect(gain).connect(out);
-      const sources = [1.25, 1.6].map(rate => {
+      const sources = rates.map(rate => {
         const source = ctx.createBufferSource();
         source.buffer = buffer;
         source.loop = true;
@@ -148,17 +162,17 @@ function createRailSplash(ctx, out, buffer) {
       });
       sources[0].onended = () => gain.disconnect();
       playing = { gain: gain.gain, sources };
-      playing.gain.setTargetAtTime(level * RAIL_LEVEL * 1.7, at, 0.025);
-      playing.gain.setTargetAtTime(level * RAIL_LEVEL, at + 0.16, 0.14);
+      playing.gain.setTargetAtTime(level * full * hit, at, rise);
+      playing.gain.setTargetAtTime(level * full, at + 0.16, 0.14);
       last = level;
-    } else if (playing && level <= 0) {
+    } else if (playing && level <= from / 4) {
       playing.gain.cancelScheduledValues(at);
       playing.gain.setTargetAtTime(0, at, 0.16);
       for (const source of playing.sources) source.stop(at + 1.1);
       playing = null;
       last = 0;
     } else if (playing && Math.abs(level - last) > 0.02) {
-      playing.gain.setTargetAtTime(level * RAIL_LEVEL, at, 0.08);
+      playing.gain.setTargetAtTime(level * full, at, 0.08);
       last = level;
     }
   };
@@ -176,7 +190,8 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   ]);
   if (!lake && !hull && !calls) return null;
   const stepCalls = calls && createBirdCalls(ctx, out, calls);
-  const stepRail = hull && createRailSplash(ctx, out, hull.buffer);
+  const stepRail = hull && createSplash(ctx, out, hull.buffer, RAIL_SPLASH);
+  const stepSpray = hull && createSplash(ctx, out, hull.buffer, SPRAY_SPLASH);
 
   const master = ctx.createGain();
   master.gain.value = 0;
@@ -193,9 +208,10 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, rail = 0, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, spray = 0, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
       stepRail?.(rail, at);
+      stepSpray?.(spray, at);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);
@@ -209,6 +225,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
     stop() {
       stepCalls?.(null, ctx.currentTime);
       stepRail?.(0, ctx.currentTime);
+      stepSpray?.(0, ctx.currentTime);
       lake?.stop();
       hull?.stop();
       master.disconnect();
@@ -291,11 +308,11 @@ export function setStreamLevel(audio, level) {
   if (gain) {
     if (gain.gain.value !== Math.fround(level)) gain.gain.value = level;
   } else {
-    audio.volume = level;
+    audio.volume = Math.min(1, level);
   }
 }
 
-const silent = { bed: 0, wash: 0, rail: 0, wind: 0, music: 0, calls: null };
+const silent = { bed: 0, wash: 0, rail: 0, spray: 0, wind: 0, music: 0, calls: null };
 
 /** Pass null on the globe, under a dialog or while paused. */
 export function stepRideSound(dt, ride) {

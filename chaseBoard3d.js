@@ -23,6 +23,8 @@ const MODEL_M = 0.5;
 // Streaks show how far a droplet moves against the board in this long, so
 // the camera riding along sees them smear back from the mast.
 const STREAK_S = 0.028;
+// The mast's plume is thousands of fine drops. Long streaks turn it to hair.
+const MAST_STREAK_S = 0.005;
 
 let gl = null;
 let failed = false;
@@ -425,8 +427,9 @@ void main() {
   float px = aSize * uPx / max(1.0, -mv.z);
   gl_PointSize = clamp(px, 1.15, 48.0);
   // A drop smaller than a pixel stays a speck. Fading it all the way out
-  // made the sheet vanish while it was still above the water.
-  vAlpha = aAlpha * clamp(px, 0.7, 1.0);
+  // made the sheet vanish while it was still above the water. Not too bright
+  // either: from high up, the mast's thousands of specks are a white line.
+  vAlpha = aAlpha * clamp(px, 0.38, 1.0);
 }`;
 const DROP_FRAGMENT = `
 uniform vec3 uTint;
@@ -528,24 +531,28 @@ function syncCloud(fx, cloud) {
     const y = -cloud.y[i];
     const z = cloud.z[i] * ppm;
     const fade = sprayFade(cloud.age[i], cloud.life[i], cloud.mast[i] === 1);
-    const mist = cloud.mist[i] === 1;
+    const mist = cloud.mist[i] > 0;
+    const streak = cloud.mast[i] === 1 ? MAST_STREAK_S : STREAK_S;
     p[i * 3] = x;
     p[i * 3 + 1] = y;
     p[i * 3 + 2] = z;
     s[i] = cloud.size[i] * ppm;
-    a[i] = (mist ? 0.2 : 0.9) * fade;
+    a[i] = (mist ? (cloud.mist[i] === 2 ? 0.15 : 0.2) : 0.9) * fade;
     const live = !cloud.frozen;
     lp[i * 6] = x;
     lp[i * 6 + 1] = y;
     lp[i * 6 + 2] = z;
-    lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * STREAK_S : 0);
-    lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * STREAK_S : 0);
-    lp[i * 6 + 5] = live ? Math.max(0, z - cloud.vz[i] * ppm * STREAK_S) : z;
+    lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * streak : 0);
+    lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * streak : 0);
+    lp[i * 6 + 5] = live ? Math.max(0, z - cloud.vz[i] * ppm * streak) : z;
     la[i * 2] = live && !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }
   for (const attr of [fx.dropPos, fx.dropSize, fx.dropAlpha, fx.streakPos, fx.streakAlpha]) {
-    attr.needsUpdate = true;
+    // Send only the drops in the air, not the whole buffer.
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, n * attr.itemSize * (attr === fx.streakPos || attr === fx.streakAlpha ? 2 : 1));
+    attr.needsUpdate = n > 0;
   }
   fx.drops.geometry.setDrawRange(0, n);
   fx.streaks.geometry.setDrawRange(0, n * 2);
