@@ -75,9 +75,9 @@ vec4 reefSee(vec3 at, vec3 ray) {
 }
 `;
 
-/** The bottom as one repeating tile: colour, and the bright net in alpha. */
-export function reefTile(n = TILE_N) {
-  let seed = 23;
+/** Noise and cells that repeat without a seam, for tiles made at start-up. */
+export function tileKit(seed0) {
+  let seed = seed0;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const lattice = c => Float32Array.from({ length: c * c }, rnd);
   const noise = (g, c, x, y) => {
@@ -111,6 +111,12 @@ export function reefTile(n = TILE_N) {
     }
     return hit;
   };
+  return { lattice, noise, cells, nearest };
+}
+
+/** The bottom as one repeating tile: colour, and the bright net in alpha. */
+export function reefTile(n = TILE_N) {
+  const { lattice, noise, cells, nearest } = tileKit(23);
   const octaves = [4, 8, 16, 32].map(c => [lattice(c), c]);
   const fine = lattice(64);
   const heads = cells(20);

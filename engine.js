@@ -1033,7 +1033,8 @@ function stepSea(dt) {
   const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0);
   sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
-  const want = seaHeight(r.x, r.y) * ppm;
+  stepWingSea(dt);
+  const want = (seaHeight(r.x, r.y) + wingOffWater(r.x, r.y)) * ppm;
   const eased = sea.liftPx + (want - sea.liftPx) * (1 - Math.exp(-dt / SEA_LIFT_TAU));
   const least = (seaHeight(cam.eyeX, cam.eyeY)
     + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
@@ -1046,6 +1047,59 @@ function seaHeight(x, y) {
   return (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0) + (surf ? surf.h : 0);
 }
 const surfHit = {};
+
+// The wing flies under the surface, so the board follows the wave and not
+// the lumps on it (Antti, 23 December 2026). This is the level it flies by,
+// metres, and how that level tilts ahead and to the right.
+const wingSea = { on: false, level: 0, rate: 0, ahead: 0, side: 0 };
+// The wing feels about this much water round it, and answers this fast.
+const WING_FEELS_M = 0.9;
+const WING_ANSWER_S = 0.14;
+const WING_TILT_S = 0.22;
+const WING_FREE_M = 0.3;
+
+function wingLevelAt(x, y) {
+  const w = surfAt(sea.surf.place, sea.surf.waves, x, y, surfHit, true);
+  return (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0) + (w ? w.h : 0);
+}
+
+function stepWingSea(dt) {
+  if (!sea.surf || !(sea.up > 0)) { wingSea.on = false; return; }
+  const e = WING_FEELS_M * sea.ppm;
+  const c = Math.cos(heading) * e;
+  const n = Math.sin(heading) * e;
+  const fore = wingLevelAt(pos.x + c, pos.y + n);
+  const aft = wingLevelAt(pos.x - c, pos.y - n);
+  const right = wingLevelAt(pos.x - n, pos.y + c);
+  const left = wingLevelAt(pos.x + n, pos.y - c);
+  const want = wingLevelAt(pos.x, pos.y) / 3 + (fore + aft + right + left) / 6;
+  const ahead = (fore - aft) / (2 * WING_FEELS_M);
+  const side = (right - left) / (2 * WING_FEELS_M);
+  if (!wingSea.on || Math.abs(want - wingSea.level) > 2.5) {
+    Object.assign(wingSea, { on: true, level: want, rate: 0, ahead, side });
+    return;
+  }
+  if (!(dt > 0)) return;
+  // Follows a steady climb without trailing it, and rounds off every jolt.
+  const keep = Math.exp(-dt / WING_ANSWER_S);
+  const guess = wingSea.level + wingSea.rate * dt;
+  const off = want - guess;
+  wingSea.level = guess + off * (1 - keep * keep);
+  wingSea.rate += off * (1 - keep) ** 2 / dt;
+  const tilt = 1 - Math.exp(-dt / WING_TILT_S);
+  wingSea.ahead += (ahead - wingSea.ahead) * tilt;
+  wingSea.side += (side - wingSea.side) * tilt;
+}
+
+/** How far the rider's board flies above or below the water right under it, metres. */
+function wingOffWater(x, y) {
+  if (!wingSea.on || ghostReplaySample) return 0;
+  // Over the biggest lumps it gives way a little, or the wing would come out.
+  const raw = wingSea.level - seaHeight(x, y);
+  const over = Math.max(0, Math.abs(raw) - WING_FREE_M);
+  const off = Math.sign(raw) * (Math.abs(raw) - over + 0.15 * Math.tanh(over / 0.15));
+  return off * Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+}
 
 // ?surf=5 makes the waves at a surf spot 5 m.
 const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
@@ -1060,11 +1114,11 @@ const SURF_STEP_M = 0.4;
 function surfUnder(x, y) {
   if (!sea.surf || !sea.surf.waves.length) return null;
   const { place: p, waves } = sea.surf;
-  const here = surfAt(p, waves, x, y, {});
+  const here = surfAt(p, waves, x, y, {}, true);
   if (!here) return null;
   const e = SURF_STEP_M * p.ppm;
   const rise = (dx, dy) => {
-    const n = surfAt(p, waves, x + dx * e, y + dy * e, surfHit);
+    const n = surfAt(p, waves, x + dx * e, y + dy * e, surfHit, true);
     return ((n ? n.h : 0) - here.h) / SURF_STEP_M;
   };
   const lim = v => Math.max(-SURF_STEEPEST, Math.min(SURF_STEEPEST, v));
@@ -4051,7 +4105,7 @@ const RIDE_TOUCH_FULL_M = 0.1;
 
 // At a surf spot. `cam` is how much the camera has moved in for the wave,
 // `side` which way along the crest it is peeling from the board.
-const surfRide = { cam: 0, look: 0, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
+const surfRide = { cam: 0, deep: 0, look: 0, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
 const SURF_CAM_TAU = 0.5;
 
 function stepSurfRide(dt) {
@@ -4075,6 +4129,8 @@ function stepSurfRide(dt) {
   const ease = 1 - Math.exp(-dt / SURF_CAM_TAU);
   surfRide.cam += (Math.max(riding, hidden) - surfRide.cam) * ease;
   surfRide.look += (riding - surfRide.look) * ease;
+  // Far back in the tube the walls close in, and the camera with them.
+  surfRide.deep += ((w && w.cover > 0.3 ? smooth01(0.7, 1.6, w.T) : 0) - surfRide.deep) * ease;
   surfRide.cover = w ? w.cover : 0;
   // Seconds in the tube, on this wave. The next one starts from nothing.
   if (surfRide.cover > 0.3 && speed * speedConversion > 10) {
@@ -4989,10 +5045,11 @@ function syncCameraPanel() {
 // On a breaking wave the camera comes in low behind the board and looks
 // down the line, so it fits in the tube.
 const SURF_CAM = Object.freeze({ heightM: 1.35, behindM: 5.2, lookDownDeg: 8 });
+const SURF_CAM_DEEP_M = 3.3;
 function surfPose(pose) {
   const k = padChase || ghostReplaySample ? 0 : surfRide.cam;
   if (!(k > 0.001)) return pose;
-  const c = SURF_CAM;
+  const c = { ...SURF_CAM, behindM: SURF_CAM.behindM + (SURF_CAM_DEEP_M - SURF_CAM.behindM) * surfRide.deep };
   const near = chaseFraming(0, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, {
     slowKmh: 10, fastKmh: 45, slowHeightM: c.heightM, slowBehindM: c.behindM, slowLookDownDeg: c.lookDownDeg,
     fastHeightM: c.heightM, fastBehindM: c.behindM, fastLookDownDeg: c.lookDownDeg
@@ -7805,13 +7862,15 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
   // The mast stands square to the water, so on a wave face the board leans
   // out from it. Behind the lip it shows faintly through the water.
   const wave = surfUnder(x, y);
+  const own = !ghost && wingSea.on && !ghostReplaySample;
+  const off = own ? wingOffWater(x, y) : 0;
   let waveRoll = 0;
   let through = 1;
   if (wave) {
     const p = sea.surf.place;
     const c = Math.cos(heading);
     const n = Math.sin(heading);
-    waveRoll = -0.7 * Math.atan(wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
+    waveRoll = -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
     through = surfHides(x, y, wave) ? 0.3 : 1;
   }
   const mesh = drawChaseBoards(ctx, viewCamera(), [{
@@ -7820,9 +7879,9 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     heading,
     roll: stance.rollRad + waveRoll,
     // A foil flies along the face of a wave, so the board tilts with it.
-    pitch: pitchRad + (sea.up > 0 ? Math.atan(seaSlope(x, y, heading)) : 0),
+    pitch: pitchRad + (own ? Math.atan(wingSea.ahead) : sea.up > 0 ? Math.atan(seaSlope(x, y, heading)) : 0),
     wingSideM: stance.deckSideM - MAST_M * sin,
-    wingZM: stance.deckM - MAST_M * cos,
+    wingZM: stance.deckM - MAST_M * cos + off,
     alpha: (ghost ? 0.72 : 1) * through,
     ghost: !!ghost,
     spray: showSpray == null ? !ghost : !!showSpray
@@ -7830,7 +7889,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
   if (mesh) {
     if (!ghost) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      drawBoardShadow(deck.x, deck.y, heading, stance.deckM);
+      drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
     }
   } else {
     drawBoardOnWater(

@@ -91,3 +91,20 @@ test('the crest drawn is the crest ridden: the same sums in both', () => {
   const seed = [1.37, 6.2832];
   for (const v of nums(js)) if (!seed.includes(v)) assert.ok(nums(gl).includes(v), `${v} is missing in the shader`);
 });
+
+test('a wing under the surface does not feel the lumps on the crest', () => {
+  const p = place();
+  const waves = waveAt(p, 6);
+  const w = waves.reduce((a, b) => (Math.abs(b.t - 6) < Math.abs(a.t - 6) ? b : a));
+  const jolt = deep => {
+    const h = [];
+    for (let s = 45; s <= 70; s += 0.25) {
+      const a = p.speed * w.t - s * s / 1400 + 0.3;
+      h.push(surfAt(p, waves, p.x + (p.dx * a - p.dy * s) * PPM, p.y + (p.dy * a + p.dx * s) * PPM, {}, deep).h);
+    }
+    let sum = 0;
+    for (let i = 1; i < h.length - 1; i++) sum += Math.abs(h[i + 1] - 2 * h[i] + h[i - 1]);
+    return sum;
+  };
+  assert.ok(jolt(true) < jolt(false) / 4, `${jolt(true)} against ${jolt(false)}`);
+});
