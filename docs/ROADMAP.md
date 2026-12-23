@@ -227,9 +227,9 @@ Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `ocea
 
 - **Beach and swell.** Two loops, set by `oceanMix`: the beach fades with the eye's distance from the shore (`shoreDistance` in `venueScape.js`), the swell grows with its height and with how much of it gets in. Both fade from 60 m to 400 m of eye height. They load the first time the sea can be heard, so a lake never downloads them.
 - **White water.** The roar is the swell recording slowed down, slower and louder for a big wave. The old hull recording is the fallback.
-- **The boom.** `surfLandings` in `surf.js` says when and where each lip first hits the water. The sound leaves then and is heard when it has covered the distance to the eye at 343 m/s, measured afresh every frame, so riding away from it makes it later. The hit sits 0.25 s into the recording, after the rush of the falling lip, so it starts that much early. Measured: on time to 0.01 s from 33 m and 226 m. `lipBoom` makes a 30 m wave slower, deeper and louder than a 3 m one, and air dulls it with distance.
+- **The boom.** `surfLandings` in `surf.js` says when and where each lip first hits the water. The sound leaves then and is heard when it has covered the distance to the eye at 343 m/s, measured afresh every frame, so riding away from it makes it later. The hit sits 0.25 s into the recording, after the rush of the falling lip, so it starts that much early. Measured: on time to 0.01 s from 33 m and 226 m. `lipBoom`: close by the crash plays as recorded, with the hit standing out; from 400 m further off it plays at 0.8x, duller and heavier but still loud. A bigger wave is louder and deeper. A soft ceiling (`BOOM_TOP`) keeps it from clipping.
 - The boom stops with M, on the globe and in a pause.
-- The recordings are not in git (see `assets/audio/README.md`). Settle that before publishing.
+- The beach and swell loops are not in git (see `assets/audio/README.md`). Settle that before publishing. The crash is Antti's own and is in.
 
 ## Milestone: one true scale (23 December 2026)
 

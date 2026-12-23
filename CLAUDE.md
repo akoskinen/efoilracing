@@ -229,7 +229,8 @@ Branch `cursor/true-scale`, on top of `cursor/wave-physics`. Details and the aud
 Branch `cursor/ocean-sound`, on top of `cursor/true-scale`. Details are in the roadmap under "Milestone: the sound of the sea".
 
 - Small breakers near a beach, the open swell further out, a roar for white water and a boom when a lip lands, delayed by the speed of sound to the camera (Antti, 23 December 2026). None of it on lakes.
-- **The three recordings are not in git.** The repository is public, and their licences do not allow handing out the files. They are only on Antti's Mac, in `assets/audio/ocean/` (ignored by git). Do not commit them, and do not merge this as "done" for the live site before the rights are settled or CC0 recordings replace them. See `assets/audio/README.md`.
+- The crash is Antti's own recording. Close by it is loud and sharp, at full speed; far off it slows to 0.8x and stays loud enough to be felt (`lipBoom`, Antti, 23 December 2026).
+- **The two sea loops are not in git.** The repository is public, and Apple's licence does not allow handing out the files. They are only on Antti's Mac, in `assets/audio/ocean/` (ignored by git). Do not commit them, and do not merge this as "done" for the live site before the rights are settled or CC0 recordings replace them. See `assets/audio/README.md`.
 
 ## Next: commentary
 

@@ -67,19 +67,27 @@ export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0 }) {
   };
 }
 
-/** A lip `h` metres high hitting the water `distM` away: how loud, how deep, how dull. */
+/**
+ * A lip `h` metres high hitting the water `distM` away. Close by it is loud and
+ * sharp, as recorded. Far off it plays slower, down to 0.8, which makes it
+ * heavier, and it stays loud enough to be felt (Antti, 23 December 2026).
+ */
 export const SOUND_MS = 343;
 const BOOM_LEAD_S = 0.25;
 export function lipBoom(h, distM) {
   const size = clamp01((h - 3) / 27);
-  // A bigger wave falls slower, so it sounds slower.
-  const rate = 1.05 - 0.45 * size;
+  // 0 within a few wave heights, 1 from 400 m further out.
+  const far = clamp01((distM - 25 - 2 * h) / 400);
+  const rate = 1 - 0.2 * far;
   return {
-    level: clamp01(h / 30) ** 0.45 * Math.min(1, (25 + 6 * h) / Math.max(1, distM)) ** 0.9,
+    level: clamp01(h / 30) ** 0.3 * Math.min(1, (60 + 8 * h) / Math.max(1, distM)) ** 0.6,
     rate,
-    bassDb: 2 + 6 * size,
+    bassDb: 2 + 4 * size + 2 * far,
+    sharpDb: 5 * (1 - far),
+    // How much the hit itself stands out over the rumble after it.
+    punch: 1 + 0.7 * (1 - far),
     // Air swallows the high notes on the way.
-    cutHz: Math.max(400, 16000 * Math.exp(-distM / 450)),
+    cutHz: Math.max(900, 20000 * Math.exp(-distM / 600)),
     // The recording starts this long before the hit.
     leadS: BOOM_LEAD_S / rate
   };
@@ -248,7 +256,9 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, ri
 // `fallback` plays the roar when the recordings are missing.
 const BEACH_LEVEL = 0.17;
 const SWELL_LEVEL = 0.34;
-const BOOM_LEVEL = 0.45;
+const BOOM_LEVEL = 0.74;
+// The loudest a crash can get. It bends into this instead of clipping.
+const BOOM_TOP = 0.92;
 function createOcean(ctx, out, fallback) {
   const layers = { beach: null, swell: null };
   let roar = null;
@@ -273,11 +283,20 @@ function createOcean(ctx, out, fallback) {
     if (!limit) {
       // Holds the first hit down a little so the rumble after it is as big.
       limit = ctx.createDynamicsCompressor();
-      limit.threshold.value = -14;
-      limit.ratio.value = 4;
+      limit.threshold.value = -10;
+      limit.ratio.value = 3;
       limit.attack.value = 0.012;
       limit.release.value = 0.35;
-      limit.connect(out);
+      const top = ctx.createWaveShaper();
+      // Straight up to 0.6, then bending over. The curve covers -1..1 and holds beyond.
+      top.curve = Float32Array.from({ length: 1025 }, (_, i) => {
+        const v = Math.abs(i / 512 - 1) * 2;
+        const y = v < 0.6 ? v : 0.6 + (BOOM_TOP - 0.6) * Math.tanh((v - 0.6) / (BOOM_TOP - 0.6));
+        return Math.sign(i - 512) * y;
+      });
+      const half = ctx.createGain();
+      half.gain.value = 0.5;
+      limit.connect(half).connect(top).connect(out);
     }
     const source = ctx.createBufferSource();
     source.buffer = boom;
@@ -286,13 +305,19 @@ function createOcean(ctx, out, fallback) {
     bass.type = 'lowshelf';
     bass.frequency.value = 110;
     bass.gain.value = b.bassDb;
+    const sharp = ctx.createBiquadFilter();
+    sharp.type = 'highshelf';
+    sharp.frequency.value = 2500;
+    sharp.gain.value = b.sharpDb;
     const air = ctx.createBiquadFilter();
     air.type = 'lowpass';
     air.frequency.value = b.cutHz;
     const gain = ctx.createGain();
     // The bass is on top, so make room for it.
-    gain.gain.value = b.level * BOOM_LEVEL * 10 ** (-b.bassDb / 40);
-    source.connect(bass).connect(air).connect(gain).connect(limit);
+    const level = b.level * BOOM_LEVEL * 10 ** (-b.bassDb / 40);
+    gain.gain.setValueAtTime(level * b.punch, at);
+    gain.gain.setTargetAtTime(level, at + b.leadS + 0.18, 0.3);
+    source.connect(bass).connect(sharp).connect(air).connect(gain).connect(limit);
     const one = { source, gain };
     source.onended = () => {
       gain.disconnect();
@@ -331,6 +356,7 @@ function createOcean(ctx, out, fallback) {
       // On the globe or in a pause nothing goes on rumbling.
       if (hush && ringing.length) {
         for (const r of ringing) {
+          r.gain.gain.cancelScheduledValues(at);
           r.gain.gain.setTargetAtTime(0, at, 0.08);
           r.source.stop(at + 0.5);
         }

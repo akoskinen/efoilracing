@@ -154,13 +154,19 @@ test('the beach is loud by the shore and the swell out at sea, neither on a lake
   assert.equal(rideMix({ kmh: 20, lift: 1, heightM: 3 }).ocean, null);
 });
 
-test('a bigger lip booms louder and deeper, and distance dulls it', () => {
-  const small = lipBoom(3, 40);
-  const big = lipBoom(30, 40);
-  assert.ok(big.level > small.level * 1.5);
-  assert.ok(big.rate < small.rate && big.bassDb > small.bassDb);
-  const far = lipBoom(30, 900);
-  assert.ok(far.level < big.level && far.cutHz < big.cutHz / 3);
-  assert.ok(Math.abs(big.leadS * big.rate - 0.25) < 1e-9);
+test('a lip crashes loud and sharp close by, slower and duller but still felt far off', () => {
   assert.equal(SOUND_MS, 343);
+  for (const h of [3, 30]) {
+    const near = lipBoom(h, 30);
+    const mid = lipBoom(h, 180);
+    const far = lipBoom(h, 600);
+    assert.equal(near.rate, 1);
+    assert.ok(mid.rate < near.rate && mid.rate > far.rate);
+    assert.ok(Math.abs(far.rate - 0.8) < 1e-9);
+    assert.ok(far.level < near.level && far.level > near.level * 0.25, 'still felt');
+    assert.ok(far.cutHz < near.cutHz / 2 && far.sharpDb < near.sharpDb && far.bassDb > near.bassDb);
+    assert.ok(near.punch > 1.5 && far.punch === 1);
+    assert.ok(Math.abs(far.leadS * far.rate - 0.25) < 1e-9);
+  }
+  assert.ok(lipBoom(30, 40).level > lipBoom(3, 40).level * 1.5);
 });

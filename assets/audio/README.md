@@ -13,15 +13,15 @@ The water loops are 48 kHz stereo MP3s at 160 kbps. Each loop has a two-second e
 
 ## The open sea
 
-These three are **not in the repository**. It is public, and Apple lets you use its sound effects in your own work but not pass them on as separate files. They sit in `assets/audio/ocean/` on Antti's Mac, which git ignores. Without them the sim falls back to the hull recording for white water, with no boom. Settle the rights, or swap in CC0 recordings under the same names, before the sea's sound goes live.
+The lip crash is Antti's own recording. The two loops are **not in the repository**: it is public, and Apple lets you use its sound effects in your own work but not pass them on as separate files. They sit in `assets/audio/ocean/` on Antti's Mac, and git ignores them. Without them the sim falls back to the hull recording for white water, with no beach or swell. Settle the rights, or swap in CC0 recordings under the same names, before those two go live.
 
 | Asset | Source | Edit |
 | --- | --- | --- |
 | `ocean/ocean-beach.m4a` | `Water Ocean 3` from Final Cut Pro Sound Effects | 55 s from 6 s, 1.3x louder, the same crossfade and margins as the lake |
 | `ocean/ocean-swell.m4a` | `Water Ocean 4` from Final Cut Pro Sound Effects | 54 s from 3 s, 1.2x louder, the same crossfade and margins |
-| `ocean/lip-boom.m4a` | `lip crash 1.m4a` from Antti, origin not known | from 0.25 s before the hit, 5.4 s, the end faded out |
+| `ocean/lip-boom.m4a` | `lip crash 1.m4a`, recorded by Antti | from 0.25 s before the hit, 5.4 s, the end faded out |
 
-`oceanMix` sets the beach by how far the eye is from the shore and the swell by its height and how much of it gets in. `lipBoom` makes a bigger wave slower, deeper and louder, and a distant one duller. The boom leaves when the lip lands and is heard once it has travelled to the eye at 343 m/s (`lipBooms` in `engine.js`).
+`oceanMix` sets the beach by how far the eye is from the shore and the swell by its height and how much of it gets in. `lipBoom` plays the crash as recorded close by, with the hit standing out and the highs lifted. Further off it slows to 0.8x and gets heavier and duller. A bigger wave is louder and deeper. The boom leaves when the lip lands and is heard once it has travelled to the eye at 343 m/s (`lipBooms` in `engine.js`).
 
 ## Calls above the lake
 

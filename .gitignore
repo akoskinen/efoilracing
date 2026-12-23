@@ -1,4 +1,4 @@
 .DS_Store
-# Final Cut Pro sound effects and a clip of unknown origin: not ours to hand out
-# as files in a public repository. See assets/audio/README.md.
-assets/audio/ocean/*.m4a
+# Final Cut Pro sound effects: not ours to hand out as files in a public
+# repository. See assets/audio/README.md.
+assets/audio/ocean/ocean-*.m4a
