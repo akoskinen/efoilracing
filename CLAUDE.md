@@ -200,6 +200,7 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - The wave carries the board with the motor off. The clock counts seconds in the tube. `?surf=1` to `?surf=8` sets the height in metres; it is 3.2 m without.
 - On a wave the camera holds its direction while the rider carves (`surfHold` in `engine.js`, Antti, 23 December 2026). It settles along the crest, or keeps the stick's own direction if the stick has turned it. The stick still turns it, it rises when the crest hides the board, and it swings back behind the board about a second after the ride ends.
 - The sky shows through the top of the wave and the lip (`seenThrough`), from the same `skyAt` as the backdrop (`SKY_GLSL` in `chaseAir.js`). How much depends on the metres of water in the way.
+- Over the reef the mast, motor and wing show under water, drawn where Snell's law makes them appear (`SUNK_PROJECT` in `chaseBoard3d.js`). Only at surf spots (`clear` in `drawCraft`). The board, its reflection and this part are all cut at one water plane, tilted with the wave (`waterTilt`).
 - `node --check` passes some broken module files. Check a copy named `.mjs`.
 
 ## Next: commentary

@@ -7945,6 +7945,18 @@ function drawGhostLocator(x, y) {
 
 // The scanned efoil, at real size, in every view. The flat outline is only
 // the stand-in while the model loads.
+// The water's slope under a board, along world x and y. Never over 45°: on a
+// wall steeper than that the surface bends away within the board's length.
+function waterTilt(x, y, heading) {
+  if (!(sea.up > 0)) return null;
+  const a = seaSlope(x, y, heading);
+  const b = seaSlope(x, y, heading + Math.PI / 2);
+  const c = Math.cos(heading);
+  const n = Math.sin(heading);
+  const k = 1 / Math.max(1, Math.hypot(a, b));
+  return { x: (a * c - b * n) * k, y: (a * n + b * c) * k };
+}
+
 function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   const stance = foilStance(liftM, rollRad, rideM);
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
@@ -7974,6 +7986,9 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     wingSideM: stance.deckSideM - MAST_M * sin,
     wingZM: stance.deckM - MAST_M * cos + off,
     alpha: (ghost ? 0.72 : 1) * through,
+    tilt: waterTilt(x, y, heading),
+    // Only over the reef is the water clear enough to see the wing.
+    clear: sea.surf && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
     spray: showSpray == null ? !ghost : !!showSpray
   }], ppm);

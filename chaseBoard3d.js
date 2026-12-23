@@ -10,6 +10,11 @@
 // stay under. It is drawn as a solid, so it shows the side a camera under
 // the water would see: the hull flying level, the deck once leaned toward a
 // low camera. It bends with the simulated waves under the board.
+//
+// Where the water is clear (`pose.clear`) a third copy is what lies under the
+// surface: mast, motor and wing, drawn where refraction makes them appear.
+// The water is a plane through the point under the board, tilted with the
+// wave (`pose.tilt`), and all three copies are cut at it.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -160,38 +165,39 @@ const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
 // the slope, so the reflection wobbles most where it is deepest.
 const REFLECT_PROJECT = `
 vec4 wp = modelMatrix * vec4(transformed, 1.0);
+float d = max(0.0, -dot(wp.xyz - uWaterAt, uWaterN));
 if (uWaveOn > 1.5) {
   vec2 m = vec2(wp.x - uWaveRect.x, -wp.y - uWaveRect.y) / uWaveRect.z;
   vec2 g = vec2(0.0);
   for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
-  float d = max(0.0, -wp.z);
   wp.x += 2.0 * d * g.x;
   wp.y -= 2.0 * d * g.y;
 } else if (uWaveOn > 0.5) {
   vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
   vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
-  float d = max(0.0, -wp.z);
   wp.x += 2.0 * d * g.x;
   wp.y -= 2.0 * d * g.y;
 }
-vReflectZ = wp.z;
+vReflectZ = dot(wp.xyz - uWaterAt, uWaterN);
+// Looked down on, clear water mirrors little and shows what is under it.
+vMirror = mix(1.0, 0.15 + 0.85 * pow(1.0 - clamp(dot(normalize(uEye - wp.xyz), uWaterN), 0.0, 1.0), 2.0), uClear);
 vec4 mvPosition = viewMatrix * wp;
 gl_Position = projectionMatrix * mvPosition;
 `;
 
 function patchReflectVertex(shader) {
-  Object.assign(shader.uniforms, waveUniforms);
-  shader.vertexShader = 'varying float vReflectZ;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\n'
+  Object.assign(shader.uniforms, waveUniforms, waterUniforms);
+  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\n'
     + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
 }
 
 function patchReflectShader(shader) {
   shader.uniforms.uReflectFade = reflectFade;
   patchReflectVertex(shader);
-  shader.fragmentShader = 'varying float vReflectZ;\nuniform float uReflectFade;\n' + shader.fragmentShader.replace(
+  shader.fragmentShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform float uReflectFade;\n' + shader.fragmentShader.replace(
     '#include <opaque_fragment>',
-    'diffuseColor.a *= smoothstep(-uReflectFade, 0.0, vReflectZ);\n#include <opaque_fragment>'
+    'diffuseColor.a *= vMirror * smoothstep(-uReflectFade, 0.0, vReflectZ);\n#include <opaque_fragment>'
   );
 }
 
@@ -229,6 +235,137 @@ function reflectionDepthMaterial(below) {
   mat.onBeforeCompile = patchReflectVertex;
   mat.customProgramCacheKey = () => 'board-water-reflect-depth';
   return mat;
+}
+
+// The water's surface under the board: a point on it and which way is up.
+const waterUniforms = {
+  uWaterAt: { value: new THREE.Vector3() },
+  uWaterN: { value: new THREE.Vector3(0, 0, 1) },
+  uEye: { value: new THREE.Vector3() },
+  uClear: { value: 0 }
+};
+const sunkUniforms = {
+  ...waterUniforms,
+  uPpm: { value: 1 },
+  uTime: { value: 0 },
+  uShimmer: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
+};
+
+// Where a point under water appears. Its light meets the surface at the spot
+// where Snell's law holds, and leaves along the line from there to the eye.
+// The point is lifted straight up onto that line: to three quarters of its
+// depth seen from above, to much less seen from low down. At the surface
+// nothing moves, so the mast breaks there but does not come apart. Points
+// above it move on by the same rule, for triangles that cross the waterline.
+const SUNK_PROJECT = `
+vec4 wp = modelMatrix * vec4(transformed, 1.0);
+float deep = -dot(wp.xyz - uWaterAt, uWaterN);
+float eyeUp = max(dot(uEye - uWaterAt, uWaterN), 0.05 * uPpm);
+vec3 level = wp.xyz + uWaterN * deep - (uEye - uWaterN * eyeUp);
+float away = length(level - uWaterN * dot(level, uWaterN));
+float under = max(deep, 0.0);
+// Newton's steps to the spot, s along the surface from under the eye.
+float low = max(under, 0.002 * uPpm);
+float s = away * eyeUp / (eyeUp + low * 0.75);
+float c1 = 1.0;
+float c2 = 1.0;
+for (int i = 0; i < 4; i++) {
+  float a = inversesqrt(s * s + eyeUp * eyeUp);
+  float b = inversesqrt((away - s) * (away - s) + low * low);
+  c1 = eyeUp * a;
+  c2 = low * b;
+  s -= (s * a - 1.333 * (away - s) * b) / (c1 * c1 * a + 1.333 * c2 * c2 * b);
+  s = clamp(s, 0.0, away);
+}
+c1 = eyeUp * inversesqrt(s * s + eyeUp * eyeUp);
+c2 = sqrt(1.0 - (1.0 - c1 * c1) / 1.777);
+wp.xyz += uWaterN * deep * (1.0 - c1 / (1.333 * c2));
+// Ripples tilt the surface, and what lies under it swims.
+vec2 spot = vec2(wp.x - uWaterAt.x, uWaterAt.y - wp.y) / uPpm;
+vec2 g = vec2(0.0);
+for (int i = 0; i < 3; i++) g += normalize(uShimmer[i].xy) * uShimmer[i].w * sin(dot(uShimmer[i].xy, spot) + uShimmer[i].z);
+wp.xy += vec2(g.x, -g.y) * under * 0.7;
+vSpot = spot;
+vWayM = under / uPpm / c2;
+// What the surface mirrors hides what is under it.
+vThrough = 1.0 - min(0.02 + 0.75 * pow(1.0 - c1, 4.0), 0.65);
+vThrough *= smoothstep(0.05, 0.3, dot(uEye - uWaterAt, uWaterN) / uPpm);
+vec4 mvPosition = viewMatrix * wp;
+gl_Position = projectionMatrix * mvPosition;
+// Behind everything over the water, and behind the reflection.
+gl_Position.z = (0.95 + 0.05 * gl_Position.z / gl_Position.w) * gl_Position.w;
+`;
+
+function patchSunkVertex(shader) {
+  Object.assign(shader.uniforms, sunkUniforms);
+  shader.vertexShader = `
+uniform vec3 uWaterAt;
+uniform vec3 uWaterN;
+uniform vec3 uEye;
+uniform float uPpm;
+uniform vec4 uShimmer[3];
+varying vec2 vSpot;
+varying float vWayM;
+varying float vThrough;
+` + shader.vertexShader.replace('#include <project_vertex>', SUNK_PROJECT);
+}
+
+function patchSunkShader(shader) {
+  patchSunkVertex(shader);
+  shader.fragmentShader = `
+uniform float uClear;
+uniform float uTime;
+varying vec2 vSpot;
+varying float vWayM;
+varying float vThrough;
+` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+// The bright net the ripples throw, as on the reef below.
+vec2 n = vSpot * 9.0;
+n += vec2(sin(n.y * 0.7 + uTime * 1.3), sin(n.x * 0.8 - uTime * 1.1)) * 1.3;
+float net = pow(1.0 - abs(sin(n.x * 0.6 + uTime) * cos(n.y * 0.55 - uTime * 0.8)), 5.0);
+outgoingLight *= 0.8 + 0.9 * net * smoothstep(0.02, 0.25, vWayM);
+// Red goes first, and the water itself shines in between.
+outgoingLight *= exp(-vec3(0.95, 0.24, 0.20) * vWayM);
+outgoingLight = mix(vec3(0.012, 0.16, 0.17), outgoingLight, exp(-0.55 * vWayM));
+diffuseColor.a = uClear * vThrough * exp(-0.22 * vWayM);
+#include <opaque_fragment>`);
+}
+
+// Drawn before the rest, so it needs its blending spelled out: three.js
+// draws see-through materials last.
+function sunkMaterial(src, below) {
+  const mat = src.clone();
+  mat.blending = THREE.CustomBlending;
+  mat.blendSrc = THREE.OneFactor;
+  mat.blendDst = THREE.OneMinusSrcAlphaFactor;
+  mat.premultipliedAlpha = true;
+  mat.depthWrite = false;
+  mat.side = THREE.DoubleSide;
+  mat.clippingPlanes = below;
+  mat.onBeforeCompile = patchSunkShader;
+  mat.customProgramCacheKey = () => 'board-under-water';
+  return mat;
+}
+
+function sunkGroup(source, below) {
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  group.visible = false;
+  const depth = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, clippingPlanes: below });
+  depth.polygonOffset = true;
+  depth.polygonOffsetFactor = 1;
+  depth.polygonOffsetUnits = 2;
+  depth.onBeforeCompile = patchSunkVertex;
+  depth.customProgramCacheKey = () => 'board-under-water-depth';
+  source.children.forEach(child => {
+    for (const [mat, order] of [[depth, -2], [sunkMaterial(child.material, below), -1]]) {
+      const mesh = new THREE.Mesh(child.geometry, mat);
+      mesh.matrixAutoUpdate = false;
+      mesh.renderOrder = order;
+      group.add(mesh);
+    }
+  });
+  return group;
 }
 
 function mirrorGroup(source, below) {
@@ -344,7 +481,9 @@ function buildMesh(json, bin, textures, water, below) {
   }
   const reflect = mirrorGroup(root, below);
   const ghostReflect = mirrorGroup(ghost, below);
-  return { root, ghost, reflect, ghostReflect, min, max };
+  const sunk = sunkGroup(root, below);
+  const ghostSunk = sunkGroup(ghost, below);
+  return { root, ghost, reflect, ghostReflect, sunk, ghostSunk, min, max };
 }
 
 function loadTextures(json, bin) {
@@ -399,6 +538,7 @@ function loadModel() {
       gl.scene.add(craft.ghost);
       gl.scene.add(craft.reflect);
       gl.scene.add(craft.ghostReflect);
+      gl.scene.add(craft.sunk, craft.ghostSunk);
       craft.root.visible = false;
       craft.ghost.visible = false;
       craft.reflect.visible = false;
@@ -595,6 +735,18 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 }
 
+const ORIGIN = new THREE.Vector3();
+
+// The water's plane for this board. `tilt` is its slope along world x and y.
+function placeWater(pose) {
+  const N = waterUniforms.uWaterN.value;
+  const A = waterUniforms.uWaterAt.value;
+  N.set(-(pose.tilt?.x || 0), pose.tilt?.y || 0, 1).normalize();
+  A.set(pose.x, -pose.y, 0);
+  gl.water[0].setFromNormalAndCoplanarPoint(N, A);
+  gl.below[0].copy(gl.water[0]).negate();
+}
+
 // Model metres (X right, Y up, Z nose) to the chase scene (X right, Y north, Z up).
 function place(group, pose, ppm, mirror) {
   const H = pose.heading;
@@ -632,12 +784,17 @@ function place(group, pose, ppm, mirror) {
     0, 0, 0, 1
   );
   if (mirror) {
-    // Mirror through the water. Row 2 is world Z; Three stores it column-major.
+    // Mirror through the water: v - 2 N (N . v), and the same for the place.
     const e = group.matrix.elements;
-    e[2] = -e[2];
-    e[6] = -e[6];
-    e[10] = -e[10];
-    e[14] = -e[14];
+    const N = waterUniforms.uWaterN.value;
+    const A = waterUniforms.uWaterAt.value;
+    for (let c = 0; c < 16; c += 4) {
+      const o = c === 12 ? A : ORIGIN;
+      const w = 2 * ((e[c] - o.x) * N.x + (e[c + 1] - o.y) * N.y + (e[c + 2] - o.z) * N.z);
+      e[c] -= w * N.x;
+      e[c + 1] -= w * N.y;
+      e[c + 2] -= w * N.z;
+    }
   }
   group.matrixWorldNeedsUpdate = true;
 }
@@ -672,6 +829,8 @@ function scenePoint(pose, ppm, x, y, z) {
 
 function screenBox(cam, pose, ppm) {
   const { min, max } = craft;
+  const gx = pose.tilt?.x || 0;
+  const gy = pose.tilt?.y || 0;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -698,7 +857,8 @@ function screenBox(cam, pose, ppm) {
         const p = scenePoint(pose, ppm, x, y, z);
         add(p);
         // The sheen hangs as far below the plane as the craft stands above it.
-        add({ x: p.x, y: p.y, z: -p.z });
+        const w = 2 * (p.z - (p.x - pose.x) * gx - (p.y - pose.y) * gy) / (1 + gx * gx + gy * gy);
+        add({ x: p.x + w * gx, y: p.y + w * gy, z: p.z - w });
       }
     }
   }
@@ -733,6 +893,18 @@ function renderJob(cam, job, ppm) {
   const far = Math.max(near * 4, box.maxD * 1.15 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
+  placeWater(pose);
+  const clear = pose.clear || 0;
+  waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
+  waterUniforms.uClear.value = clear;
+  if (clear > 0) {
+    sunkUniforms.uPpm.value = ppm;
+    sunkUniforms.uTime.value = (performance.now() / 1000) % 1000;
+    plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, performance.now() / 1000);
+    place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
+  }
+  craft.sunk.visible = clear > 0 && !ghost;
+  craft.ghostSunk.visible = clear > 0 && ghost;
   craft.root.visible = !ghost;
   craft.ghost.visible = ghost;
   craft.reflect.visible = !ghost;
@@ -759,7 +931,8 @@ function renderJob(cam, job, ppm) {
  * Draw scanned boards into `ctx` (screen space). Each pose is
  * `{ x, y, heading, roll, pitch, wingSideM, wingZM, alpha, ghost, spray }` with
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
- * mast spray from chaseSpray.js with that board. Returns false until the
+ * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
+ * the water there and `clear` (0..1) how well what is under it shows. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {
@@ -820,6 +993,8 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   craft.ghost.visible = false;
   craft.reflect.visible = false;
   craft.ghostReflect.visible = false;
+  craft.sunk.visible = false;
+  craft.ghostSunk.visible = false;
   setCloudVisible(sprayFx, false);
   setCloudVisible(ghostSprayFx, false);
 

@@ -243,6 +243,8 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 
 **Sky through the wave.** The vertex shader works out the metres of water a level look would cross (`v_row.z`): little near the crest and in the lip, much at the foot. The fragment shader bends the ray, takes the sky there from `skyAt` and tints it by that depth. Seen from above the crest there is sea behind the wave, not sky, and it stays dark.
 
+**The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
+
 ## Milestone: open-sea swell (step 1, 23 December 2026)
 
 Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, none behind Menton's breakwaters, easier downhill and harder uphill, and later breaking waves to ride with the motor off. This is the rolling swell. Breaking waves are step 2 and wait for his 60 fps check on the iPhone.
