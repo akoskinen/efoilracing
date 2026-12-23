@@ -44,7 +44,8 @@ import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } f
 import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
-import { SURF_LIMITS, placeSurf, surfAt, surfOut, surfSea, surfSpotNear, surfWaves } from "./surf.js";
+import { createPump, createWaveRide, boardAxes, leanAxes } from "./waveRide.js";
+import { SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfOut, surfSea, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1025,6 +1026,7 @@ function stepSea(dt) {
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   if (!built) {
     Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0, pushedM: 0 });
+    gazeRad = gazeSideRad = eyePushM = 0;
     return;
   }
   if (!sea.swell || sea.scape !== scape || sea.geo !== geoCanvasTransform || sea.ppm !== ppm) {
@@ -1042,14 +1044,71 @@ function stepSea(dt) {
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
   stepWingSea(dt);
   const want = (seaHeight(r.x, r.y) + wingOffWater(r.x, r.y)) * ppm;
-  let eased = sea.liftPx + (want - sea.liftPx) * (1 - Math.exp(-dt / SEA_LIFT_TAU));
+  // Under the lip the eye stays under it, however high up the wall the board
+  // is, and when the board goes in under it the eye comes along.
+  const roof = sea.surf ? surfCeiling(sea.surf.place, sea.surf.waves, cam.eyeX, cam.eyeY) : null;
+  const under = roof == null ? Infinity : (roof - SEA_ROOF_CLEAR_M) * ppm - stillEye;
+  const inside = waveRide.state.mode === 'face' && surfRide.cover > 0.3;
+  const aim = inside ? Math.min(want, under) : want;
+  let eased = sea.liftPx + (aim - sea.liftPx) * (1 - Math.exp(-dt / (aim < want ? 0.2 : SEA_LIFT_TAU)));
   // Never so late that the board leaves the picture on a high wave.
-  eased = Math.max(want - SEA_LIFT_LATE_M * ppm, Math.min(want + SEA_LIFT_LATE_M * ppm, eased));
+  eased = Math.max(aim - SEA_LIFT_LATE_M * ppm, Math.min(want + SEA_LIFT_LATE_M * ppm, eased));
+  if (roof != null && cam.eyeZ / ppm < roof) eased = Math.min(eased, under);
   const least = (seaHeight(cam.eyeX, cam.eyeY)
     + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
   sea.liftPx = Math.max(eased, least);
   // Only a breaking wave is steep enough for this to lose the board.
+  stepGaze(dt, cam, (stillEye + sea.liftPx - want) / ppm, r);
   sea.pushedM = sea.surf ? Math.max(0, least - Math.max(eased, want)) / ppm : 0;
+}
+
+// The camera turns its eye up or down to keep the board in the picture when
+// the wave or a fall takes it out of where the pose looks: this far above and
+// below the middle of the view it may go. It never looks over the horizon.
+const GAZE_DEG = [-10, 11];
+const GAZE_TAU = 0.14;
+const GAZE_MOST_PITCH = 87 * Math.PI / 180;
+const SEA_ROOF_CLEAR_M = 0.55;
+let gazeRad = 0;
+// And to the side, when the eye has been moved off the wall: behind a board
+// high up in the tube there is solid water, so the eye stays this many wave
+// heights out from the crest, in the open middle. `eyePushM` is how far.
+const GAZE_SIDE_DEG = 13;
+const EYE_OUT_H = 0.34;
+const EYE_OUT_TAU = 0.12;
+let gazeSideRad = 0;
+let eyePushM = 0;
+
+function wantEyePush(cam) {
+  const at = waveRide.state.at;
+  if (!sea.surf || !at || waveRide.state.mode !== 'face' || waveRide.state.back || at.T < -0.8 || at.T > 3.2) return 0;
+  const { place: p, waves } = sea.surf;
+  const back = eyePushM * p.ppm;
+  const fr = surfFrame(p, waves, cam.eyeX - p.dx * back, cam.eyeY - p.dy * back);
+  if (!fr || fr.w.i !== waveRide.state.wave || fr.T > 3.4) return 0;
+  // Only for a board up on the wall or under the lip.
+  const up = smooth01(-0.8, 0, at.T) * Math.max(smooth01(0.15, 0.4, at.z01), smooth01(0.15, 0.4, surfRide.cover));
+  return Math.max(0, Math.min(1.5, EYE_OUT_H - fr.u / fr.h)) * fr.h * up;
+}
+
+function stepGaze(dt, cam, overM, r) {
+  let want = 0;
+  let side = 0;
+  if (isChaseZoom() && (sea.surf || waveRide.busy())) {
+    const flat = Math.max(0.5, Math.hypot(cam.eyeX - r.x, cam.eyeY - r.y) / sea.ppm);
+    const push = wantEyePush(cam);
+    eyePushM += (push - eyePushM) * (1 - Math.exp(-dt / (push > eyePushM ? EYE_OUT_TAU : 0.5)));
+    if (eyePushM < 0.003) eyePushM = 0;
+    const off = angleDelta(viewBearing, Math.atan2(r.y - cam.eyeY, r.x - cam.eyeX)) * 180 / Math.PI;
+    side = eyePushM > 0 ? (off - Math.max(-GAZE_SIDE_DEG, Math.min(GAZE_SIDE_DEG, off))) * Math.PI / 180 : 0;
+    const below = (Math.atan2(overM, flat) - (Math.PI / 2 - viewPitch)) * 180 / Math.PI;
+    want = (below - Math.max(GAZE_DEG[0], Math.min(GAZE_DEG[1], below))) * Math.PI / 180;
+  }
+  gazeRad += (want - gazeRad) * (1 - Math.exp(-dt / GAZE_TAU));
+  if (Math.abs(gazeRad) < 1e-4) gazeRad = 0;
+  gazeSideRad += angleDelta(gazeSideRad, side) * (1 - Math.exp(-dt / GAZE_TAU));
+  if (Math.abs(gazeSideRad) < 1e-4) gazeSideRad = 0;
+  if (!isChaseZoom()) eyePushM = 0;
 }
 
 /** The water at a point, metres above still. */
@@ -1076,6 +1135,12 @@ function wingLevelAt(x, y) {
 
 function stepWingSea(dt) {
   if (!sea.surf || !(sea.up > 0)) { wingSea.on = false; return; }
+  const ride = waveRide.state;
+  if (ride.mode !== 'off') {
+    // The board has its own place on the wave, or over it (waveRide.js).
+    Object.assign(wingSea, { on: true, level: ride.z, rate: ride.mode === 'air' ? ride.v[2] : 0, ahead: 0, side: 0 });
+    return;
+  }
   const e = WING_FEELS_M * sea.ppm;
   const c = Math.cos(heading) * e;
   const n = Math.sin(heading) * e;
@@ -1104,12 +1169,173 @@ function stepWingSea(dt) {
 
 /** How far the rider's board flies above or below the water right under it, metres. */
 function wingOffWater(x, y) {
-  if (!wingSea.on || ghostReplaySample) return 0;
+  if (ghostReplaySample) return 0;
+  if (waveRide.state.mode !== 'off') return waveRide.state.z - seaHeight(x, y);
+  if (!wingSea.on) return waveRide.state.gap;
   // Over the biggest lumps it gives way a little, or the wing would come out.
   const raw = wingSea.level - seaHeight(x, y);
   const over = Math.max(0, Math.abs(raw) - WING_FREE_M);
   const off = Math.sign(raw) * (Math.abs(raw) - over + 0.15 * Math.tanh(over / 0.15));
-  return off * Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  return off * Math.min(1, shownBoardLiftM / BOARD_LIFT_M) + waveRide.state.gap;
+}
+
+// --- On the wall, in the air and in a crash (waveRide.js) ---
+const waveRide = createWaveRide();
+const jumpPump = createPump();
+// How the rider's board is drawn: its axes, and the way its mast hangs.
+const craftPose = { on: false, ax: null, hang: [0, 0, 1], n: [0, 0, 1], ease: 0 };
+// A board on the water no more than this far from flat throws the usual wake.
+const WAKE_STEEP_NZ = 0.55;
+// How hard the last landing was, for the water it throws.
+const airSplash = { t: Infinity, strength: 0 };
+const JUMP_KMH = 18;
+const JUMP_MS = [3.4, 4.6];
+
+function waveRideSea() {
+  const s = { ppm: pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, heightAt: seaLevelAt, swellAt: swellOnlyAt };
+  if (sea.surf && sea.up > 0) {
+    // Where the waves are now, not a frame ago: this wall moves fast.
+    sea.time = rideNowMs() / 1000;
+    sea.surf.time = sea.time;
+    sea.surf.waves = surfWaves(sea.surf.place, sea.time);
+    s.place = sea.surf.place;
+    s.waves = sea.surf.waves;
+  }
+  return s;
+}
+
+const swellOnlyAt = (x, y) => (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0);
+const seaLevelAt = (x, y) => (sea.surf ? wingLevelAt(x, y) : swellOnlyAt(x, y));
+
+/** The axes the rider's board should lie in, and the water's normal there. */
+function craftTarget() {
+  const s = waveRide.state;
+  if (waveRide.busy()) return { ax: s.ax, n: null };
+  let n;
+  let f = [Math.cos(heading), Math.sin(heading), 0];
+  if (s.at) {
+    n = s.at.n;
+    f = s.at.f;
+  } else {
+    const e = wingSea.on ? wingSea : null;
+    const a = e ? e.ahead : sea.up > 0 ? seaSlope(pos.x, pos.y, heading) : 0;
+    const b = e ? e.side : sea.up > 0 ? seaSlope(pos.x, pos.y, heading + Math.PI / 2) : 0;
+    n = [-a * f[0] + b * f[1], -a * f[1] - b * f[0], 1];
+    const l = Math.hypot(...n);
+    n = n.map(v => v / l);
+    f = [f[0], f[1], a];
+  }
+  const base = boardAxes(f, n);
+  // The rider stands a little more upright than square to a slope.
+  const upright = 0.3 * base.r[2];
+  return { ax: leanAxes(base, bankAngleDeg * Math.PI / 180 + upright, boardPitchRad), n };
+}
+
+function stepCraftPose(dt) {
+  const to = craftTarget();
+  const c = craftPose;
+  const n = to.n || to.ax.u;
+  if (!c.on || !c.ax) Object.assign(c, { on: true, ax: to.ax, hang: n, n });
+  // Straight there, unless it has just landed or left: then over a moment.
+  c.ease = Math.max(0, c.ease - dt / 0.35);
+  const k = waveRide.busy() ? 1 : 1 - Math.exp(-dt / (0.03 + 0.12 * c.ease));
+  const near = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  c.ax = boardAxes(near(c.ax.f, to.ax.f, k), near(c.ax.u, to.ax.u, k));
+  const h = near(c.hang, n, 1 - Math.exp(-dt / 0.06));
+  const l = Math.hypot(...h) || 1;
+  c.hang = h.map(v => v / l);
+  c.n = n;
+  if (!waveRide.busy()) waveRide.state.ax = c.ax;
+}
+
+/** Off the water, or on a wall too steep for the flat sea's spray and wake. */
+function offTheFlat() {
+  return waveRide.busy() || !!(waveRide.state.at && waveRide.state.at.n[2] < WAKE_STEEP_NZ);
+}
+
+/** Its shadow lies on fairly level water, under a jump too, not on a wall. */
+function shadeUnder() {
+  if (waveRide.state.mode === 'down') return false;
+  if (!waveRide.busy()) return craftPose.n[2] > 0.8;
+  const w = surfUnder(pos.x, pos.y);
+  return !w || Math.hypot(w.in, w.across) < 0.5;
+}
+
+/** In the air or in a crash: the board goes where it is thrown. */
+function flyBoard(dt) {
+  const s = waveRide.state;
+  const to = waveRide.fly(dt, waveRideSea(), {
+    x: pos.x, y: pos.y, lean: bankAngleDeg * Math.PI / 180, deckM: 0.5
+  });
+  pos.x = to.x;
+  pos.y = to.y;
+  riderHull = { dipM: 0, aheadM: 0 };
+  const ground = Math.hypot(s.v[0], s.v[1]);
+  if (s.mode === 'air') {
+    speed = Math.hypot(...s.v) * 3.6 / speedConversion;
+    if (ground > 1.5) heading += angleDelta(heading, Math.atan2(s.v[1], s.v[0])) * (1 - Math.exp(-dt / 0.25));
+  } else if (s.mode === 'down') {
+    speed = Math.max(0, speed - speed * Math.min(1, 3 * dt));
+    leanAimDeg *= Math.exp(-4 * dt);
+    stepBoardLift(dt);
+    // The first water it meets.
+    if (s.wetS > 0 && !s.splashed) { s.splashed = true; throwWater(1); }
+  }
+  takeWaveEvent();
+}
+
+function throwWater(strength) {
+  Object.assign(airSplash, { t: 0, strength });
+  Object.assign(riderSplash, { t: 0, strength: Math.min(1, strength), x: pos.x, y: pos.y, heading, side: bankAngleDeg < 0 ? -1 : 1 });
+}
+
+function takeWaveEvent() {
+  const s = waveRide.state;
+  const e = s.event;
+  if (!e) return;
+  s.event = null;
+  craftPose.ease = 1;
+  if (e.kind === 'land') {
+    heading = e.heading;
+    speed = e.ms * 3.6 / speedConversion;
+    rideHeight.state.biasVel -= Math.min(2, 0.28 * e.hit);
+    boardPitch.reset();
+    if (e.hit > 1.5) throwWater(Math.min(1, e.hit / 6));
+  } else if (e.kind === 'crash') {
+    s.splashed = false;
+    propBreachS = 0;
+  } else if (e.kind === 'up') {
+    heading = Math.atan2(s.ax.f[1], s.ax.f[0]);
+    speed = 0;
+    boardLiftT = shownBoardLiftM = 0;
+    leanAimDeg = bankAngleDeg = 0;
+    rideHeight.reset();
+    boardPitch.reset();
+    boardPitchRad = 0;
+    rideHeightM = RIDE_NOMINAL_M;
+  }
+}
+
+/** The board's own step along the water. False where the plain sea carries it. */
+function stepOnWater(dt) {
+  if (lapActive || !(dt > 0)) {
+    if (waveRide.state.mode === 'face') waveRide.reset();
+    waveRide.state.gap = 0;
+    return false;
+  }
+  const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  const ms = speed * speedConversion / 3.6;
+  const water = waveRideSea();
+  const go = waveRide.ride(dt, water, { x: pos.x, y: pos.y, heading, ms, foil });
+  if (go) { pos.x = go.x; pos.y = go.y; }
+  speed = Math.max(0, speed - waveRide.state.scrub * 3.6 / speedConversion * dt);
+  if (!waveRide.busy()) {
+    const ready = foil > 0.98 && ms * 3.6 > JUMP_KMH && Math.abs(bankAngleDeg) < 25;
+    const pull = jumpPump.step(dt, ridePowerPct() / 100, ready);
+    if (pull > 0) waveRide.jump(JUMP_MS[0] + (JUMP_MS[1] - JUMP_MS[0]) * pull, { heading, ms, place: water.place });
+  } else jumpPump.reset();
+  takeWaveEvent();
+  return !!go;
 }
 
 // ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
@@ -1240,7 +1466,7 @@ function waveInput() {
     if (gamePaused || rideSimPaused) dt = 0;
     cx = pos.x;
     cy = pos.y;
-    pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
+    if (!offTheFlat()) pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
       bankAngleDeg, speed * speedConversion / 3.6, rideHeightM, propBreachS > 0);
     const ghostShowing = showGhost && currentGhost?.frames?.length
       && (lapActive || ghostPreviewStart || ghostUserSeeked);
@@ -4254,7 +4480,8 @@ function stepSurfRide(dt) {
   const w = surfUnder(pos.x, pos.y);
   const slope = seaSlope(pos.x, pos.y, heading);
   // Along the water, not straight down: a wall pushes no harder than 45°.
-  const push = -9.81 * slope / (1 + slope * slope);
+  const at = waveRide.state.at;
+  const push = at ? -9.81 * at.f[2] : -9.81 * slope / (1 + slope * slope);
   surfRide.side = (pos.y - p.y) * p.dx - (pos.x - p.x) * p.dy >= 0 ? 1 : -1;
   const line = (Math.sin(heading) * p.dx - Math.cos(heading) * p.dy) * surfRide.side;
   const riding = w && speed * speedConversion > 12 && line > 0.1 && w.u > -1
@@ -4278,19 +4505,6 @@ function stepSurfRide(dt) {
   } else surfRide.outS += dt;
   surfRide.foam = w && w.T > 0 ? w.foam : 0;
   return { push, foam: surfRide.foam, w };
-}
-
-/** Broken water, and a wall too steep to climb, take the board along. */
-function carryOnSurf(ride, dt) {
-  const { w } = ride;
-  if (!w) return;
-  const p = sea.surf.place;
-  const wall = w.u > -0.3 * w.waveM ? smooth01(0.7, 1.5, -w.in) : 0;
-  const white = w.T > 2.6 && Math.abs(w.u) < 1.4 * w.waveM ? 0.9 * w.foam : 0;
-  const own = speed * speedConversion / 3.6 * (Math.cos(heading) * p.dx + Math.sin(heading) * p.dy);
-  const ms = Math.max(0, p.speed * Math.max(wall, white) - Math.max(0, own));
-  pos.x += p.dx * ms * dt * p.ppm;
-  pos.y += p.dy * ms * dt * p.ppm;
 }
 
 // With steady power, a push of 1 km/h a second ends up as this many km/h.
@@ -4337,6 +4551,10 @@ function ghostPitchRad(t, ghost) {
 }
 
 function resetRideHeight() {
+  waveRide.reset();
+  jumpPump.reset();
+  craftPose.on = false;
+  airSplash.t = Infinity;
   rideHeight.reset();
   boardPitch.reset();
   boardPitchRad = 0;
@@ -5402,8 +5620,9 @@ function viewCamera(overrides) {
   const ty = overrides?.ty ?? followCam.ty;
   const w = canvas.width || 1;
   const h = canvas.height || 1;
-  const pitch = overrides?.pitch ?? viewPitch;
-  const bearing = overrides?.bearing ?? viewBearing;
+  let pitch = overrides?.pitch ?? viewPitch;
+  let bearing = overrides?.bearing ?? viewBearing;
+  const turn = !overrides && pitch >= 0.6 && (gazeRad || gazeSideRad || eyePushM);
   const pitched = !isFlatView(pitch, bearing);
   let distance = overrides?.distance;
   if (!(distance > 0) && pitched && viewDistance > 1) distance = viewDistance;
@@ -5411,16 +5630,32 @@ function viewCamera(overrides) {
   // Every projected point asks for the camera, thousands of times a frame,
   // and it moves once. Nobody may write to the camera they get.
   const lift = sea.up > 0 ? sea.liftPx : 0;
+  // Turned about the eye itself, so only the look changes, not the place.
+  let slideX = 0;
+  let slideY = 0;
+  if (turn && distance > 1) {
+    const high = distance * Math.cos(pitch);
+    const to = Math.max(0.3, Math.min(Math.max(pitch, GAZE_MOST_PITCH), pitch - gazeRad));
+    const was = high * Math.tan(pitch);
+    const now = high * Math.tan(to);
+    const b = bearing + gazeSideRad;
+    const push = sea.surf ? eyePushM * sea.ppm : 0;
+    slideX = Math.cos(b) * now - Math.cos(bearing) * was + (push ? sea.surf.place.dx * push : 0);
+    slideY = Math.sin(b) * now - Math.sin(bearing) * was + (push ? sea.surf.place.dy * push : 0);
+    distance = high / Math.cos(to);
+    pitch = to;
+    bearing = b;
+  }
   const up = sea.swell ? sea.up : 0;
   const surf = sea.surf;
   const k = cameraKey;
   if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
     k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll &&
-    k.lift === lift && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
-  Object.assign(k, { s, tx, ty, w, h, pitch, bearing, distance, roll, lift, up, swell: sea.swell, surf });
+    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
+  Object.assign(k, { slideX, slideY, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, up, swell: sea.swell, surf });
   k.cam = makeCamera({
-    lx: (w / 2 - tx) / s,
-    ly: (h / 2 - ty) / s,
+    lx: (w / 2 - tx) / s + slideX,
+    ly: (h / 2 - ty) / s + slideY,
     scale: s,
     pitch,
     bearing,
@@ -6766,6 +7001,11 @@ function handleApexCommentary(buoy, st, ppm) {
 
 // --- Update Function ---
 function update(dt){
+  updateRide(dt);
+  stepCraftPose(dt);
+}
+
+function updateRide(dt) {
   // Replay watches the loaded lap. The rider's board stays where it is
   // so turning Replay off puts the camera back on it.
   if (ghostReplay && !lapActive) {
@@ -6796,7 +7036,10 @@ function update(dt){
   const swellPush = lapActive || speed * speedConversion < 1 ? 0
     : slopePush(seaSlope(pos.x, pos.y, heading)) / speedConversion;
   const surf = lapActive ? null : stepSurfRide(dt);
-  if (surf) {
+  const flying = waveRide.busy();
+  if (flying) {
+    // Nothing the motor does counts until it is back on the water.
+  } else if (surf) {
     // The motor works up to the speed its trigger asks for. Everything else
     // is the slope of the wave and the drag, so a wave carries the board
     // with the motor off.
@@ -6818,23 +7061,25 @@ function update(dt){
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
     speed += swellPush * dt;
   }
-  if (!thrust) speed -= activeRider.decelRate * 0.5 * dt;
+  if (!thrust && !flying) speed -= activeRider.decelRate * 0.5 * dt;
   if (riderHull.dipM > 0.004) {
     speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, riderHull.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
   }
   // Over the top speed (it fell as the board dropped) eases back down.
   const most = surf ? Infinity : top + Math.max(0, swellPush) * SWELL_HOLD_S;
-  if (speed > most) speed = Math.max(most, speed - activeRider.decelRate * dt);
+  if (speed > most && !flying) speed = Math.max(most, speed - activeRider.decelRate * dt);
   speed = Math.max(0, speed);
-  stepBoardLift(dt);
+  if (!flying) stepBoardLift(dt);
 
   updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
   followLean(dt);
-  stepRideHeight(dt);
-  stepBoardPitch(dt);
-  speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+  if (!flying) {
+    stepRideHeight(dt);
+    stepBoardPitch(dt);
+    speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+  }
 
-  const speedKmh = speed * speedConversion;
+  let speedKmh = speed * speedConversion;
   // The turn table already saturates at 50°. Extra lean past 55° scales the
   // whole yaw, so a full rail is a 20% tighter path and still follows speed.
   const absBank = Math.abs(bankAngleDeg);
@@ -6843,10 +7088,13 @@ function update(dt){
   const steerRad = steerDeg * Math.PI / 180;
   const railScale = railRadiusScale(absBank);
   const turnFactor = Math.sign(bankAngleDeg) * (steerRad * turnGain) * ((1 / radius) + lowFactor) / railScale;
-  heading += turnFactor * dt;
-
-  advancePositionBySpeed(speedKmh, dt);
-  if (surf) carryOnSurf(surf, dt);
+  if (flying) {
+    flyBoard(dt);
+  } else {
+    heading += turnFactor * dt;
+    if (!stepOnWater(dt)) advancePositionBySpeed(speedKmh, dt);
+  }
+  speedKmh = speed * speedConversion;
   updateFollowCamera(dt);
 
   updateRideMeter(speedKmh);
@@ -7547,6 +7795,13 @@ function splashSpray(splash) {
   return { x: splash.x, y: splash.y, side: splash.side, strength: splash.strength, spanM: RAIL_SPRAY_SPAN_M };
 }
 
+// Landing from the air throws it up all round.
+function landingSpray() {
+  if (airSplash.t > 0.3) return null;
+  const side = Math.floor(airSplash.t * 60) % 2 ? 1 : -1;
+  return { x: riderSplash.x, y: riderSplash.y, side, strength: airSplash.strength, spanM: RAIL_SPRAY_SPAN_M };
+}
+
 // And the wave: one hard push on the water at that spot.
 function pushSplashWave(out, splash) {
   if (!(splash.t < SPLASH_WAVE_S)) return;
@@ -7595,7 +7850,10 @@ function stepWakes(dt) {
   const rollRad = bankAngleDeg * Math.PI / 180;
   const stance = foilStance(shownBoardLiftM, rollRad, rideHeightM);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  const speedMs = speed * speedConversion / 3.6;
+  airSplash.t += dt;
+  const quiet = offTheFlat();
+  const speedMs = quiet ? 0 : speed * speedConversion / 3.6;
+  if (quiet) stance.tipBreachM = 0;
   stepTipWake(stance, ppm);
   stepRailWake(stance, ppm);
   stepRailRipple(stance, speedMs);
@@ -7615,17 +7873,14 @@ function stepWakes(dt) {
   stepSplash(riderSplash, dt, riderHull, stance, pos.x, pos.y, heading);
   // A breached prop throws water off the mast.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
-  layTrail(riderTrail, dt, {
-    x: cut.x, y: cut.y, heading, speedMs, foil, ppm,
-    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading)
-  });
+  const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
+  layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
   stepSpray(dt, {
-    x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
+    x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, rollRad, ppm,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
-    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading)
-      || null,
-    splash: splashSpray(riderSplash),
+    rail,
+    splash: landingSpray() || splashSpray(riderSplash),
     tip
   });
 }
@@ -8018,6 +8273,27 @@ function waterTilt(x, y, heading) {
   return { x: (a * c - b * n) * k, y: (a * n + b * c) * k };
 }
 
+/**
+ * The rider's board as it lies in space: its axes, where its wing is, and the
+ * plane of the water it stands in, which on a wall is anything but level.
+ */
+function ownCraft(stance, x, y) {
+  const c = craftPose;
+  const off = wingOffWater(x, y);
+  const under = stance.deckSideM - MAST_M * Math.sin(stance.rollRad);
+  const r = c.ax.r;
+  const wing = c.hang.map((v, i) => v * stance.wingZM + r[i] * under);
+  wing[2] += off;
+  const gap = waveRide.state.at ? Math.min(waveRide.state.gap, 9) : 0;
+  const wall = !waveRide.busy() && waveRide.state.at;
+  return {
+    axes: c.ax, wingAt: wing,
+    ...(wall ? { water: { n: c.n, at: c.n.map((v, i) => -v * gap + (i === 2 ? off : 0)) } } : null),
+    // Straight down through level water is the only way it is seen through.
+    ...(wall && c.n[2] < 0.75 ? { clear: 0 } : null)
+  };
+}
+
 function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   const stance = foilStance(liftM, rollRad, rideM);
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
@@ -8026,7 +8302,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
   // The mast stands square to the water, so on a wave face the board leans
   // out from it. Behind the lip it shows faintly through the water.
   const wave = surfUnder(x, y);
-  const own = !ghost && wingSea.on && !ghostReplaySample;
+  const own = !ghost && craftPose.on && (!lapActive || waveRide.busy()) && !ghostReplaySample;
   const off = own ? wingOffWater(x, y) : 0;
   let waveRoll = 0;
   let through = 1;
@@ -8034,7 +8310,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     const p = sea.surf.place;
     const c = Math.cos(heading);
     const n = Math.sin(heading);
-    waveRoll = -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
+    waveRoll = own ? 0 : -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
     through = surfHides(x, y, wave) ? 0.3 : 1;
   }
   const mesh = drawChaseBoards(ctx, viewCamera(), [{
@@ -8048,6 +8324,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     wingZM: stance.deckM - MAST_M * cos + off,
     alpha: (ghost ? 0.72 : 1) * through,
     tilt: waterTilt(x, y, heading),
+    ...(own ? ownCraft(stance, x, y) : null),
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
@@ -8056,7 +8333,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
   if (mesh) {
     if (!ghost) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
+      if (!own || shadeUnder()) drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
     }
   } else {
     drawBoardOnWater(
@@ -9891,7 +10168,8 @@ function updateRideHeightGauge(replay) {
   const gauge = document.getElementById('rideHeightGauge');
   if (!gauge) return;
   const lift = replay ? replay.liftM : shownBoardLiftM;
-  const height = replay ? replay.rideM : rideHeightM;
+  // In the air it is the real height over the water.
+  const height = replay ? replay.rideM : rideHeightM + (waveRide.state.mode === 'air' ? Math.max(0, wingOffWater(pos.x, pos.y)) : 0);
   const show = (lift || 0) >= BOARD_LIFT_M * 0.98 && Number.isFinite(height);
   if (show !== rideGaugeShown) {
     gauge.classList.toggle('on', show);
@@ -9904,7 +10182,7 @@ function updateRideHeightGauge(replay) {
   if (mark) mark.style.bottom = pct(height);
   if (value) {
     value.style.bottom = pct(height);
-    const cm = `${Math.round(height * 100)} cm`;
+    const cm = height > 1 ? `${height.toFixed(1)} m` : `${Math.round(height * 100)} cm`;
     if (value.textContent !== cm) value.textContent = cm;
   }
   gauge.classList.toggle('breach', !replay && propBreachS > 0);

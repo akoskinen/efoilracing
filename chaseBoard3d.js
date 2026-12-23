@@ -737,12 +737,23 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
 
 const ORIGIN = new THREE.Vector3();
 
+// `pose.water` { n, at } is any plane, its point in metres from the board's
+// place. Without one, `tilt` is the slope of the water there.
+function waterPlane(pose, ppm) {
+  const w = pose.water;
+  if (w) return { n: w.n, x: pose.x + w.at[0] * ppm, y: pose.y + w.at[1] * ppm, z: w.at[2] * ppm };
+  const n = [-(pose.tilt?.x || 0), -(pose.tilt?.y || 0), 1];
+  const l = Math.hypot(n[0], n[1], 1);
+  return { n: [n[0] / l, n[1] / l, 1 / l], x: pose.x, y: pose.y, z: 0 };
+}
+
 // The water's plane for this board. `tilt` is its slope along world x and y.
-function placeWater(pose) {
+function placeWater(pose, ppm) {
   const N = waterUniforms.uWaterN.value;
   const A = waterUniforms.uWaterAt.value;
-  N.set(-(pose.tilt?.x || 0), pose.tilt?.y || 0, 1).normalize();
-  A.set(pose.x, -pose.y, 0);
+  const { n, x, y, z } = waterPlane(pose, ppm);
+  N.set(n[0], -n[1], n[2]);
+  A.set(x, -y, z);
   gl.water[0].setFromNormalAndCoplanarPoint(N, A);
   gl.below[0].copy(gl.water[0]).negate();
 }
@@ -777,7 +788,16 @@ function place(group, pose, ppm, mirror) {
   const tx = pose.x - sinH * side;
   const ty = -(pose.y + cosH * side);
   const tz = (pose.wingZM || 0) * ppm;
-  group.matrix.set(
+  const ax = pose.axes;
+  if (ax) {
+    const [wx, wy, wz] = pose.wingAt;
+    group.matrix.set(
+      ax.r[0] * k, ax.u[0] * k, ax.f[0] * k, pose.x + wx * ppm,
+      -ax.r[1] * k, -ax.u[1] * k, -ax.f[1] * k, -(pose.y + wy * ppm),
+      ax.r[2] * k, ax.u[2] * k, ax.f[2] * k, wz * ppm,
+      0, 0, 0, 1
+    );
+  } else group.matrix.set(
     rx * k, ux * k, fx * k, tx,
     ry * k, uy * k, fy * k, ty,
     rz * k, uz * k, fz * k, tz,
@@ -809,6 +829,11 @@ function scenePoint(pose, ppm, x, y, z) {
   x *= MODEL_M;
   y *= MODEL_M;
   z *= MODEL_M;
+  if (pose.axes) {
+    const { r, u, f } = pose.axes;
+    const at = i => (r[i] * x + u[i] * y + f[i] * z + pose.wingAt[i]) * ppm;
+    return { x: pose.x + at(0), y: pose.y + at(1), z: at(2) };
+  }
   const pitch = pose.pitch || 0;
   if (pitch) {
     const cosP = Math.cos(pitch);
@@ -829,8 +854,8 @@ function scenePoint(pose, ppm, x, y, z) {
 
 function screenBox(cam, pose, ppm) {
   const { min, max } = craft;
-  const gx = pose.tilt?.x || 0;
-  const gy = pose.tilt?.y || 0;
+  const water = waterPlane(pose, ppm);
+  const [nx, ny, nz] = water.n;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -857,8 +882,8 @@ function screenBox(cam, pose, ppm) {
         const p = scenePoint(pose, ppm, x, y, z);
         add(p);
         // The sheen hangs as far below the plane as the craft stands above it.
-        const w = 2 * (p.z - (p.x - pose.x) * gx - (p.y - pose.y) * gy) / (1 + gx * gx + gy * gy);
-        add({ x: p.x + w * gx, y: p.y + w * gy, z: p.z - w });
+        const w = 2 * ((p.x - water.x) * nx + (p.y - water.y) * ny + (p.z - water.z) * nz);
+        add({ x: p.x - w * nx, y: p.y - w * ny, z: p.z - w * nz });
       }
     }
   }
@@ -893,7 +918,7 @@ function renderJob(cam, job, ppm) {
   const far = Math.max(near * 4, box.maxD * 1.15 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
-  placeWater(pose);
+  placeWater(pose, ppm);
   const clear = pose.clear || 0;
   waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
   waterUniforms.uClear.value = clear;
@@ -932,7 +957,8 @@ function renderJob(cam, job, ppm) {
  * `{ x, y, heading, roll, pitch, wingSideM, wingZM, alpha, ghost, spray }` with
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
  * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
- * the water there and `clear` (0..1) how well what is under it shows. Returns false until the
+ * the water there (or `water`, any plane), `axes` with `wingAt` places the board
+ * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {

@@ -203,6 +203,16 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - Over the reef the mast, motor and wing show under water, drawn where Snell's law makes them appear (`SUNK_PROJECT` in `chaseBoard3d.js`). Only at surf spots (`clear` in `drawCraft`). The board, its reflection and this part are all cut at one water plane, tilted with the wave (`waterTilt`).
 - `node --check` passes some broken module files. Check a copy named `.mjs`.
 
+## Just landed: the board leaves the water (waiting for Antti's check in Safari and with the pad)
+
+Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in the roadmap under "Milestone: riding the wall, jumps and wipeouts".
+
+- `waveRide.js` holds the ride on a wave. The board follows the wave's real section, up the wall, past vertical and along the ceiling, held on by its speed. It is no longer placed on one height per spot, so do not go back to `surfAt` for the rider's height or tilt on a wave.
+- When the wing can't pull hard enough to stay in, the board flies: head-on over the crest, off the end of the ceiling, or over the falls. Landing too hard, crooked or tilted is a wipeout, and so is the tube shutting on the rider. The board tumbles, floats, rights itself after about 3 s and starts from a standstill.
+- A pumped jump works on any water: three squeezes of the trigger in rhythm, then a fourth pulled to the end, above 18 km/h and nearly upright (`createPump`).
+- **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
+- The camera stays inside the open tube and turns its eye to keep the board in the picture (`stepGaze`, `wantEyePush` in `engine.js`).
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

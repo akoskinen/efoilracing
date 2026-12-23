@@ -390,6 +390,122 @@ export function surfAt(p, waves, x, y, out = {}, deep = false) {
   return null;
 }
 
+// --- The section as a road (waveRide.js) ---
+// A board follows the surface itself, so its place is how far along the
+// section it is, not how high the water is there: a wall that leans over has
+// three heights at one spot. Distances run from the flat water in front back
+// up the wall, under the lip and out to its tip, in wave heights, and equal
+// `u` on the flat. The back and the top of the lip go by `u`.
+export const SURF_CREST_Q = FROM[1];
+export const SURF_TIP_Q = FROM[2];
+const cutU = new Float32Array(SURF_Q);
+const cutZ = new Float32Array(SURF_Q);
+const cutA = new Float32Array(SURF_Q);
+const cutF = new Float32Array(SURF_Q);
+let cutT = NaN;
+
+/** The section at `T`, ready for roadAt and roadFrom. */
+export function surfCut(T) {
+  surfTable();
+  const k = Math.max(0, Math.min(SURF_T - 1.001, (T - T0) / T_STEP));
+  if (k !== cutT) {
+    cutT = k;
+    const k0 = Math.floor(k);
+    const f = k - k0;
+    for (let q = SURF_Q - 1; q >= 0; q--) {
+      cutU[q] = at(k0, q, 0) * (1 - f) + at(k0 + 1, q, 0) * f;
+      cutZ[q] = at(k0, q, 1) * (1 - f) + at(k0 + 1, q, 1) * f;
+      cutF[q] = at(k0, q, 4) * (1 - f) + at(k0 + 1, q, 4) * f;
+      cutA[q] = q === SURF_Q - 1 ? cutU[q] : cutA[q + 1] - Math.hypot(cutU[q + 1] - cutU[q], cutZ[q + 1] - cutZ[q]);
+    }
+  }
+  return { u: cutU, z: cutZ, a: cutA, foam: cutF };
+}
+
+/** Where the section is at distance `a`: u, z and foam. */
+export function roadAt(cut, a, out = {}) {
+  let lo = 0;
+  let hi = SURF_Q - 1;
+  while (hi - lo > 1) {
+    const m = (lo + hi) >> 1;
+    if (cut.a[m] <= a) lo = m; else hi = m;
+  }
+  const t = Math.max(0, Math.min(1, (a - cut.a[lo]) / Math.max(1e-6, cut.a[hi] - cut.a[lo])));
+  out.u = cut.u[lo] + (cut.u[hi] - cut.u[lo]) * t;
+  out.z = cut.z[lo] + (cut.z[hi] - cut.z[lo]) * t;
+  out.foam = cut.foam[lo] + (cut.foam[hi] - cut.foam[lo]) * t;
+  // Past either end the water runs on level.
+  if (a > cut.a[SURF_Q - 1]) out.u += a - cut.a[SURF_Q - 1];
+  if (a < cut.a[0]) out.u += a - cut.a[0];
+  return out;
+}
+
+/** The distance along the section of the water at `u`: the lowest, or from the `back` over the crest. */
+export function roadFrom(cut, u, back = false) {
+  if (!back) {
+    for (let q = SURF_Q - 1; q > SURF_TIP_Q; q--) {
+      if (cut.u[q - 1] > cut.u[q]) break;
+      if (u >= cut.u[q - 1]) {
+        return { a: cut.a[q - 1] + (cut.a[q] - cut.a[q - 1]) * Math.min(1, (u - cut.u[q - 1]) / Math.max(1e-6, cut.u[q] - cut.u[q - 1])), back: false };
+      }
+    }
+  }
+  for (let q = 1; q <= SURF_TIP_Q; q++) {
+    if (u <= cut.u[q]) {
+      return { a: cut.a[q - 1] + (cut.a[q] - cut.a[q - 1]) * Math.max(0, Math.min(1, (u - cut.u[q - 1]) / Math.max(1e-6, cut.u[q] - cut.u[q - 1]))), back: true };
+    }
+  }
+  return { a: cut.a[SURF_TIP_Q], back: true };
+}
+
+/** The wave a spot is on, and the numbers its section hangs on. Null off the waves. */
+export function surfFrame(p, waves, x, y, index = null) {
+  const rx = (x - p.x) / p.ppm;
+  const ry = (y - p.y) / p.ppm;
+  const along = rx * p.dx + ry * p.dy;
+  const across = -rx * p.dy + ry * p.dx;
+  for (const w of waves) {
+    if (index != null && w.i !== index) continue;
+    const fr = surfSlice(p, w, across);
+    if (!fr || fr.h < 0.3) continue;
+    fr.u = along - fr.crest;
+    if (index == null && (fr.u < -8.8 * fr.h || fr.u > 6 * fr.h)) continue;
+    return fr;
+  }
+  return null;
+}
+
+/** The underside of the lip over a spot, metres above still water. Null with open sky there. */
+export function surfCeiling(p, waves, x, y) {
+  const fr = surfFrame(p, waves, x, y);
+  if (!fr || fr.T < 0.25 || fr.T > SHUT_S[1] - 0.6) return null;
+  const cut = surfCut(fr.T);
+  const u = fr.u / fr.h;
+  for (let q = SURF_TIP_Q; q < FROM[4]; q++) {
+    if (u <= cut.u[q] && u >= cut.u[q + 1]) {
+      const t = (cut.u[q] - u) / Math.max(1e-6, cut.u[q] - cut.u[q + 1]);
+      return (cut.z[q] + (cut.z[q + 1] - cut.z[q]) * t) * fr.h;
+    }
+    if (cut.u[q + 1] > cut.u[q] && q > FROM[3]) break;
+  }
+  return null;
+}
+
+/** One wave's section `across` metres along its crest: T, height, and where its u starts. */
+export function surfSlice(p, w, across) {
+  const s = Math.abs(across);
+  if (s > SIDE_M[1] * p.wide) return null;
+  const bend = BEND_M * p.wide;
+  return {
+    w, across,
+    h: w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide)),
+    T: (w.t - crestS(s, ROUND_M * p.wide) / p.peel) / p.slow,
+    crest: p.speed * w.t - s * s / (2 * bend),
+    lean: across / bend
+  };
+}
+export const SURF_SHUT_S = SHUT_S;
+
 const f = v => v.toFixed(4);
 
 const SURF_POINT = `

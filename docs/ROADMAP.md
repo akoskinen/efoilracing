@@ -52,6 +52,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
+| `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
 | `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
@@ -220,6 +221,22 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
 
+## Milestone: riding the wall, jumps and wipeouts (23 December 2026)
+
+`cursor/wave-physics`, on top of `cursor/breaking-waves`. Waiting for Antti's check in Safari, with the pad and on the iPhone.
+
+Antti: the board got into odd positions on a vertical face and "sticks to the water surface like glue". The water was one height for each spot with its slope capped, so a wall past vertical had no right answer, and nothing let the board leave the water.
+
+- **On the wave** (`face`). The board's place is a distance along the wave's section (`road`: flat water, wall, ceiling, edge of the lip), and steering works as if that curve were rolled out flat. The surface's own direction (`waveSurface`) gives the board its axes, so it can stand on the wall or hang from the ceiling. Water runs up the face and carries the board (`waterFlow`).
+- **What holds it on.** The lift needed is speed squared times the bend of the path, plus gravity across the surface. Where that turns negative past `holdMs2` the wing slides out, and at 0.32 m the board is free. A bend tighter than the foil can turn costs speed. The lip's two sides meet at its tip and must not be averaged across it: that once threw the board up through the roof.
+- **In the air.** Gravity, a little drag, and part of the spin it left with. The rider brings the board level and steering turns it. The height gauge shows the real height, in metres above 1 m.
+- **Landing.** A wipeout above 9.5 m/s into the water, 55 degrees of tilt or 65 degrees crooked (`WAVE_TUNING`). The tube shutting on the rider is one too. The board tumbles, floats, rights itself after about 3.2 s in the water and is ready from a standstill.
+- **The pumped jump** (`createPump`). Three squeezes 0.28 to 1.3 s apart, then a fourth past 96%, gives 3.4 to 4.6 m/s upward: about 1.1 m and a second in the air. Only on the foil, above 18 km/h, under 25 degrees of lean.
+- **Timed laps** see none of it.
+- **Drawing.** `craftPose` eases the axes and `ownCraft` hands them to `chaseBoard3d.js` (`axes`, `wingAt`, `water`), which can cut the board at any water plane, not just a level one.
+- **The camera.** Under the lip the eye stays 0.55 m below it (`surfCeiling`) and out in the open middle of the tube (`wantEyePush`), because behind a board high on the wall there is solid water. `stepGaze` turns the look, not the place, when the board would leave the frame.
+- Known: nothing stops the board at the beach, and white water can wash it up on the sand.
+
 ## Milestone: breaking waves and the tube (step 2 of the swell, 23 December 2026)
 
 `cursor/breaking-waves`, on top of `cursor/swell`. Waiting for Antti's check in Safari and on the iPhone.
@@ -233,7 +250,7 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **White water** (`foam.js`). A tile made at start-up: billows on billows, with their slopes so the sun shades them, and the net of bubbles that thin foam opens into. The shader moves it as the water moves, with milky water under and round it: "lies" is still water, left behind the wave and drawn up the wall; "falls" is born at the crest and goes down with the lip, its place in the pattern being the moment it was thrown; "rolls" is two layers taking turns, so the front boils. Never pin foam to the wave: it then stands still on a falling lip (Antti, 23 December 2026). Do not go back to `waveNoise` for foam: its square cells, on lumps finer than the mesh, were the "white bricks". `lumps` must stay longer than the spacing of the columns.
 - **Spray** (`DROP_VERT`). 6,000 drops and mist puffs a wave, half on touch, each worked out from its own number, with no state. The offshore wind tears them off the crest and carries them back over the wave (`WIND`). Where the lip lands (`FALL_S`) they burst up and ahead in jets, hardest in the first moment, and the rolling white water keeps throwing a few. White water has no hard outline: seen edge-on it frays (`sheer`).
 - **The reef** (`reef.js`). Deep water shoals to 2.3 m along the same line the wave breaks on (`reefDepthAt`). `waterFace` bends the sight line at the surface and `reefSee` looks up what is on the bottom, so it swims with the ripples and stretches up the foot of a wave. The bottom is one tile of sand, coral and light nets made at start-up, used at several sizes. The real Supertubos breaks on sand; the reef is Antti's idea, for the look.
-- **The ride** (`stepSurfRide`, `update`). Speed is the slope of the water along the heading minus the drag of the board or foil, and the motor only adds what its trigger asks for. That is why a wave carries the board with the motor off, about 28 to 46 km/h on the 3 m wave and over 50 on 8 m. A wall too steep to climb and white water take the board along (`carryOnSurf`). Nothing knocks the rider off.
+- **The ride** (`stepSurfRide`, `update`). Speed is the slope of the water along the heading minus the drag of the board or foil, and the motor only adds what its trigger asks for. That is why a wave carries the board with the motor off, about 28 to 46 km/h on the 3 m wave and over 50 on 8 m. Walls, white water and falls are in `waveRide.js` now, see "Riding the wall, jumps and wipeouts".
 - **The camera** comes in to 5 m behind and 1.35 m up and looks down the line (`SURF_CAM`), and also when a wave stands between it and the board. A camera set with the pad is left alone. A board behind the lip shows faintly.
 - **The clock** counts the seconds in the tube and keeps the last ride's time until the next tube.
 - **Sound.** The hull recording slowed to about half speed (`SURF_ROAR`), by distance to the nearest white water.
