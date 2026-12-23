@@ -28,6 +28,9 @@ const LAYERS = [
   { sizeM: 13.7, turn: -0.35, slope: 0.06, driftMs: 1.0 },
   { sizeM: 61, turn: 0.4, slope: 0.035, driftMs: 2.2 }
 ];
+// The wind's patches: how far till they repeat, and how fast they drift (m/s).
+const GUST_M = 390;
+const GUST_MS = 1.8;
 // Water nobody has picked a colour for: a clear green blue.
 export const DEFAULT_TINT = [0.055, 0.19, 0.225];
 const DEFAULT_SHOAL_M = 24;
@@ -55,6 +58,7 @@ uniform vec3 u_waterTint;
 // How far out from the shore the photo still shows through, metres.
 uniform float u_shoalM;
 uniform vec2 u_rippleAt[3];
+uniform vec2 u_gustAt;
 float shoreDistance(vec2 delta) {
   vec2 a = (delta - u_shoreFarRect.xy) / u_shoreFarRect.z;
   float far = (texture2D(u_shoreFar, a).r * 255.0 - 128.0) * u_shoreStep.y;
@@ -92,7 +96,7 @@ vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, f
   if (wet <= 0.0) return vec4(0.0);
   vec2 m = delta / u_ppm;
   // Wind comes in patches: smoother and darker here, ruffled there.
-  float gust = 0.55 + 0.9 * texture2D(u_ripple, along / 390.0 + u_rippleAt[2] * 0.13).b * ${f(RIPPLE_RANGE)};
+  float gust = 0.55 + 0.9 * texture2D(u_ripple, along / ${f(GUST_M)} + u_gustAt).b * ${f(RIPPLE_RANGE)};
   // The lee of the shore is calmer.
   gust *= mix(0.55, 1.0, smoothstep(0.0, 60.0, shore));
   // A steep face is drawn smooth.
@@ -162,6 +166,17 @@ vec4 waterShade(vec3 photo, vec2 delta, float z) {
   return waterFace(photo, vec3(delta, -u_eyeUp), z, delta / u_ppm, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
 }
 `;
+
+/**
+ * Where the eye is in the wind's pattern, as a share of its tile. It only ever
+ * jumps by whole tiles, so the patches lie still on the sea while the camera
+ * moves. (They once borrowed a ripple layer's offset, scaled down: every 61 m
+ * that wrapped, and all of them jumped 50 m.)
+ */
+export function gustOffset(xM, yM, time) {
+  const wrap = v => v - Math.floor(v);
+  return [wrap((xM - time * GUST_MS) / GUST_M), wrap(yM / GUST_M)];
+}
 
 /** One tile of ripples: slopes in red and green, mean square slope in blue. */
 export function rippleTile(n = RIPPLE_N) {
@@ -291,6 +306,7 @@ export function createWater(gl) {
         at[i * 2 + 1] = wrap((-ex * d + ey * c) / l.sizeM);
       });
       gl.uniform2fv(loc('u_rippleAt'), at);
+      gl.uniform2fv(loc('u_gustAt'), gustOffset(ex, ey, time));
     }
   };
 }

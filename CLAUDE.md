@@ -233,6 +233,14 @@ Branch `cursor/ocean-sound`, on top of `cursor/true-scale`. Details are in the r
 - **It is calm between waves and behind one.** A wave blocks its own noise when its crest cuts the line from the camera to the white water (`wallBetween` in `surf.js`). Do not make the open sea noisy again.
 - After the first crash the lip keeps crashing where a wide piece of the crest lands at once (`lipSections`, from the same `crestJitter` as the picture), over a roar that surges with them and fizzles out at the beach (`surfHeard`).
 
+## Just landed: no gaps, a clean crest, and wind that stays put (waiting for Antti's check in Safari)
+
+Also on `cursor/ocean-sound`, 23 December 2026. Details are in the roadmap under "Milestone: no gaps, a clean crest, still wind".
+
+- The far hills' mesh has no hole in the middle any more (`chaseHills.js`): it fills in under and past the last tiles, where the bare sky used to show as white wedges.
+- Any pattern on the water must be placed by the world, not by the camera. An offset may only wrap by whole tiles of its own size (`gustOffset` in `chaseWater.js`). Never scale another layer's wrapped offset: that made the wind patches jump 50 m.
+- The rows of the lip lie on the crest until the wave throws, so they need the crest's own light (`glow` in `surf.js`), or a dark line runs along it.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

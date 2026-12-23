@@ -92,6 +92,10 @@ function section(T) {
   const rootZ = top - 0.17 * lip;
   const p1 = [mix(0.42 * face, -0.62, steep), mix(top, top * 0.52, steep)];
   const p2 = [mix(0.55 * face, 0.0, steep), -deep];
+  // Until it throws, the lip's rows all lie on the crest, and the light there
+  // has to be the same from the back over to the face. Any less in them drew a
+  // dark thread along the whole crest.
+  const glow = 0.8 * (0.33 + 0.67 * steep);
   const out = [];
   const jet = tau => [REACH * tau, top - (top + deep) * tau * tau];
   // White water lies only where the wave has been since it broke. It moves
@@ -117,12 +121,12 @@ function section(T) {
     const u = NEAR_U[0] * Math.pow(p, 1.7);
     // Where it has broken, the water behind stays white for a while.
     const left = landed * 0.75 * Math.exp(u / 4) * smooth(0, -0.6, u) * reached(u);
-    add(u, top * Math.exp(-((u / back) ** 2)) * smooth(NEAR_U[0], NEAR_U[0] + 3.5, u), left, (0.3 + 0.7 * steep) * 0.7 * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
+    add(u, top * Math.exp(-((u / back) ** 2)) * smooth(NEAR_U[0], NEAR_U[0] + 3.5, u), left, mix(glow, (0.3 + 0.7 * steep) * 0.7, lip) * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
   }
   for (let i = 0; i < PART[1]; i++) {
     const f = i / PART[1];
     const [u, z] = jet(f * flung);
-    add(u, z, lip * smooth(0, 0.85, f) * 0.8, steep * (0.5 + 0.5 * f * lip), 0, f * Math.PI / 4);
+    add(u, z, lip * smooth(0, 0.85, f) * 0.8, mix(glow, steep * (0.5 + 0.5 * f), lip), 0, f * Math.PI / 4);
   }
   for (let i = 0; i < PART[2]; i++) {
     const f = 1 - i / PART[2];
@@ -131,7 +135,7 @@ function section(T) {
     const len = Math.hypot(REACH, 2 * (top + deep) * tau);
     const thick = 0.17 * lip * Math.pow(1 - f, 0.7);
     add(u - 2 * (top + deep) * tau / len * thick, z - REACH / len * thick, lip * smooth(0.6, 1, f) * 0.7,
-      steep * (0.55 + 0.4 * f), lip * 0.35 * (1 - f), Math.PI * (1 / 4 + 0.14 * (1 - f)));
+      mix(glow, steep * (0.55 + 0.4 * f), lip), lip * 0.35 * (1 - f), Math.PI * (1 / 4 + 0.14 * (1 - f)));
   }
   for (let i = 0; i < PART[3]; i++) {
     const t = i / PART[3];
@@ -140,7 +144,7 @@ function section(T) {
     const c = 3 * (1 - t) * t * t;
     const d = t ** 3;
     add(b * p1[0] + c * p2[0] + d * face, a * rootZ + b * p1[1] + c * p2[1] - d * deep,
-      landed * 0.5 * smooth(0.45, 1, t), (0.35 + 0.65 * steep) * 0.9 * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
+      landed * 0.5 * smooth(0.45, 1, t), mix(glow, (0.35 + 0.65 * steep) * 0.9, lip) * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
       Math.PI * (0.39 + 0.11 * t));
   }
   for (let i = 0; i <= PART[4]; i++) {
@@ -888,6 +892,12 @@ void main() {
   // Near the crest and in the lip there is little water in the way, and the
   // sky behind shows through it, bent, and greener the more there is.
   float clear_ = exp(-0.17 * v_row.z) * smoothstep(-8.0, -3.0, v_on.z) * (1.0 - inside);
+  // Looking down on an unbroken crest there is the whole wave underneath,
+  // not the little that is behind it on the level.
+  float down_ = smoothstep(0.04, 0.3, -view.z) * (1.0 - smoothstep(0.0, 0.4, v_on.z));
+  clear_ *= 1.0 - down_;
+  // So less light comes up through it as well.
+  thin *= 1.0 - 0.62 * down_;
   // Metres of water behind a big wall let less light through than a lip.
   thin *= 1.0 - 0.5 * smoothstep(8.0, 32.0, v_row.z);
   if (clear_ > 0.002) {

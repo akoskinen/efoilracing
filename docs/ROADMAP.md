@@ -221,6 +221,14 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
 
+## Milestone: no gaps, a clean crest, still wind
+
+23 December 2026, branch `cursor/ocean-sound`, from three things Antti saw at Peniche with the camera high.
+
+- **White wedges.** Tiles reach about 520 m from the board, and the far hills' mesh began at a 700 m circle round the venue. From out at sea neither covered the space between, and the sky showed. The mesh now has a flat disc in the middle. In a low ride it skips everything within 380 m of the eye (`u_skip`), where the tiles always reach, to save the pixels; from higher up it is drawn whole. Where it is flattened round the eye it asks the water map what is sea, so fewer coarse hills lie over the water. Seen from 400 m a green wedge can still show where the coarse hills meet the sea (Cascais).
+- **Dark line on the crest.** Two causes. The lip's rows, folded up on the crest before it throws, let no light through (`glow` fixes it). And the crest was drawn as thin water with the sky behind it even when looked down on, which showed dark water; that now fades out as the view tips down, until the wave throws.
+- **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
+
 ## Milestone: the sound of the sea
 
 Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `oceanSound`, `surfSoundLevel` and `lipBooms` in `engine.js` feed it. Waiting for Antti's check in Safari and on the iPhone.

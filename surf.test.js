@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
+import { SURF_CREST_Q, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -221,5 +221,16 @@ test('it is loud in front of a breaking wave and quiet behind it', () => {
     const hit = surfLandings(p, 100, 100 + p.everyS)[0];
     const ear = off => lipShut(p, hit, hit.x + p.dx * off * PPM, hit.y + p.dy * off * PPM, 2);
     assert.ok(ear(3 * h) < 0.01 && ear(-6 * h) > 0.9);
+  }
+});
+
+test('the light along an unbroken crest has no dark thread in it', () => {
+  const t = surfTable();
+  const thin = (k, q) => t[(k * SURF_Q + q) * 7 + 5];
+  // The first second of the table, long before the lip throws.
+  for (let k = 0; k < 10; k++) {
+    for (let q = SURF_CREST_Q - 3; q < SURF_CREST_Q + 40; q++) {
+      assert.ok(Math.abs(thin(k, q + 1) - thin(k, q)) < 0.05, `row ${q}: ${thin(k, q)} to ${thin(k, q + 1)}`);
+    }
   }
 });
