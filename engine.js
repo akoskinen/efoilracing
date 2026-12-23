@@ -4110,15 +4110,28 @@ const SURF_CAM_TAU = 0.5;
 
 // Catch a wave and the camera keeps looking the way it looks at that moment,
 // so the rider can carve up and down the face under it (Antti, 23 December
-// 2026). The right stick turns it from there. Off the wave it swings back
-// behind the board. Straight behind the board is often behind the crest, so
+// 2026). The right stick turns it from there. Away from the break it swings
+// back behind the board. Straight behind the board is often behind the crest, so
 // unless the stick has turned the camera it first settles along the wave
-// (`to`), onto the open face. `k` is how much the hold counts, `off` how long the
+// (`to`), onto the open face. `wave` is on while it rides one, `k` is how much the hold counts, `off` how long the
 // board has been off the wave. The pad's own pose from before is kept.
-const surfHold = { on: false, k: 0, dir: 0, to: 0, orbit: 0, pad: false, off: 0 };
+const surfHold = { on: false, wave: false, k: 0, dir: 0, to: 0, orbit: 0, pad: false, off: 0 };
 const SURF_LET_GO_S = 1.2;
 const SURF_SWING_BACK_S = 0.9;
 const SURF_SETTLE_S = 0.7;
+// With a gamepad it holds this near a break too, not just on a wave, and lets
+// go a little further out. Without one nothing could turn the camera, and the
+// rider would soon be steering toward it.
+const SURF_AREA_M = [250, 280];
+
+/** Metres from the board to where waves break: the peak, and in from it. */
+function surfBreakM() {
+  const p = sea.surf.place;
+  const x = (pos.x - p.x) / p.ppm;
+  const y = (pos.y - p.y) / p.ppm;
+  const along = Math.max(0, Math.min(p.spot.runM, x * p.dx + y * p.dy));
+  return Math.hypot(x - p.dx * along, y - p.dy * along);
+}
 
 /** `hd` turned most of the way to straight along the crest. */
 function alongWave(hd) {
@@ -4128,21 +4141,29 @@ function alongWave(hd) {
 
 function stepSurfHold(dt, w, caught) {
   const h = surfHold;
-  if (camFlight || !isChaseZoom()) { dropSurfHold(); return; }
+  if (camFlight || !isChaseZoom()) { h.wave = false; dropSurfHold(); return; }
+  const turned = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit;
+  if (h.wave) {
+    const still = w && speed * speedConversion > 7 && w.T > -10 && w.T < 5 && w.u > -2.2 * w.waveM && w.u < 7 * w.waveM;
+    h.off = still ? 0 : h.off + dt;
+    if (h.off > SURF_LET_GO_S) h.wave = false;
+  } else if (caught > 0.5) {
+    h.wave = true;
+    h.off = 0;
+    if (h.on && !turned) h.to = alongWave(heading);
+  }
+  const near = padConnected && surfBreakM() < SURF_AREA_M[h.on ? 1 : 0];
   if (!h.on) {
     h.k *= Math.exp(-dt / SURF_SWING_BACK_S);
     if (h.k < 0.002) h.k = 0;
-    if (caught > 0.5) {
-      const own = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit;
-      Object.assign(h, { on: true, k: 1, dir: viewBearing, to: own ? heading + chaseOrbit() : alongWave(heading), orbit: chaseOrbit(), pad: !!padChase, off: 0 });
+    if (h.wave || near) {
+      const to = h.wave && !turned ? alongWave(heading) : heading + chaseOrbit();
+      Object.assign(h, { on: true, k: 1, dir: viewBearing, to, orbit: chaseOrbit(), pad: !!padChase });
     }
     return;
   }
   h.dir += angleDelta(h.dir, h.to) * (1 - Math.exp(-dt / SURF_SETTLE_S));
-  const kmh = speed * speedConversion;
-  const still = w && kmh > 7 && w.T > -10 && w.T < 5 && w.u > -2.2 * w.waveM && w.u < 7 * w.waveM;
-  h.off = still ? 0 : h.off + dt;
-  if (h.off > SURF_LET_GO_S) dropSurfHold(true);
+  if (!h.wave && !near) dropSurfHold(true);
 }
 
 /** Let the camera go: at once, or `gently` back to behind the board. */
@@ -4164,17 +4185,20 @@ const SURF_OVER_M = 3;   // more from further back
 
 function stepSurfOver(dt, w) {
   let want = 0;
-  if (surfHold.on && w && w.cover < 0.3) {
+  if (surfHold.on && !(w && w.cover >= 0.3)) {
     const cam = viewCamera();
     const { place: p, waves } = sea.surf;
-    const base = padChase ? padChase.heightM : SURF_CAM.heightM;
+    const base = (padChase || padChaseFromBlend()).heightM;
+    const water = w ? w.h : 0;
     const backM = Math.hypot(cam.eyeX - pos.x, cam.eyeY - pos.y) / p.ppm;
-    const deck = w.h + 0.4;
+    const deck = water + 0.4;
     for (let i = 2; i <= 12; i++) {
       const t = i / 12;
       const hit = surfAt(p, waves, pos.x + (cam.eyeX - pos.x) * t, pos.y + (cam.eyeY - pos.y) * t, surfHit, true);
-      if (hit) want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - w.h - base);
+      if (hit) want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - water - base);
     }
+    // Off the wave, one that comes between brings the camera in, as on it.
+    if (!w && want > 0.3) surfRide.hiddenS = 2.5;
     // Never steeper than 45 degrees down.
     want = Math.max(0, Math.min(want, Math.max(SURF_OVER_M, backM * 0.65), backM - base));
   }
@@ -4193,6 +4217,7 @@ function chaseBearing(hd) {
 
 function stepSurfRide(dt) {
   if (!sea.surf) {
+    surfHold.wave = false;
     dropSurfHold();
     surfRide.cam = surfRide.cover = surfRide.foam = 0;
     return null;
@@ -4213,7 +4238,7 @@ function stepSurfRide(dt) {
   stepSurfOver(dt, w);
   stepSurfHold(dt, w, riding * smooth01(0.35, 0.6, line));
   const ease = 1 - Math.exp(-dt / SURF_CAM_TAU);
-  surfRide.cam += (Math.max(riding, hidden, surfHold.on ? 1 : 0) - surfRide.cam) * ease;
+  surfRide.cam += (Math.max(riding, hidden, surfHold.wave ? 1 : 0) - surfRide.cam) * ease;
   // Far back in the tube the walls close in, and the camera with them.
   surfRide.deep += ((w && w.cover > 0.3 ? smooth01(0.7, 1.6, w.T) : 0) - surfRide.deep) * ease;
   surfRide.cover = w ? w.cover : 0;
@@ -4552,8 +4577,9 @@ let padViewZoom = 1;
 
 function resetPadChase() {
   padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
-  // On a wave, back to the view along it, and held there.
-  if (surfHold.on) Object.assign(surfHold, { to: alongWave(heading), orbit: 0, pad: true });
+  // Where the camera is held: back to the view along the wave, or off one to
+  // straight behind the board as it heads now. Then held there.
+  if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: true });
   padCamVel.orbit = 0;
   padCamVel.climb = 0;
   padCamVel.zoom = 0;
