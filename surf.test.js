@@ -131,3 +131,21 @@ test('a wing under the surface does not feel the lumps on the crest', () => {
   };
   assert.ok(jolt(true) < jolt(false) / 4, `${jolt(true)} against ${jolt(false)}`);
 });
+
+test('the water runs out level behind a wave and ahead of the next, however high', () => {
+  for (const h of [3.2, 12, 30]) {
+    const p = place(h);
+    for (let time = 500; time < 500 + p.everyS; time += 1.7) {
+      const waves = surfWaves(p, time);
+      let last = null;
+      for (let a = -900; a < p.runM; a += 0.5) {
+        const hit = surfAt(p, waves, p.x + (p.dx * a - p.dy * 60) * PPM, p.y + (p.dy * a + p.dx * 60) * PPM, {}, true);
+        // Where one wave's water ends and the open sea or the next one begins.
+        if (last && !(hit && last.hit && Math.abs(hit.u - last.hit.u) < 5)) {
+          assert.ok(Math.abs((hit ? hit.h : 0) - (last.hit ? last.hit.h : 0)) < 0.02, `a step at ${h} m`);
+        }
+        last = { hit };
+      }
+    }
+  }
+});

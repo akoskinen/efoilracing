@@ -59,6 +59,13 @@ const COME_S = 20;
 const LAY_M = 42;
 // How far ahead of the crest rolling white water reaches.
 const FRONT = 1.15;
+// A wave is looked for this many heights behind and ahead of its crest. The
+// section is level with the sea at both ends, or a big wave ends in a step.
+const NEAR_U = [-9, 8];
+// A board gets on a wave between these, on the level water at its ends, and
+// off again at SURF_OFF, so neither moves it.
+export const SURF_ON = [-8.8, 7.6];
+export const SURF_OFF = [-8.9, 7.9];
 const U_RANGE = [-10, 14];
 const Z_RANGE = [-0.4, 1.4];
 
@@ -107,10 +114,10 @@ function section(T) {
   };
   for (let i = 0; i < PART[0]; i++) {
     const p = 1 - i / PART[0];
-    const u = -9 * Math.pow(p, 1.7);
+    const u = NEAR_U[0] * Math.pow(p, 1.7);
     // Where it has broken, the water behind stays white for a while.
     const left = landed * 0.75 * Math.exp(u / 4) * smooth(0, -0.6, u) * reached(u);
-    add(u, top * Math.exp(-((u / back) ** 2)), left, (0.3 + 0.7 * steep) * 0.7 * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
+    add(u, top * Math.exp(-((u / back) ** 2)) * smooth(NEAR_U[0], NEAR_U[0] + 3.5, u), left, (0.3 + 0.7 * steep) * 0.7 * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
   }
   for (let i = 0; i < PART[1]; i++) {
     const f = i / PART[1];
@@ -144,7 +151,7 @@ function section(T) {
     const out_ = u - REACH - 0.2 - 0.35 * smooth(FALL_S, 2.6, T);
     const heap = burst * Math.exp(-((out_ / (out_ < 0 ? 0.24 : 0.36)) ** 2));
     const hit = landed * Math.exp(-((out_ / (out_ < 0 ? 0.45 : 0.75)) ** 2));
-    add(u, -deep * (1 - smooth(0, 5, run)) + heap, hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, FRONT + run);
+    add(u, -deep * (1 - smooth(0, Math.min(5, NEAR_U[1] - 0.7 - face), run)) + heap, hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, FRONT + run);
   }
   return soften(out, T < 0.4 ? mix(0.2, 0.05, smooth(-1.6, 0.4, T)) : mix(0.05, 0.16, shut));
 }
@@ -373,7 +380,7 @@ export function surfAt(p, waves, x, y, out = {}, deep = false) {
     const h = w.h * side;
     if (h < 0.03) continue;
     const u = (along - p.speed * w.t + s * s / (2 * BEND_M * p.wide)) / h;
-    if (u < -9 || u > 8) continue;
+    if (u < NEAR_U[0] || u > NEAR_U[1]) continue;
     const even = (w.t - round / p.peel) / p.slow;
     // Only as it is about to throw: the wall before that is even.
     const T = even + crestJitter(s, way, w, p.slow) * smooth(-2.5, -0.3, even);
@@ -443,6 +450,8 @@ export function roadAt(cut, a, out = {}) {
 /** The distance along the section of the water at `u`: the lowest, or from the `back` over the crest. */
 export function roadFrom(cut, u, back = false) {
   if (!back) {
+    // Past the end the water runs on level.
+    if (u > cut.u[SURF_Q - 1]) return { a: cut.a[SURF_Q - 1] + u - cut.u[SURF_Q - 1], back: false };
     for (let q = SURF_Q - 1; q > SURF_TIP_Q; q--) {
       if (cut.u[q - 1] > cut.u[q]) break;
       if (u >= cut.u[q - 1]) {
@@ -469,7 +478,7 @@ export function surfFrame(p, waves, x, y, index = null) {
     const fr = surfSlice(p, w, across);
     if (!fr || fr.h < 0.3) continue;
     fr.u = along - fr.crest;
-    if (index == null && (fr.u < -8.8 * fr.h || fr.u > 6 * fr.h)) continue;
+    if (index == null && (fr.u < SURF_ON[0] * fr.h || fr.u > SURF_ON[1] * fr.h)) continue;
     return fr;
   }
   return null;

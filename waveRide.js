@@ -19,7 +19,7 @@
 // vectors: f its nose, u its top, r its right (u x f).
 ////////////////////////////////////////////////////////////
 
-import { SURF_CREST_Q, SURF_SHUT_S, SURF_TIP_Q, roadAt, roadFrom, surfCut, surfFrame, surfSlice } from './surf.js';
+import { SURF_CREST_Q, SURF_OFF, SURF_SHUT_S, SURF_TIP_Q, roadAt, roadFrom, surfCut, surfFrame, surfSlice } from './surf.js';
 
 const G = 9.81;
 
@@ -298,7 +298,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     }
     s.across += o.ms * at.sin * dt;
     at = waveSurface(p, w, s.across, s.road, s.back, o.heading, tune);
-    if (!at || at.u > 6.4 * at.h || at.u < -8.9 * at.h) {
+    if (!at || at.u > SURF_OFF[1] * at.h || at.u < SURF_OFF[0] * at.h) {
       const out = at ? { x: at.x, y: at.y } : null;
       Object.assign(s, { mode: 'off', at: null, last: null, gap: 0, gapV: 0 });
       return out;
