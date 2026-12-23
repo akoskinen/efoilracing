@@ -173,7 +173,7 @@ Branch `cursor/foil-wake`, on top of `cursor/menton-town`. Details are in the ro
 
 - Flying, the board leaves only a long, thin V (`chaseTrail.js`): two low crests, shaded by their slope, 26 s long, for the rider, the ghost and a replay. No white line. White water is for take-off, a breach, a touchdown and the rail while it touches. Do not bring back a ring per mast droplet: that was the "contrail".
 - The turn buoys reflect in the water (`chaseBuoys3d.js`), with the board's plain ripples.
-- The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed.
+- The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed. Keep it a smooth, near-pure tone: overtones or a detuned twin make it a drill (Antti).
 
 ## Next: commentary
 

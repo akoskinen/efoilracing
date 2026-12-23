@@ -5,7 +5,9 @@
 // propeller has to push water, so the revs climb toward it: quickly at first,
 // then only as fast as the board itself picks up. Out of the water, in a
 // breach, the load is gone and the revs jump. The hum follows the revs and is
-// loudest when the motor works hardest. No recording: a few soft tones.
+// loudest when the motor works hardest. No recording: one smooth tone, close to
+// a soft whistle. Stacked overtones, or two tones beating against each other,
+// make it a drill (Antti, 23 December 2026).
 ////////////////////////////////////////////////////////////
 
 const clamp01 = v => Math.max(0, Math.min(1, v));
@@ -16,9 +18,10 @@ export const MOTOR_TUNING = {
   slip: 0.75,       // revs at which the prop just runs along with the water
   drag: 0.05,
   inertia: 0.6,
-  lowHz: 58,        // the hum just turning over, and flat out
-  highHz: 292,
-  level: 0.042
+  lowHz: 130,       // the tone just turning over, and flat out
+  highHz: 640,
+  whistle: 0.2,     // how much of the octave above comes in with the revs
+  level: 0.03
 };
 
 /** One motor. Revs run from 0 to 1, flat out at top speed. */
@@ -46,7 +49,7 @@ export function motorVoice({ revs, effort }, { wind = 0, heightM = 0 } = {}, tun
   const near = clamp01(1 - (heightM - 4) / 56);
   return {
     hz: tune.lowHz + (tune.highHz - tune.lowHz) * revs,
-    level: clamp01(revs / 0.12) * (0.16 + 0.24 * revs + 0.6 * effort) * (1 - 0.85 * clamp01(wind)) * near * near
+    level: clamp01(revs / 0.12) * (0.16 + 0.24 * revs + 0.6 * effort) * (1 - 0.92 * clamp01(wind)) * near * near
   };
 }
 
@@ -54,46 +57,47 @@ export function motorVoice({ revs, effort }, { wind = 0, heightM = 0 } = {}, tun
 export function createMotorSound(ctx, out, tune = MOTOR_TUNING) {
   const master = ctx.createGain();
   master.gain.value = 0;
-  // Water swallows the top end; more of it comes through with the revs.
-  const dull = ctx.createBiquadFilter();
-  dull.type = 'lowpass';
-  dull.Q.value = 0.4;
-  dull.frequency.value = 500;
-  dull.connect(master).connect(out);
+  master.connect(out);
 
-  const add = (partials, times, gain) => {
+  const add = (times, gain) => {
     const osc = ctx.createOscillator();
-    osc.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(partials.length), Float32Array.from(partials)));
     osc.frequency.value = tune.lowHz * times;
     const g = ctx.createGain();
     g.gain.value = gain;
-    osc.connect(g).connect(dull);
+    osc.connect(g).connect(master);
     osc.start();
-    return { osc, times };
+    return { osc, times, gain: g.gain };
   };
-  // The windings' hum, a hair-off twin that makes it breathe, and the shaft
-  // an octave down. The sixth partial is the faint whine of the magnets.
-  const tones = [
-    add([0, 1, 0.42, 0.2, 0.07, 0.03, 0.09], 1, 0.6),
-    add([0, 1, 0.3, 0.1], 1.0035, 0.3),
-    add([0, 1, 0.15], 0.5, 0.28)
-  ];
+  // Pure sines only: the tone, a little body an octave down, and the whistle
+  // an octave up. Exact octaves, so nothing beats.
+  const whistle = add(2, 0);
+  const tones = [add(1, 0.85), add(0.5, 0.14), whistle];
+  // A slow drift of a few cents, so it is not a test tone.
+  const drift = ctx.createOscillator();
+  drift.frequency.value = 0.7;
+  const cents = ctx.createGain();
+  cents.gain.value = 7;
+  drift.connect(cents);
+  for (const t of tones) cents.connect(t.osc.detune);
+  drift.start();
   let lastHz = 0;
   let lastLevel = 0;
   return {
     play({ hz, level }, at = ctx.currentTime) {
       if (Math.abs(hz - lastHz) > 0.2) {
-        for (const t of tones) t.osc.frequency.setTargetAtTime(hz * t.times, at, 0.03);
-        dull.frequency.setTargetAtTime(380 + 3.6 * hz, at, 0.05);
+        for (const t of tones) t.osc.frequency.setTargetAtTime(hz * t.times, at, 0.06);
+        const high = clamp01((hz - tune.lowHz) / (tune.highHz - tune.lowHz));
+        whistle.gain.setTargetAtTime(tune.whistle * high * high, at, 0.1);
         lastHz = hz;
       }
       if (Math.abs(level - lastLevel) > 0.004 || (level === 0) !== (lastLevel === 0)) {
-        master.gain.setTargetAtTime(level * tune.level, at, 0.05);
+        master.gain.setTargetAtTime(level * tune.level, at, 0.09);
         lastLevel = level;
       }
     },
     stop() {
       for (const t of tones) t.osc.stop();
+      drift.stop();
       master.disconnect();
     }
   };
