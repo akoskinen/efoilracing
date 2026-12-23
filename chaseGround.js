@@ -6,6 +6,8 @@
 import { viewDepth } from './chaseCam.js';
 import { AIR_GLSL } from './chaseAir.js';
 import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
+import { WATER_GLSL, createWater } from './chaseWater.js';
+import { createHills } from './chaseHills.js';
 
 const VERT = `
 attribute vec2 a_delta;
@@ -55,13 +57,17 @@ varying float v_z;
 uniform sampler2D u_tex;
 uniform float u_ppm;
 uniform float u_dim;
+uniform float u_eyeUp;
 ${AIR_GLSL}
 ${WAVE_GLSL}
+${WATER_GLSL}
 void main() {
-  vec3 c = texture2D(u_tex, v_uv).rgb;
-  c = mix(c, WASH, u_dim);
+  vec3 photo = texture2D(u_tex, v_uv).rgb;
+  vec4 water = waterShade(photo, v_delta, v_z);
+  vec3 c = mix(photo, WASH, u_dim);
   // The board's waves light the washed water, so they read on the dark map.
-  c = waveShade(c, v_delta, v_z);
+  if (water.a < 1.0) c = waveShade(c, v_delta, v_z);
+  c = mix(c, mix(water.rgb, WASH, u_dim), water.a);
   c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
   gl_FragColor = vec4(c, 1.0);
 }
@@ -128,6 +134,9 @@ void main() {
     // Far clouds sink into the haze along with everything else.
     col = mix(col, cloud, cover * 0.92 * exp(-t / 30000.0));
   }
+  // The sun and the bright air round it.
+  float near = max(dot(dir, SUN), 0.0);
+  col += vec3(1.0, 0.93, 0.78) * (pow(near, 900.0) * 1.2 + pow(near, 40.0) * 0.16 + pow(near, 6.0) * 0.07);
   gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -153,21 +162,18 @@ export function createGroundRenderer(canvas) {
   });
   if (!gl) return null;
 
-  const program = gl.createProgram();
-  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(program) || 'link');
-  }
-
-  const sky = gl.createProgram();
-  gl.attachShader(sky, compile(gl, gl.VERTEX_SHADER, SKY_VERT));
-  gl.attachShader(sky, compile(gl, gl.FRAGMENT_SHADER, SKY_FRAG));
-  gl.linkProgram(sky);
-  if (!gl.getProgramParameter(sky, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(sky) || 'link');
-  }
+  const link = (vert, frag) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vert));
+    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, frag));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link');
+    return p;
+  };
+  const program = link(VERT, FRAG);
+  const sky = link(SKY_VERT, SKY_FRAG);
+  const water = createWater(gl);
+  const hills = createHills(gl, link);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -293,8 +299,10 @@ export function createGroundRenderer(canvas) {
      * `air` (optional) draws the sky first and hazes and washes the ground:
      * { ppm, dim, thin, eyeM: [x, y, z] metres, time: seconds }.
      * `wave` (optional) is chaseWaves' step input; null lets it settle.
+     * `venue` (optional) turns on real water and far hills:
+     * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
      */
-    draw(camera, quads, clear, air, wave) {
+    draw(camera, quads, clear, air, wave, venue) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -305,7 +313,10 @@ export function createGroundRenderer(canvas) {
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (air) drawSky(camera, air);
+      if (air) {
+        drawSky(camera, air);
+        hills.draw(venue, camera, air.ppm, air.thin);
+      }
       if (!quads.length) return;
 
       gl.useProgram(program);
@@ -323,6 +334,7 @@ export function createGroundRenderer(canvas) {
       gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
       if (waves) waves.bind(program, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
       else gl.uniform1f(loc('u_waveOn'), 0);
+      water.bind(program, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
       const shiftLoc = loc('u_shift');
       let shifted = false;
 

@@ -140,6 +140,15 @@ From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5
 - The board pitches about the wing with its flight path (`boardPitchDeg`, `createPitch`): the climb over the speed, plus the angle of attack the foil needs (level at 50 km/h, up to about 4.5° nose up just off the water) and a little more while a climb speeds up. On the water the bow rises about 4° at 10 km/h. Takeoff noses up about 8°; settling off the foil stays near flat. The climb-and-dip part calms with speed (half by 55 km/h, `calmFromKmh`/`calmSpanKmh`), since fast a small pitch is already a hard climb, and the board eases into a new pitch over 0.28 s (`tauS`) after its climb is smoothed over 0.15 s (Antti found 0.12 s twitchy). A full throttle squeeze swings the pitch about 7° at 20 km/h, 4° at 30, under 2° at 45. Ghosts and replays get the same from their recorded height (`ghostPitchRad`). `pose.pitch` in `chaseBoard3d.js` turns the model.
 - The mast gauge right of the speed shows the height, the breach and touchdown zones and the 50 cm mark, and a pink tick for the ghost within 40 m.
 
+## Just landed: real water, sun, sky and far hills (waiting for Antti's check in Safari and on the iPhone)
+
+First step of the realism plan Antti picked on 22 December 2026 (water on every course, then Munich as a detailed venue, then Menton, then race-day life; ask before starting the next). Branch `cursor/real-water`. Details are in the roadmap under "Milestone: real water".
+
+- The satellite photo is only used for land and the shallows. Water is shaded in `chaseWater.js`: its own colour, sky reflection, sun glitter, wind ripples and gusts, with the wave sim's slopes and foam on top. `?water=0` is the old photo, for comparison.
+- Every light uses one sun, `SUN_DIR` in `chaseAir.js` (south, 40° up). Do not give a new layer its own.
+- `data/venues/` holds a water map and the far hills for every shared course. **After adding a course at a new place, run `node tools/bakeVenues.mjs`** (about 20 s); `venueWater.test.js` fails until it is there. Set the water's colour by hand as `tint` in `data/venues/index.json`; the script keeps it. A course without files builds the same maps in the browser.
+- From 1200 m to 3000 m of eye height it all fades back to the plain washed photo, so the 5 km view and the globe hand-over are unchanged.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

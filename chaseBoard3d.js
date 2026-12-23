@@ -15,6 +15,7 @@
 import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
+import { SUN_DIR } from './chaseAir.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
@@ -47,7 +48,8 @@ function setup() {
     const scene = new THREE.Scene();
     scene.add(new THREE.HemisphereLight(0xffffff, 0xb8c4cc, 2.7));
     const sun = new THREE.DirectionalLight(0xfff8ee, 1.6);
-    sun.position.set(0.35, -0.15, 0.92);
+    // The same sun as the sky and the water. Scene y points north, its y south.
+    sun.position.set(SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]);
     scene.add(sun);
 
     const camera = new THREE.PerspectiveCamera();

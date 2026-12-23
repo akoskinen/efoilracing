@@ -14,7 +14,8 @@ import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.j
 import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus, resetHelsinkiBundle, retireHelsinkiBundle } from './helsinkiMesh.js';
 import { addHelsinkiTileMeshes, helsinkiTileEpoch, helsinkiTilesStatus, noteHelsinkiTiles, resetHelsinkiTiles } from './helsinkiTiles.js';
 import { frameBudget } from './helsinkiGpu.js';
-import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, fogDensity, HAZE_RGB } from './chaseAir.js';
+import { coastField, venueScape } from './venueScape.js';
+import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, fogDensity, HAZE_RGB, SUN_DIR } from './chaseAir.js';
 
 // Milliseconds per frame for turning arrived Helsinki patches into meshes.
 const CITY_BUILD_MS = 4;
@@ -28,10 +29,6 @@ const SERVERS = [
 const OSM_MAP = 'https://api.openstreetmap.org/api/0.6/map';
 const OSM_RADIUS_M = 480;
 const RELOAD_M = 650;
-// The scenery fetch stays close. This wider coast is only for cutting the
-// reality mesh off the water, so a distant shore does not grow dark blobs
-// while the rider is still looking at it from the beach.
-const CLIP_RADIUS_M = 4200;
 const RETRY_MS = 20000;
 
 let view = null;
@@ -62,9 +59,10 @@ function setup() {
     scene.fog = new THREE.FogExp2(new THREE.Color(...HAZE_RGB), 0);
     // Kept under 1 so the beige blocks stay beige. The old sum clipped
     // every wall to white and turned the skyline into a bright mess.
-    scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x6d6458, 0.62));
-    const sun = new THREE.DirectionalLight(0xfff4e4, 0.55);
-    sun.position.set(0.45, 0.25, 0.85);
+    scene.add(new THREE.HemisphereLight(0xd5e4ee, 0x8d8478, 1.0));
+    const sun = new THREE.DirectionalLight(0xfff4e4, 0.95);
+    // Scene y points north, the shared sun's y points south.
+    sun.position.set(SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]);
     scene.add(sun);
     const camera = new THREE.PerspectiveCamera();
     camera.matrixAutoUpdate = false;
@@ -126,13 +124,20 @@ function geometryFrom(mesh, project, ppm) {
   const pos = new Float32Array(n * 3);
   const nrm = new Float32Array(n * 3);
   const col = new Float32Array(mesh.col);
+  // Track metres to the scene (east, north), so a turned course is lit from
+  // the same side as the rest. The north part used to be mirrored.
+  const o = project(0, 0);
+  const e = project(1, 0);
+  const f = project(0, 1);
   for (let i = 0; i < n; i++) {
     const p = project(mesh.pos[i * 3], mesh.pos[i * 3 + 1]);
     pos[i * 3] = p.x;
     pos[i * 3 + 1] = -p.y;
     pos[i * 3 + 2] = mesh.pos[i * 3 + 2] * ppm;
-    const nx = mesh.nrm[i * 3];
-    const ny = -mesh.nrm[i * 3 + 1];
+    const mx = mesh.nrm[i * 3] / ppm;
+    const my = mesh.nrm[i * 3 + 1] / ppm;
+    const nx = mx * (e.x - o.x) + my * (f.x - o.x);
+    const ny = -(mx * (e.y - o.y) + my * (f.y - o.y));
     const nz = mesh.nrm[i * 3 + 2];
     const len = Math.hypot(nx, ny, nz) || 1;
     nrm[i * 3] = nx / len;
@@ -665,42 +670,8 @@ async function fetchOsm(geo, center, elevationP) {
 let clip = null;
 let lastMask = undefined;
 let lastCity = false;
-let clipJob = null;
-let clipGen = 0;
-let clipRetryAt = 0;
 
-async function fetchCoastMask(geo, center) {
-  const r = CLIP_RADIUS_M;
-  const around = `(around:${r},${center.lat},${center.lng})`;
-  const q = `[out:json][timeout:25];(` +
-    `way["natural"="coastline"]${around};` +
-    `way["place"~"^(island|islet)$"]${around};` +
-    `way["natural"="water"]${around};` +
-    `way["man_made"~"^(breakwater|groyne|pier)$"]${around};` +
-    `way["waterway"="dock"]${around};` +
-    `);out tags geom;`;
-  const focus = latLngToMeters(geo, center.lat, center.lng);
-  try {
-    const attempts = SERVERS.map(async url => {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { Accept: 'application/json' },
-        body: new URLSearchParams({ data: q }),
-        signal: AbortSignal.timeout(20000)
-      });
-      if (!res.ok) throw new Error('coast mask ' + res.status);
-      const json = await res.json();
-      return buildShoreModel(json.elements || [], geo, focus, r, null).field;
-    });
-    return await Promise.any(attempts);
-  } catch (err) {
-    // The map extract is smaller, so this fallback covers the near ride
-    // when Overpass is refusing the wide query.
-    const elements = await fetchOsmBox(center.lat, center.lng, 1800, 0, 2);
-    return buildShoreModel(elements, geo, focus, 1800, null).field;
-  }
-}
-
+// The water maps cut the sea out of the city mesh (venueScape.js).
 function ensureClip(frame, ll) {
   if (!helsinkiCovers(ll.lat, ll.lng)) {
     if (clip) {
@@ -709,24 +680,11 @@ function ensureClip(frame, ll) {
     }
     return;
   }
+  const scape = venueScape(frame.geo.origin);
   const key = originKey(frame.geo);
-  if (clip && clip.key === key && haversineMeters(ll, clip.center) < 1600) return;
-  if (clipJob && clipJob.key === key && haversineMeters(ll, clipJob.center) < 400) return;
-  if (performance.now() < clipRetryAt) return;
-  const gen = ++clipGen;
-  const center = { lat: ll.lat, lng: ll.lng };
-  clipJob = { gen, key, center };
-  fetchCoastMask(frame.geo, center).then(field => {
-    if (!clipJob || clipJob.gen !== gen || !field) return;
-    clip = { key, center, field };
-    clipJob = null;
-    gpuSig = '';
-  }).catch(err => {
-    if (!clipJob || clipJob.gen !== gen) return;
-    clipJob = null;
-    clipRetryAt = performance.now() + 15000;
-    console.warn('Helsinki coast mask', err);
-  });
+  if (!scape || (clip && clip.key === key && clip.scape === scape)) return;
+  clip = { key, scape, field: coastField(scape, frame.geo) };
+  gpuSig = '';
 }
 
 function syncModel(frame) {
@@ -887,8 +845,6 @@ export function drawChaseShore(ctx, cam, frame) {
 export function chaseShoreDebug() {
   return {
     coastField: !!clip,
-    coastLoading: !!clipJob,
-    coastRetryInMs: Math.max(0, Math.round(clipRetryAt - performance.now())),
     shore: ready ? ready.model.counts : null
   };
 }

@@ -9,6 +9,7 @@
 import * as THREE from './lib/three/three.module.min.js';
 import { depthAt, projectClipped, projectHeight } from './chaseCam.js';
 import { buildInflatedTetra, makeBuoySolid } from './inflatedTetraBuoy.js';
+import { SUN_DIR } from './chaseAir.js';
 
 /** Tip height above the water, in meters. */
 export const INFLATABLE_HEIGHT_M = 1.5;
@@ -142,7 +143,8 @@ function setup() {
     // Fixed sun. A light that followed the camera made each facet flash as
     // the rider turned around the buoy.
     const sun = new THREE.DirectionalLight(0xfff8ee, 1.5);
-    sun.position.set(0.28, 0.18, 0.94);
+    // The same sun as the sky and the water. Scene y points north, its y south.
+    sun.position.set(SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]);
     scene.add(sun);
 
     const camera = new THREE.PerspectiveCamera();

@@ -1,0 +1,166 @@
+////////////////////////////////////////////////////////////
+// chaseHills.js — draws the far hills (hillRing.js) behind the ground.
+//
+// One static mesh, one draw call, farthest ring first so nearer hills cover
+// the ones behind without a depth buffer. The ground is painted over it
+// afterwards, so only what stands above the flat horizon shows.
+////////////////////////////////////////////////////////////
+
+import { AIR_GLSL, SUN_DIR } from './chaseAir.js';
+import { HILL_AZ, HILL_RINGS, earthDrop, hillRadius } from './hillRing.js';
+
+export const HILL_VERT = `
+attribute vec3 a_pos;
+attribute vec2 a_look;
+uniform vec3 u_eye;
+uniform vec2 u_f;
+uniform vec3 u_r3;
+uniform vec3 u_u3;
+uniform float u_sp;
+uniform float u_cp;
+uniform float u_focal;
+uniform vec2 u_view;
+varying vec3 v_rel;
+varying vec2 v_look;
+varying float v_up;
+varying vec2 v_at;
+void main() {
+  // Metres here; the projection only cares about directions.
+  vec3 d = a_pos - u_eye;
+  float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
+  v_rel = d;
+  v_look = a_look;
+  v_up = a_pos.z;
+  v_at = a_pos.xy;
+}
+`;
+
+export const HILL_FRAG = `
+precision highp float;
+varying vec3 v_rel;
+varying vec2 v_look;
+varying float v_up;
+uniform float u_fade;
+${AIR_GLSL}
+varying vec2 v_at;
+float grain(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  vec4 h = fract(sin(vec4(dot(i, vec2(12.99, 78.23)), dot(i + vec2(1.0, 0.0), vec2(12.99, 78.23)),
+    dot(i + vec2(0.0, 1.0), vec2(12.99, 78.23)), dot(i + 1.0, vec2(12.99, 78.23)))) * 43758.5);
+  return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+}
+void main() {
+  // Woods low down, bare rock where it is steep or high.
+  vec3 woods = vec3(0.19, 0.25, 0.17);
+  vec3 rock = vec3(0.47, 0.45, 0.41);
+  float d = length(v_rel);
+  // Patches of meadow, rock and forest; the finest fade out with distance.
+  float patch1 = grain(v_at / 420.0 + v_up / 260.0);
+  float patch2 = grain(v_at / 110.0);
+  float fine = exp(-d / 9000.0);
+  float bare = clamp(v_look.y + (patch1 - 0.5) * 0.7 + (patch2 - 0.5) * 0.45 * fine, 0.0, 1.0);
+  vec3 c = mix(woods, rock, bare) * v_look.x * (0.8 + 0.25 * patch1 + 0.3 * (patch2 - 0.2) * fine);
+  // Clearer air up high, the shore's own haze down at the water.
+  float high = (1.0 - exp(-d / 15000.0)) * 0.9 + 0.08;
+  float air = mix(hazeAmount(d), high, smoothstep(10.0, 240.0, v_up));
+  vec3 blue = mix(HAZE, ZENITH, 0.22);
+  c = mix(c, mix(blue, HAZE, air * air), max(air, high));
+  gl_FragColor = vec4(c, u_fade);
+}
+`;
+
+/** Vertices [x, y, z, light, rock] in metres round the venue, and triangle indices, far to near. */
+export function hillMesh(ring) {
+  const data = new Float32Array(HILL_AZ * HILL_RINGS * 5);
+  const h = (i, j) => ring[j * HILL_AZ + (i + HILL_AZ) % HILL_AZ] / 10;
+  for (let j = 0; j < HILL_RINGS; j++) {
+    const r = hillRadius(j);
+    const j0 = Math.max(0, j - 1);
+    const j1 = Math.min(HILL_RINGS - 1, j + 1);
+    for (let i = 0; i < HILL_AZ; i++) {
+      const a = i / HILL_AZ * 2 * Math.PI;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      const out = (h(i, j1) - h(i, j0)) / (hillRadius(j1) - hillRadius(j0));
+      const round = (h(i + 1, j) - h(i - 1, j)) / (4 * Math.PI * r / HILL_AZ);
+      const gx = out * c - round * s;
+      const gy = out * s + round * c;
+      const len = Math.hypot(gx, gy, 1);
+      const sun = Math.max(0, (-gx * SUN_DIR[0] - gy * SUN_DIR[1] + SUN_DIR[2]) / len);
+      const steep = Math.hypot(gx, gy);
+      const k = (j * HILL_AZ + i) * 5;
+      data[k] = c * r;
+      data[k + 1] = s * r;
+      data[k + 2] = h(i, j) - earthDrop(r);
+      data[k + 3] = 0.45 + 0.85 * sun;
+      data[k + 4] = Math.min(1, Math.max(0, (steep - 0.45) * 1.6) + Math.max(0, (h(i, j) - 1500) / 900));
+    }
+  }
+  const index = new Uint16Array(HILL_AZ * (HILL_RINGS - 1) * 6);
+  let o = 0;
+  for (let j = HILL_RINGS - 2; j >= 0; j--) {
+    for (let i = 0; i < HILL_AZ; i++) {
+      const a = j * HILL_AZ + i;
+      const b = j * HILL_AZ + (i + 1) % HILL_AZ;
+      index.set([a + HILL_AZ, b + HILL_AZ, b, a + HILL_AZ, b, a], o);
+      o += 6;
+    }
+  }
+  return { data, index };
+}
+
+/** `link(vert, frag)` compiles in the ground renderer's context. */
+export function createHills(gl, link) {
+  const program = link(HILL_VERT, HILL_FRAG);
+  const verts = gl.createBuffer();
+  const tris = gl.createBuffer();
+  let held = null;
+  let count = 0;
+  return {
+    /** `water` as in chaseWater's bind(); `thin` as in chaseAir. */
+    draw(water, camera, ppm, thin) {
+      const s = water && water.scape;
+      if (!s || !s.hills || !(water.amount > 0)) return;
+      gl.useProgram(program);
+      gl.bindBuffer(gl.ARRAY_BUFFER, verts);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, tris);
+      if (held !== s.hills) {
+        const mesh = hillMesh(s.hills);
+        gl.bufferData(gl.ARRAY_BUFFER, mesh.data, gl.STATIC_DRAW);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.index, gl.STATIC_DRAW);
+        count = mesh.index.length;
+        held = s.hills;
+      }
+      const loc = name => gl.getUniformLocation(program, name);
+      const at = water.toWorldLatLng(s.lat, s.lng);
+      gl.uniform3f(loc('u_eye'), (camera.eyeX - at.x) / ppm, (camera.eyeY - at.y) / ppm, camera.eyeZ / ppm);
+      gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
+      gl.uniform3fv(loc('u_r3'), camera.r3);
+      gl.uniform3fv(loc('u_u3'), camera.u3);
+      gl.uniform1f(loc('u_sp'), camera.sp);
+      gl.uniform1f(loc('u_cp'), camera.cp);
+      gl.uniform1f(loc('u_focal'), camera.f);
+      gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
+      gl.uniform1f(loc('u_hazeThin'), thin);
+      gl.uniform1f(loc('u_fade'), water.amount);
+      const pos = gl.getAttribLocation(program, 'a_pos');
+      const look = gl.getAttribLocation(program, 'a_look');
+      gl.enableVertexAttribArray(pos);
+      gl.enableVertexAttribArray(look);
+      gl.vertexAttribPointer(pos, 3, gl.FLOAT, false, 20, 0);
+      gl.vertexAttribPointer(look, 2, gl.FLOAT, false, 20, 12);
+      const blend = water.amount < 1;
+      if (blend) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+      if (blend) gl.disable(gl.BLEND);
+      gl.disableVertexAttribArray(pos);
+      gl.disableVertexAttribArray(look);
+    }
+  };
+}

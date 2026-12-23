@@ -40,6 +40,11 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
+| `chaseWater.js` | The water's look: colour, sky reflection, glitter, ripples, and the blend to the photo at the shore |
+| `chaseHills.js`, `hillRing.js` | The far hills behind the shore: a ring of terrain heights from 700 m to 32 km |
+| `waterMask.js` | Turns map tiles into a signed distance to the shore |
+| `venueScape.js`, `data/venues/` | Loads a course's water map and hills, or builds them in the browser |
+| `tools/bakeVenues.mjs` | Makes the files in `data/venues/` for every shared course |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
@@ -188,6 +193,16 @@ Antti asked for water that looks like water: the stroked wave fans and the bead 
 - **Shading** (`WAVE_GLSL`, called from the ground fragment shader after the dark wash): sky reflected off each wave face minus what flat water would reflect, a sun glint, a little light on faces toward the sun, then foam. Slopes are drawn 2.2 times steeper than simulated (`WAVE_SLOPE_GAIN`) so waves a few centimetres high still read from the chase camera. Only water (height 0) is shaded, and the effect fades out over the square's outer 12%.
 - **Retired while the sim runs:** the stroked hull wake fan (`drawHullWake`), the rail ripple strokes (`drawRailRipple`) and the broad bead-line wash on the water. The 15% mast, tip and rail hairlines and the droplet rings stay. A GPU that cannot render to half or full floats gets no sim, and the old strokes come back (`wavesSimulated()`).
 - **Not done yet:** droplets landing do not ripple the sim (they still draw rings). Waves near the shore can run onto flat land that has no height. Check the frame rate on the iPhone with `?perf`: the sim is one 512² pass a frame, and every water pixel near the board reads the grid five times.
+
+## Milestone: real water (23 December 2026, waiting for Antti's check in Safari)
+
+- **Where the water is** (`waterMask.js`): one byte a cell, 128 at the shore, more on water, less on land and piers. Near map 1024 cells of 2 m, far map 512 cells of 24 m. The outlines are OpenStreetMap's, through OpenFreeMap vector tiles (Overpass refused most requests). The Helsinki city mesh and the shore bank use the same maps to drop what floats on the water; the separate coastline download in `chaseShore.js` is gone.
+- **The shading** (`chaseWater.js`): three drifting layers of one ripple texture. Its blue channel keeps the steepness that mipmaps blur away, so far water gets rougher instead of flat and does not shimmer. Rough Fresnel (Bruneton) and sun glitter (Cox and Munk). A face leaning away from the eye mirrors the horizon, not the zenith; the zenith made the hull wake royal blue.
+- **Per place**: `tint` (water colour) and `shoalM` (how far out the photo shows through, 24 m if unset) in `data/venues/index.json`.
+- **Hills** (`chaseHills.js`): terrain from the AWS terrarium tiles, 192 directions by 30 distances, with the earth's curve. Drawn after the sky and before the ground.
+- **Wash and haze**: the dark wash is 6 to 12% near the water instead of 32 to 42%, and the haze starts at 250 m.
+- **Missing imagery**: Esri sends a grey picture where it has no sharp photo (all of Bodrum was grey up close). Tiles are asked for with `blankTile=false`, which answers 404, and the next coarser tile is used.
+- **Cost**: uncapped in headless Chrome on Antti's Mac, 3.8 to 3.9 ms a frame against 3.5 to 3.9 on `main`. Not measured on the iPhone yet.
 
 ## Milestone: one camera, board at real size
 

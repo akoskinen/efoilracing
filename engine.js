@@ -39,6 +39,7 @@ import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './ma
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
+import { coastField, venueScape } from "./venueScape.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -349,9 +350,9 @@ function updateGeoAttribution(show) {
     div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
     document.body.appendChild(div);
   }
-  div.textContent = realityMeshActive()
-    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0'
-    : 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
+  div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics'
+    + (realityMeshActive() ? ' \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0' : '')
+    + (lastScape ? ' \u00B7 Water \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap \u00B7 Terrain: Mapzen' : '');
   div.style.display = show ? 'block' : 'none';
 }
 
@@ -447,6 +448,8 @@ function requestGeoTile(z, x, y, priority) {
   if (e) {
     e.lastUsed = performance.now();
     if (priority < e.priority) e.priority = priority;
+    // No photo this sharp here: keep the next coarser one loaded instead.
+    if (e.status === 'error') requestGeoTile(z - 1, x >> 1, y >> 1, priority);
     return e;
   }
   e = {
@@ -521,7 +524,9 @@ function pumpGeoTileQueue() {
       best.status = 'error';
       pumpGeoTileQueue();
     };
-    img.src = `${GEO_TILE_URL}/${best.z}/${best.y}/${best.x}`;
+    // Where Esri has no photo this sharp it sends a grey "no data" picture.
+    // blankTile=false makes that a 404, and the coarser photo stays.
+    img.src = `${GEO_TILE_URL}/${best.z}/${best.y}/${best.x}?blankTile=false`;
   }
 }
 
@@ -878,12 +883,17 @@ function drawChaseGround(dim) {
       const ppm = pixelsPerMeter();
       // Lifted tiles are cached; a new land field or course starts afresh.
       const field = landField();
-      if (!liftCache || liftCache.field !== field || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
-        liftCache = Object.assign(createLiftCache(), { field, geo: geoCanvasTransform, ppm });
+      const scape = SKIP_WATER ? null : venueScape(currentTrack.geo.origin);
+      if (!liftCache || liftCache.field !== field || liftCache.scape !== scape || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
+        liftCache = Object.assign(createLiftCache(), {
+          field, scape, coast: coastField(scape, currentTrack.geo), geo: geoCanvasTransform, ppm
+        });
       }
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);
-        return landHeightAt(m.x, m.y);
+        // The loaded coast is rough; the water maps know the sea better.
+        const h = landHeightAt(m.x, m.y);
+        return h > 0 && liftCache.coast && liftCache.coast.isLand(m.x, m.y) === false ? 0 : h;
       }, liftCache);
       perfMark('lift');
     }
@@ -908,11 +918,43 @@ function drawChaseGround(dim) {
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null);
+  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null, air ? venueWater() : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   setReflectionWaves(probe);
   if (perf && probe) perf.refl = (perf.refl || 0) + 1;
   return air;
+}
+
+// Real water and far hills (chaseWater.js, chaseHills.js), full in the ride.
+// From high up the photo comes back, on the same fade as the city, so the
+// hand-over to and from the globe still shows the same picture.
+let lastScape = null;
+function rideSceneAmount() {
+  const cam = viewCamera();
+  const eyeM = cam.eyeZ / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  return 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
+}
+
+function venueWater() {
+  if (SKIP_WATER || !geoCanvasTransform) return null;
+  const scape = venueScape(currentTrack.geo.origin);
+  if (!scape) return null;
+  if (scape !== lastScape) {
+    lastScape = scape;
+    updateGeoAttribution(true);
+  }
+  const amount = rideSceneAmount();
+  if (!(amount > 0)) return null;
+  const px = 256 * Math.pow(2, geoCanvasTransform.zoom);
+  return {
+    scape,
+    amount,
+    toWorld: (x, y) => mercatorToCanvas(x * px, y * px),
+    toWorldLatLng: (lat, lng) => {
+      const w = latLngToWorldPx(lat, lng, geoCanvasTransform.zoom);
+      return mercatorToCanvas(w.x, w.y);
+    }
+  };
 }
 
 // --- The board's waves (chaseWaves.js) ---
@@ -7748,6 +7790,8 @@ const PERF_ARGS = new URLSearchParams(location.search);
 const PERF_ON = PERF_ARGS.has('perf');
 const SKIP_WAKE = PERF_ARGS.get('wake') === '0';
 const SKIP_SHORE = PERF_ARGS.get('shore') === '0';
+// The satellite photo instead of real water and far hills, for comparison.
+const SKIP_WATER = PERF_ARGS.get('water') === '0';
 // shore=copy copies the city into the game canvas as before, for A/B.
 const SHORE_COPY = PERF_ARGS.get('shore') === 'copy';
 let shoreLayerShown = false;
@@ -7888,7 +7932,10 @@ function gameLoop(timestamp) {
   shoreLayerShown = false;
   const intro = rideIntroFrame;
   const reveal = rideOverlay;
-  const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
+  // The wash is light in the ride, and the globe's own from high up.
+  const wash = intro ? intro.gates : reveal;
+  const near = geoCanvasTransform ? rideSceneAmount() : 0;
+  const overlay = (0.32 + 0.10 * wash) * (1 - near) + (0.06 + 0.06 * wash) * near;
   // On a real-world track the tilted view gets a sky, and the ground
   // shader lays the wash itself, under the haze.
   // One camera for every view: chase, race zoom and the overviews are only

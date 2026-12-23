@@ -13,13 +13,16 @@
 
 export const HAZE_RGB = [0.73, 0.80, 0.86];
 export const ZENITH_RGB = [0.22, 0.45, 0.76];
+// Where the sun stands, in world axes (x east, y south, z up): south by a
+// little east, 40° up, which is about where it was for the satellite photos.
+export const SUN_DIR = [0.2624, 0.7209, 0.6414];
 // The dark wash the game lays over the map so the course reads on top.
 export const WASH_RGB = [6 / 255, 14 / 255, 20 / 255];
 
-// Clear from the board out to HAZE_START_M. About 60 % air at 800 m and
-// 90 % at 1300 m, where the loaded city ends.
-const HAZE_START_M = 150;
-const HAZE_SCALE_M = 600;
+// Clear from the board out to HAZE_START_M, about 30 % air at 1300 m and
+// 90 % at 4 km. Far hills stand in clearer air (chaseHills.js).
+const HAZE_START_M = 250;
+const HAZE_SCALE_M = 2200;
 // Haze is thickest near the water. An eye this high or lower sees all of
 // it; twice as high, half.
 const HAZE_LAYER_M = 150;
@@ -34,10 +37,11 @@ export const AIR_GLSL = `
 const vec3 HAZE = ${glslVec3(HAZE_RGB)};
 const vec3 ZENITH = ${glslVec3(ZENITH_RGB)};
 const vec3 WASH = ${glslVec3(WASH_RGB)};
+const vec3 SUN = ${glslVec3(SUN_DIR)};
 uniform float u_hazeThin;
 float hazeAmount(float distM) {
   float d = max(distM * u_hazeThin - ${HAZE_START_M.toFixed(1)}, 0.0) / ${HAZE_SCALE_M.toFixed(1)};
-  return 1.0 - exp(-pow(d, 1.6));
+  return 1.0 - exp(-pow(d, 1.4));
 }
 `;
 
@@ -79,7 +83,7 @@ export const airUniforms = {
  * pixel. Its curve is close to hazeAmount() over the first kilometre.
  */
 export function fogDensity(ppm, thin) {
-  return 1.4e-3 * thin / Math.max(ppm, 1e-6);
+  return 4.2e-4 * thin / Math.max(ppm, 1e-6);
 }
 
 /**
