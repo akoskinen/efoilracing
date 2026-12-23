@@ -261,7 +261,7 @@ Landed with Claude on 10 December 2026. Not yet checked in Safari.
 - Board at 1:1. `CRAFT_DRAW_SCALE` is gone. `chaseBoard3d.js` scales the glTF by `MODEL_M = 0.5` (it was authored at 2×). `foilStance`, `MAST_CHORD_M` (0.12), `MAST_THICK_M` (0.02), `DECK_AHEAD_OF_MAST_M` (0.444), `RAIL_SPRAY_SPAN_M`, `BOARD_LENGTH_M` / `BOARD_BEAM_M`, the reflection fade (1.6 m), and the chase framing's lift are real metres.
 - Spray at 1:1. `chaseSpray.js` no longer takes a `scale`. Gravity, climb and throw are real. Droplet size, sheet thickness, trailing offset and tip span are half what they were, so the sheet keeps its proportion to the board.
 - The mesh draws in every view. The flat outline in `drawBoardOnWater` is only the stand-in while the model loads, at real size.
-- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. `drawBoardLocator` fades a white ring round the board between 14 px and 6 px of board length (pink for the ghost). The mesh stays drawn under it.
+- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. The white ring round the board went on 23 December 2026: `drawFarWake` draws the last stretch of the wake instead, and `drawGhostLocator` keeps the ghost's pink ring.
 
 What was there before is below, for reference.
 
