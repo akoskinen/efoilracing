@@ -158,6 +158,15 @@ Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: t
 - Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
 - Controls on every touch screen: the left thumb is a stick that starts where it lands, the right thumb a trigger, full on landing and less sliding down (`touchDrive.js`). They feed `racingPad()` as a gamepad would.
 
+## Just landed: Menton as a real town (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/menton-town`, on top of `cursor/real-water`. Details are in the roadmap under "Milestone: Menton town".
+
+- `chaseTown.js` draws the measured hillside, 5,893 real buildings and the basilica's bell tower, from three files (2.3 MB) in `data/venues/`. The grey OSM boxes are only the fallback when those files fail to load.
+- Baked by `node tools/bakeTown.mjs <venue id>` from IGN's open data, so it works for places in France. The credit with source and date in `updateGeoAttribution` is a licence condition; keep it.
+- The roofs carry the aerial photo. The walls are painted in the shader, because no open data shows the fronts.
+- Not done, for later steps: trees and palms, rock detail on the breakwaters, boats and beach life.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

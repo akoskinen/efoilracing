@@ -204,6 +204,17 @@ Antti asked for water that looks like water: the stroked wave fans and the bead 
 - **Missing imagery**: Esri sends a grey picture where it has no sharp photo (all of Bodrum was grey up close). Tiles are asked for with `blankTile=false`, which answers 404, and the next coarser tile is used.
 - **Cost**: uncapped in headless Chrome on Antti's Mac, 3.8 to 3.9 ms a frame against 3.5 to 3.9 on `main`. Not measured on the iPhone yet.
 
+## Milestone: Menton town
+
+Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/venues/index.json` has `<id>-town.bin`, `<id>-town-near.jpg` and `<id>-town-far.jpg`.
+
+- **Data.** `tools/bakeTown.mjs` reads IGN's Géoplateforme (no key): LiDAR HD ground at 2 m and surface at 1 m, BD TOPO outlines, BD ORTHO photos. Open licence (Licence Ouverte 2.0): name the source and a date. The layout is in `townFile.js`: a 12 m height grid over 4 km, a 3 m grid over the old town and the course, whose edge takes its heights from the coarse one so there is no crack, then the buildings.
+- **Heights.** Roof edge and ridge are percentiles of the scan inside each outline, not BD TOPO's own figures. Woods lift the ground to their tree tops. Land patches under 700 m² are sunk, because the scan caught boats. A bell tower is the part of a church roof that stands well above the rest.
+- **Drawing.** `chaseTown.js` builds two meshes once, in metres round the venue (503k triangles, two draw calls); a zoom or a turned course only changes their matrix. The ground stops at the waterline in the shader. Roofs use the ground's photo. Walls get a palette colour per house and shuttered windows, which average out with distance instead of shimmering.
+- **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
+- **Fallback.** If the files fail, the OSM extract and its boxes come back.
+- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 
 Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, with the old photo water as well as the new. He also found the ride slow-looking, the board big, and the readout in the way.

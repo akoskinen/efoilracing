@@ -70,7 +70,8 @@
    "lng": 7.508421,
    "name": "SFT - Menton Correct",
    "hills": true,
-   "tint": [0.028, 0.15, 0.235]
+   "tint": [0.028, 0.15, 0.235],
+   "town": true
   },
   {
    "id": "48.249_11.525",

@@ -13,8 +13,9 @@ import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.j
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
 import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus, resetHelsinkiBundle, retireHelsinkiBundle } from './helsinkiMesh.js';
 import { addHelsinkiTileMeshes, helsinkiTileEpoch, helsinkiTilesStatus, noteHelsinkiTiles, resetHelsinkiTiles } from './helsinkiTiles.js';
+import { addTown, forgetTown, noteTown, setTownEye, townState } from './chaseTown.js';
 import { frameBudget } from './helsinkiGpu.js';
-import { coastField, venueScape } from './venueScape.js';
+import { coastField, townExpected, venueScape } from './venueScape.js';
 import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, fogDensity, HAZE_RGB, SUN_DIR } from './chaseAir.js';
 
 // Milliseconds per frame for turning arrived Helsinki patches into meshes.
@@ -41,13 +42,24 @@ let terrainState = null;
 let retryAt = 0;
 let genCounter = 0;
 
+// The town's roofs and windows are straight edges, which show every step
+// without antialiasing. The Helsinki photo mesh is heavier and does not need
+// it, so the canvas is made anew when the ride goes from one to the other.
 function setup() {
+  const smooth = townActive();
+  if (view && view.smooth !== smooth) {
+    dropGpu();
+    const old = view.renderer;
+    view = null;
+    old.dispose();
+    old.forceContextLoss();
+  }
   if (view || failed) return view;
   try {
     const canvas = document.createElement('canvas');
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: false,
+      antialias: smooth,
       alpha: true,
       premultipliedAlpha: false
     });
@@ -69,6 +81,7 @@ function setup() {
     camera.matrixWorldAutoUpdate = false;
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      if (!view || view.renderer.domElement !== canvas) return;
       // Usually the GPU running out of memory. Everything is uploaded
       // again into a fresh renderer, so the scene blinks out meanwhile.
       console.warn('Chase shore: WebGL context lost, rebuilding the view');
@@ -76,11 +89,12 @@ function setup() {
       // the city is fetched again (from the browser cache) into the new view.
       resetHelsinkiBundle();
       resetHelsinkiTiles();
+      forgetTown();
       view = null;
       gpu = null;
       gpuSig = '';
     });
-    view = { renderer, scene, camera };
+    view = { renderer, scene, camera, smooth };
     return view;
   } catch (err) {
     console.warn('Chase shore: WebGL unavailable', err);
@@ -279,6 +293,7 @@ function releaseObj(obj) {
   // City patches keep their geometry. The next pass puts the same object
   // back, and a zoom or a new coast field builds a fresh one. A patch its
   // loader has dropped is freed here, now that nothing draws it.
+  if (obj.userData.keepTown) return;
   if (obj.userData.keepMap) {
     if (obj.userData.dead && obj.userData.release) obj.userData.release();
     return;
@@ -541,7 +556,7 @@ function ensureGpu(frame, model) {
   // The drawn disc follows the rider. A tenth of a degree is about 100 m,
   // so the scene is not rebuilt on every frame of a ride.
   const follow = city ? `|${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lat.toFixed(3)},${metersToLatLng(frame.geo, frame.focus.x, frame.focus.y).lng.toFixed(3)}` : '';
-  const sig = `${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${bundle}|${tiles}${follow}`;
+  const sig = `${townState()}|${frame.ppm.toFixed(4)}|${projectSig(frame.project)}|${bundle}|${tiles}${follow}`;
   if (gpu && gpuSig === sig) return;
   if (!setup()) return;
   if (!!city !== lastCity) {
@@ -572,7 +587,8 @@ function ensureGpu(frame, model) {
   }
   dropGpu();
   const made = [];
-  if (model) {
+  if (townActive()) addTown(made, frame.geo, frame.project, frame.ppm);
+  else if (model) {
     addTerrain(made, model.field, frame.project, frame.ppm);
     addMesh(made, model.shore, frame.project, frame.ppm, false);
     addMesh(made, model.woods, frame.project, frame.ppm, false);
@@ -697,10 +713,19 @@ function syncModel(frame) {
   else retireHelsinkiBundle();
   ensureClip(frame, ll);
   const key = originKey(frame.geo);
+  // A baked town (chaseTown.js) replaces the map extract and its gray boxes.
+  // The extract is only fetched when the town's files cannot be.
+  const scape = venueScape(frame.geo.origin);
+  noteTown(scape && scape.town ? scape : null);
+  if (townState() === 'ready') {
+    ensureGpu(frame, null);
+    return;
+  }
   if (ready && ready.key !== key) {
     ready = null;
     dropGpu();
   }
+  if (townState() === 'loading' || (!scape && townExpected(frame.geo.origin))) return;
   const keep = ready ? Math.min(RELOAD_M, ready.radius * 0.42) : RELOAD_M;
   if (ready && ready.key === key && haversineMeters(ll, ready.center) < keep) {
     ensureGpu(frame, ready.model);
@@ -751,6 +776,11 @@ export function elevationActive() {
 /** True while the Helsinki reality mesh is what the chase view is drawing. */
 export function realityMeshActive() {
   return helsinkiEpoch() > 0 || helsinkiTileEpoch() > 0;
+}
+
+/** True while a baked town is the land in the chase view. */
+export function townActive() {
+  return townState() === 'ready';
 }
 
 /** Metres the land sits above the water at a track-meter point. 0 until the coast is loaded. */
@@ -809,7 +839,7 @@ export function hideChaseShoreLayer() {
  */
 export function drawChaseShore(ctx, cam, frame) {
   requestChaseShore(frame);
-  if ((!ready && !realityMeshActive()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return false;
+  if ((!ready && !realityMeshActive() && !townActive()) || !gpu || !gpu.length || !cam?.viewW || !cam.viewH) return false;
   const gl = setup();
   if (!gl) return false;
   const { renderer, scene, camera } = gl;
@@ -823,11 +853,12 @@ export function drawChaseShore(ctx, cam, frame) {
   const near = Math.max(0.6 * ppm, 0.5);
   // The wide camera looks several kilometres. The mesh has to stay in
   // frame there, or the city ends in a hard edge while the photo continues.
-  const reach = realityMeshActive() ? 8000 : 3200;
+  const reach = realityMeshActive() ? 8000 : townActive() ? 5000 : 3200;
   const far = Math.max(near * 4, reach * ppm);
   if (renderer.domElement.width !== cam.viewW || renderer.domElement.height !== cam.viewH) {
     renderer.setSize(cam.viewW, cam.viewH, false);
   }
+  setTownEye(cam);
   updateTerrainPaint(frame.tiles);
   setCamera(cam, near, far);
   renderer.setViewport(0, 0, cam.viewW, cam.viewH);

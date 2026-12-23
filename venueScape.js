@@ -74,7 +74,7 @@ async function shipped(v) {
     v.hills ? ok(at('hills.bin')).then(r => r.arrayBuffer()).then(b => new Int16Array(b)).catch(() => null) : null
   ]);
   return {
-    lat: v.lat, lng: v.lng, tint: v.tint || null, shoalM: v.shoalM || 0, hills,
+    lat: v.lat, lng: v.lng, tint: v.tint || null, shoalM: v.shoalM || 0, hills, town: v.town ? v.id : null,
     near: { img: near, win: maskWindow(v.lat, v.lng, NEAR.n, NEAR.cellM), stepM: NEAR.stepM },
     far: { img: far, win: maskWindow(v.lat, v.lng, FAR.n, FAR.cellM), stepM: FAR.stepM }
   };
@@ -151,6 +151,14 @@ export function coastField(s, geo) {
     },
     bounds: { minX: c.x - r, minY: c.y - r, maxX: c.x + r, maxY: c.y + r }
   };
+}
+
+/** True while a baked town may still be on its way, so nothing else is fetched for the shore. */
+export function townExpected(at) {
+  if (!at || !wanted) return false;
+  if (!index) return true;
+  const v = index.find(e => metres(e, at) < VENUE_REACH_M);
+  return !!(v && v.town);
 }
 
 /**

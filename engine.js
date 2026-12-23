@@ -41,7 +41,7 @@ import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
 import { coastField, venueScape } from "./venueScape.js";
-import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
+import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
@@ -373,6 +373,7 @@ function updateGeoAttribution(show) {
   }
   div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics'
     + (realityMeshActive() ? ' \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0' : '')
+    + (townActive() ? ' \u00B7 Town: IGN \u2013 BD TOPO, BD ORTHO, LiDAR HD, 12/2026' : '')
     + (lastScape ? ' \u00B7 Water \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap \u00B7 Terrain: Mapzen' : '');
   div.style.display = show ? 'block' : 'none';
 }
@@ -900,7 +901,7 @@ function drawChaseGround(dim) {
     // The short bank lifts the satellite where there is no reality mesh.
     // On the Helsinki shore the mesh is the land, so the photo stays flat
     // and shows through only as water.
-    if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
+    if (landFieldReady() && !elevationActive() && !realityMeshActive() && !townActive()) {
       const ppm = pixelsPerMeter();
       // Lifted tiles are cached; a new land field or course starts afresh.
       const field = landField();

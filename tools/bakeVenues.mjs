@@ -6,7 +6,7 @@
 // tiles) and terrain heights (AWS Terrain Tiles), and writes data/venues/:
 // index.json, <id>-near.png, <id>-far.png and <id>-hills.bin. What was set by hand
 // in index.json is kept: `tint`, the water's colour, and `shoalM`, how far out
-// the photo shows through. Run it again when a new venue is added; a
+// the photo shows through; and `town`, set by bakeTown.mjs. Run it again when a new venue is added; a
 // course without one still works, but loads its water live.
 import { deflateSync, inflateSync } from 'node:zlib';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -152,7 +152,7 @@ async function bake(v) {
   note.push(ring ? `hills to ${Math.max(...ring) / 10} m` : 'flat');
   console.log(v.names[0], '|', note.join(' | '));
   const old = before.find(b => b.id === id);
-  return { id, lat: v.lat, lng: v.lng, name: v.names[0], hills: !!ring, ...(old?.tint ? { tint: old.tint } : {}), ...(old?.shoalM ? { shoalM: old.shoalM } : {}) };
+  return { id, lat: v.lat, lng: v.lng, name: v.names[0], hills: !!ring, ...(old?.tint ? { tint: old.tint } : {}), ...(old?.shoalM ? { shoalM: old.shoalM } : {}), ...(old?.town ? { town: true } : {}) };
 }
 
 const done = [];
@@ -164,5 +164,5 @@ await Promise.all([0, 1, 2].map(async () => {
   }
 }));
 done.sort((a, b) => a.id < b.id ? -1 : 1);
-writeFileSync(indexFile, JSON.stringify({ venues: done }, null, 1) + '\n');
+writeFileSync(indexFile, JSON.stringify({ venues: done }, null, 1).replace(/\[\s+([-\d.,\s]+?)\s+\]/g, (_, n) => `[${n.replace(/\s+/g, ' ')}]`) + '\n');
 console.log(`${done.length} of ${venues.length} venues`);
