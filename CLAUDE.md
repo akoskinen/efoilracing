@@ -212,6 +212,7 @@ Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in 
 - A pumped jump works on any water: three squeezes of the trigger in rhythm, then a fourth pulled to the end, above 18 km/h and nearly upright (`createPump`).
 - **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
 - Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The meter shows the speed over the ground (`rideKmh`).
+- Spray on a wave is thrown from the leaning, moving water (`sprayOnWave` in `engine.js`, `wave` in `chaseSpray.js`), never over a level plane, or it flies off sideways.
 - The camera stays inside the open tube and turns its eye to keep the board in the picture (`stepGaze`, `wantEyePush` in `engine.js`).
 
 ## Just landed: one true scale (waiting for Antti's check in Safari and on the iPhone)

@@ -669,7 +669,7 @@ function syncCloud(fx, cloud) {
   for (let i = 0; i < n; i++) {
     const x = cloud.x[i];
     const y = -cloud.y[i];
-    const z = cloud.z[i] * ppm;
+    const z = (cloud.z[i] + cloud.lift) * ppm;
     const fade = sprayFade(cloud.age[i], cloud.life[i], cloud.mast[i] === 1);
     const mist = cloud.mist[i] > 0;
     const streak = cloud.mast[i] === 1 ? MAST_STREAK_S : STREAK_S;
@@ -684,7 +684,9 @@ function syncCloud(fx, cloud) {
     lp[i * 6 + 2] = z;
     lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * streak : 0);
     lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * streak : 0);
-    lp[i * 6 + 5] = live ? Math.max(0, z - cloud.vz[i] * ppm * streak) : z;
+    // Off the flat a streak may well end below the board's own water.
+    const tail = z - (cloud.vz[i] - cloud.boardVz) * ppm * streak;
+    lp[i * 6 + 5] = live ? (cloud.level != null ? tail : Math.max(0, tail)) : z;
     la[i * 2] = live && !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }

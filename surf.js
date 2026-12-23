@@ -730,7 +730,9 @@ void main() {
   // Near the crest and in the lip there is little water in the way, and the
   // sky behind shows through it, bent, and greener the more there is.
   float clear_ = exp(-0.17 * v_row.z) * smoothstep(-8.0, -3.0, v_on.z) * (1.0 - inside);
-  if (clear_ > 0.02) {
+  // Metres of water behind a big wall let less light through than a lip.
+  thin *= 1.0 - 0.5 * smoothstep(8.0, 32.0, v_row.z);
+  if (clear_ > 0.002) {
     // Measured up the face as well as along it, or a steep wall gets stripes.
     vec2 face = vec2(on.x, on.y - 1.4 * v_row.y);
     vec2 wob = (vec2(waveNoise(face * vec2(0.55, 0.8) + vec2(0.0, u_time * 0.8)), waveNoise(face * vec2(0.6, 0.9) + vec2(9.0, u_time * 0.7)))
@@ -738,8 +740,11 @@ void main() {
     vec3 facing_ = normalize(n0 + vec3(-u_surfPlace.w, u_surfPlace.z, 0.0) * wob.x * 0.5 + vec3(0.0, 0.0, wob.y * 0.5));
     vec3 dir = normalize(mix(view, refract(view, facing_, 0.752), 0.4));
     vec3 behind = mix(u_waterTint * 1.2 + vec3(0.03, 0.06, 0.07), skyAt(normalize(vec3(dir.xy, max(dir.z, 0.004)))), smoothstep(-0.10, 0.03, dir.z));
-    seenThrough = behind * exp(-vec3(0.42, 0.085, 0.07) * v_row.z) + vec3(0.03, 0.30, 0.28) * (1.0 - exp(-0.25 * v_row.z));
-    thin = max(thin * 0.6, 0.94 * clear_);
+    // The sky fades out with the water in the way. Switched off at some
+    // depth, it left a hard line along a big wave.
+    float sky_ = smoothstep(0.0, 0.4, clear_);
+    seenThrough = mix(seenThrough, behind * exp(-vec3(0.42, 0.085, 0.07) * v_row.z) + vec3(0.03, 0.30, 0.28) * (1.0 - exp(-0.25 * v_row.z)), sky_);
+    thin = mix(thin, max(thin * 0.6, 0.94 * clear_), sky_);
   }
   vec4 water = waterFace(u_waterTint, v_rel, 0.0, along, n0, thin, v_look.z);
   // Water drawn up a face shows fine lines.

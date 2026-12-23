@@ -7780,6 +7780,27 @@ function wakeOrigin() {
   return offsetRight(pos.x, pos.y, heading, stance.waterSideM);
 }
 
+// What the spray has to know of a breaking wave: how high the water at the board
+// is, so drops in the air stay where they are as it climbs, and on the face how
+// that water leans, bends and runs. Null on the plain sea.
+function sprayOnWave() {
+  const s = waveRide.state;
+  if (s.mode === 'off' || !sea.surf) return null;
+  const here = seaHeight(pos.x, pos.y);
+  const at = s.mode === 'face' ? s.at : null;
+  if (!at) return { level: here, lift: 0 };
+  const p = sea.surf.place;
+  const level = at.z + swellOnlyAt(at.x, at.y);
+  const ax = boardAxes(at.f, at.n);
+  return {
+    level, lift: level - here,
+    wave: {
+      f: ax.f, r: ax.r, n: ax.u, up: at.up, bend: at.bend, x: pos.x, y: pos.y,
+      flowMs: [p.dx * p.speed + at.up[0] * at.flow, p.dy * p.speed + at.up[1] * at.flow, at.up[2] * at.flow]
+    }
+  };
+}
+
 // Lay spray where the high wing tip is out of the water, and drop it once
 // the rider has gone TIP_WAKE_FADE_M past it.
 function stepWakes(dt) {
@@ -7815,8 +7836,14 @@ function stepWakes(dt) {
   if (propBreachS > 0) tip = breachSpray(cut, stance);
   const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
   layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
+  const wave = sprayOnWave();
+  // The mast throws its plume on a wall too, however steep.
+  const wall = !!(wave && wave.wave);
   stepSpray(dt, {
-    x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, rollRad, ppm,
+    x: cut.x, y: cut.y, heading, rollRad, ppm,
+    speedMs: wall ? speed * speedConversion / 3.6 : speedMs,
+    foil: quiet && !wall ? 0 : foil,
+    ...wave,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail,

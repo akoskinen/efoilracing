@@ -78,3 +78,41 @@ test('at full speed the mast leaves a dense, low plume, and an eye in it hears i
   assert.ok(sprayAround(x - 17 * ppm, 0, 4) < 0.01, 'not from the usual chase camera');
   clearSpray();
 });
+
+test('on a wave the plume trails along the face, behind the board, not level into the air', () => {
+  clearSpray();
+  const ppm = 4;
+  const dt = 1 / 60;
+  // A wall leaning 60°, running east at 20 m/s, the board heading north on it.
+  const lean = Math.PI / 3;
+  const up = [-Math.cos(lean), 0, Math.sin(lean)];
+  const n = [Math.sin(lean), 0, Math.cos(lean)];
+  const f = [0, -1, 0];
+  const r = [Math.cos(lean), 0, -Math.sin(lean)];
+  const flowMs = [20 + 16 * up[0], 0, 16 * up[2]];
+  const board = { x: 0, y: 0, z: 5 };
+  // It climbs with the water it stands in.
+  for (let k = 0; k < 60; k++) {
+    board.x += flowMs[0] * dt * ppm;
+    board.y += -20 * dt * ppm;
+    board.z += flowMs[2] * dt;
+    stepSpray(dt, {
+      x: board.x, y: board.y, heading: -Math.PI / 2, speedMs: 20, foil: 1, rollRad: 0, ppm, chordM: 0.06,
+      mast: { sideM: 0, upM: 0.5, aftM: 0.06 }, level: board.z, lift: 0,
+      wave: { f, r, n, up, bend: 0.03, x: board.x, y: board.y, flowMs }
+    });
+  }
+  assert.ok(spray.count > 200);
+  let off = 0;
+  let behind = 0;
+  for (let i = 0; i < spray.count; i++) {
+    const d = [(spray.x[i] - board.x) / ppm, (spray.y[i] - board.y) / ppm, spray.z[i]];
+    off += d[0] * n[0] + d[2] * n[2];
+    behind += d[1];
+  }
+  off /= spray.count;
+  behind /= spray.count;
+  assert.ok(behind > 1, `behind ${behind}`);
+  assert.ok(off > 0 && off < 0.6, `off the face ${off}`);
+  clearSpray();
+});

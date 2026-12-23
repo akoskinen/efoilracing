@@ -96,6 +96,11 @@ function makeCloud() {
     // Board velocity in world px per second, for the streaks.
     boardVx: 0,
     boardVy: 0,
+    boardVz: 0,
+    // On a breaking wave: the last level the drops were measured from, metres,
+    // and how far that is from the water the camera stands by. Null elsewhere.
+    level: null,
+    lift: 0,
     ppm: 1,
     bounds: null,
     frozen: false,
@@ -119,6 +124,27 @@ function backdate(cloud, i, f) {
   cloud.y[i] += (cloud.vy[i] - f.fy * f.v * f.ppm) * t;
   cloud.z[i] = Math.max(0.001, cloud.z[i] + cloud.vz[i] * t);
   cloud.age[i] = t;
+}
+
+// The drops were thrown over level water. On a wave that water is a wall that
+// leans and runs up its own face, so turn them to it and send them along.
+function ontoWave(cloud, from, f, wave, x, y) {
+  const { f: a, r: b, n: c, flowMs: w } = wave;
+  for (let i = from; i < cloud.count; i++) {
+    const turn = (px, py, z) => {
+      const ahead = px * f.fx + py * f.fy;
+      const side = px * f.rx + py * f.ry;
+      return [0, 1, 2].map(k => a[k] * ahead + b[k] * side + c[k] * z);
+    };
+    const at = turn((cloud.x[i] - x) / f.ppm, (cloud.y[i] - y) / f.ppm, cloud.z[i]);
+    const v = turn(cloud.vx[i] / f.ppm, cloud.vy[i] / f.ppm, cloud.vz[i]);
+    cloud.x[i] = x + at[0] * f.ppm;
+    cloud.y[i] = y + at[1] * f.ppm;
+    cloud.z[i] = at[2];
+    cloud.vx[i] = (v[0] + w[0]) * f.ppm;
+    cloud.vy[i] = (v[1] + w[1]) * f.ppm;
+    cloud.vz[i] = v[2] + w[2];
+  }
 }
 
 // Launch `budget` droplets (keeping the fraction for next frame) from a
@@ -261,6 +287,12 @@ export function sprayFade(age, life, mast) {
  * `gain` is how many mast-sheets it throws, and `spanM` is how far along
  * the rail the sheet runs. The mast sheet itself stays the same.
  * `splash`, when the board slaps the water: `{ x, y, side, strength, spanM }`.
+ * `level`, near a breaking wave: the height of the water at the board, metres,
+ * and `lift`, how far that is over the water the camera stands by. The drops
+ * then keep their own place in the air while the board climbs or falls away.
+ * `wave`, with the board on its face: the way ahead `f`, to the right `r` and
+ * out of the water `n`; `up`, the way up the face; `bend`, how it curves (1/m);
+ * `flowMs`, the water's own speed over the ground; `x, y` the board.
  */
 function stepCloud(cloud, dt, src) {
   const step = Math.max(0, Number(dt) || 0);
@@ -273,8 +305,14 @@ function stepCloud(cloud, dt, src) {
   const ry = fx;
   const v = Math.max(0, src.speedMs);
   cloud.ppm = ppm;
-  cloud.boardVx = fx * v * ppm;
-  cloud.boardVy = fy * v * ppm;
+  const wave = src.wave || null;
+  cloud.boardVx = (wave ? wave.f[0] * v + wave.flowMs[0] : fx * v) * ppm;
+  cloud.boardVy = (wave ? wave.f[1] * v + wave.flowMs[1] : fy * v) * ppm;
+  cloud.boardVz = wave ? wave.f[2] * v + wave.flowMs[2] : 0;
+  const level = Number.isFinite(src.level) ? src.level : null;
+  const rose = level != null && cloud.level != null ? level - cloud.level : 0;
+  cloud.level = level;
+  cloud.lift = level != null ? src.lift || 0 : 0;
 
   const drag = Math.exp(-DRAG * step);
   const hazeDrag = Math.exp(-HAZE_DRAG * step);
@@ -298,8 +336,17 @@ function stepCloud(cloud, dt, src) {
     cloud.x[i] += cloud.vx[i] * step;
     cloud.y[i] += cloud.vy[i] * step;
     cloud.z[i] += cloud.vz[i] * step;
-    const landed = cloud.z[i] < 0;
-    if (landed && cloud.ring[i]) splash(cloud, i);
+    cloud.z[i] -= rose;
+    let landed = cloud.z[i] < 0;
+    if (wave) {
+      // The face the board is on, curving away behind it.
+      const dx = (cloud.x[i] - wave.x) / ppm;
+      const dy = (cloud.y[i] - wave.y) / ppm;
+      const dz = cloud.z[i];
+      const up = dx * wave.up[0] + dy * wave.up[1] + dz * wave.up[2];
+      landed = dx * wave.n[0] + dy * wave.n[1] + dz * wave.n[2] < 0.5 * wave.bend * up * up;
+    }
+    if (landed && cloud.ring[i] && !(wave && wave.n[2] < 0.8)) splash(cloud, i);
     if (landed || cloud.age[i] > cloud.life[i]) kill(cloud, i);
   }
 
@@ -309,6 +356,7 @@ function stepCloud(cloud, dt, src) {
   const frame = { fx, fy, rx, ry, v, ppm, dt: step };
   const lean = src.rollRad || 0;
   const foil = Math.max(0, src.foil);
+  const fresh = cloud.count;
   // The rail goes first, so a full sheet is not crowded out by the mast.
   const rail = src.rail;
   if (rail && rail.gain > 0 && rail.spanM > 0) {
@@ -358,8 +406,9 @@ function stepCloud(cloud, dt, src) {
   } else {
     cloud.tipCarry = 0;
   }
+  if (wave) ontoWave(cloud, fresh, frame, wave, wave.x, wave.y);
   for (let i = 0; i < cloud.count; i++) {
-    const z = cloud.z[i] * ppm;
+    const z = (cloud.z[i] + cloud.lift) * ppm;
     if (cloud.x[i] < minX) minX = cloud.x[i];
     if (cloud.x[i] > maxX) maxX = cloud.x[i];
     if (cloud.y[i] < minY) minY = cloud.y[i];
@@ -368,7 +417,7 @@ function stepCloud(cloud, dt, src) {
     if (z > maxZ) maxZ = z;
   }
   cloud.bounds = cloud.count
-    ? { minX, minY, minZ: Math.max(0, minZ), maxX, maxY, maxZ: maxZ + 0.2 * ppm }
+    ? { minX, minY, minZ: level != null ? minZ : Math.max(0, minZ), maxX, maxY, maxZ: maxZ + 0.2 * ppm }
     : null;
 }
 
@@ -407,6 +456,7 @@ export function sprayAround(x, y, z) {
 function clearCloud(cloud) {
   cloud.count = 0;
   cloud.bounds = null;
+  cloud.level = null;
   cloud.carry = 0;
   cloud.tipCarry = 0;
   cloud.railCarry = 0;
