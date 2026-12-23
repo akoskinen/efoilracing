@@ -40,6 +40,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
+| `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, and where they are |
 | `chaseWater.js` | The water's look: colour, sky reflection, glitter, ripples, and the blend to the photo at the shore |
 | `chaseHills.js`, `hillRing.js` | The far hills behind the shore: a ring of terrain heights from 700 m to 32 km |
 | `waterMask.js` | Turns map tiles into a signed distance to the shore |
@@ -216,6 +217,19 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+
+## Milestone: breaking waves and the tube (step 2 of the swell, 23 December 2026)
+
+`cursor/breaking-waves`, on top of `cursor/swell`. Waiting for Antti's check in Safari and on the iPhone.
+
+- **Where.** Supertubos, Peniche. `surf-spots.json` holds the places to surf. They are merged into the shared courses by `trackSchema.js` whatever library the live board has, so they are never published to it. No buoys, no gate and no laps there (`handleLapTiming` returns), so the leaderboard never sees a surf ride. `SURF_SPOTS` in `surf.js` says where the peak is, where the waves come from, how high and how often.
+- **The wave** is one cross-section that depends only on `T`, the seconds since the lip threw at that point of the crest: it steepens, throws, holds a tube from about 0.8 to 2.5 s, shuts and rolls on as white water. The break runs both ways from the peak, so every place along the crest is at a different `T`, and that is the peel. Lengths are in wave heights and times go with the square root of the height, so 8 m is the same wave, slower and faster at once. The table is made once (`surfTable`) and used by the drawing (as a texture) and by the ride (`surfAt`), so the board is always on the water that is drawn.
+- **Drawing.** `createSurfGpu`, after the swell fan in `chaseGround.js`, with its own depth. Lip spray and the splash where it lands are points. The city layer is off at a surf spot, because it is a canvas above the water and would show through a wave.
+- **The ride** (`stepSurfRide`, `update`). Speed is the slope of the water along the heading minus the drag of the board or foil, and the motor only adds what its trigger asks for. That is why a wave carries the board with the motor off, about 28 to 46 km/h on the 3 m wave and over 50 on 8 m. A wall too steep to climb and white water take the board along (`carryOnSurf`). Nothing knocks the rider off.
+- **The camera** comes in to 5 m behind and 1.35 m up and looks down the line (`SURF_CAM`), and also when a wave stands between it and the board. A camera set with the pad is left alone. A board behind the lip shows faintly.
+- **The clock** counts the seconds in the tube and keeps the last ride's time until the next tube.
+- **Sound.** The hull recording slowed to about half speed (`SURF_ROAR`), by distance to the nearest white water.
+- `?surf=5` sets the wave height, 1 to 8 m.
 
 ## Milestone: open-sea swell (step 1, 23 December 2026)
 

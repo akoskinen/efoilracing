@@ -10,6 +10,7 @@ const HULL_LEVEL = 0.46;
 const WASH_BOOST = 1.35;
 const RAIL_LEVEL = 0.24;
 const SPRAY_LEVEL = 0.26;
+const SURF_LEVEL = 0.5;
 // The wind recording is quiet, so it plays above its own level.
 export const WIND_LEVEL = 1.9;
 const MUTE_KEY = 'efoil_sound';
@@ -53,7 +54,7 @@ export function windInEars(kmh) {
 }
 
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, distanceM = 0 }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, surf = 0, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
@@ -67,6 +68,8 @@ export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, d
     splashPace: splashPace(kmh),
     // The camera among the drops off the mast (sprayAround in chaseSpray.js).
     spray: clamp01(spray),
+    // Waves breaking at a surf spot (surf.js).
+    surf: clamp01(surf),
     music: musicLevel(heightM),
     calls: heightM >= 80 ? 'hawk' : heightM > 60 ? 'birds' : null
   };
@@ -148,6 +151,8 @@ function createBirdCalls(ctx, out, buffer) {
 // it, and it quickens and brightens with speed (splashPace).
 const RAIL_SPLASH = { full: RAIL_LEVEL, rates: [[1, 1.25], [1.08, 1.6]], thinHz: [120, 320], brightDb: [0, 4], hit: 1.7, rise: 0.025, from: 0 };
 const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [[1.1, 1.55], [1.3, 2.05]], thinHz: [260, 480], brightDb: [1, 4], hit: 1, rise: 0.1, from: 0.04 };
+// A breaking wave: the same water, slowed down until it rolls.
+const SURF_ROAR = { full: SURF_LEVEL, rates: [[0.42, 0.42], [0.57, 0.57]], thinHz: [45, 45], brightDb: [2, 2], hit: 1, rise: 0.4, from: 0.03 };
 function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, rise, from }) {
   let playing = null;
   let last = 0;
@@ -215,6 +220,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   const stepCalls = calls && createBirdCalls(ctx, out, calls);
   const stepRail = hull && createSplash(ctx, out, hull.buffer, RAIL_SPLASH);
   const stepSpray = hull && createSplash(ctx, out, hull.buffer, SPRAY_SPLASH);
+  const stepSurf = hull && createSplash(ctx, out, hull.buffer, SURF_ROAR);
 
   const master = ctx.createGain();
   master.gain.value = 0;
@@ -231,10 +237,11 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, rail = 0, spray = 0, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, spray = 0, surf = 0, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
       stepRail?.(rail < 0.01 ? 0 : rail, at, splashPace);
       stepSpray?.(spray, at, splashPace);
+      stepSurf?.(surf, at, 0);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);
@@ -249,6 +256,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
       stepCalls?.(null, ctx.currentTime);
       stepRail?.(0, ctx.currentTime);
       stepSpray?.(0, ctx.currentTime);
+      stepSurf?.(0, ctx.currentTime);
       lake?.stop();
       hull?.stop();
       master.disconnect();

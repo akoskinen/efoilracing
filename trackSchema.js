@@ -835,9 +835,13 @@ export function globalTrackPresets() {
 }
 
 /** Replace the shared courses with a parsed library file. Returns the presets. */
+// Surf spots stay whatever library is loaded or published.
+let surfSpotList = [];
+
 export function setGlobalTrackLibrary(parsed) {
   const imported = parseTrackImport(parsed);
-  globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  const shared = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  globalTrackList = [...shared, ...surfSpotList.filter(s => !shared.some(t => t.id === s.id))];
   return globalTrackList;
 }
 
@@ -863,6 +867,14 @@ function bundledLibrary() {
   });
 }
 
+/** Places to surf, no courses: always there, whatever the board holds. */
+function surfSpots() {
+  return fetch(new URL('./surf-spots.json', import.meta.url))
+    .then(res => res.ok ? res.json() : { tracks: [] })
+    .then(lib => (parseTrackImport(lib).entries || []).map(asGlobalPreset).filter(Boolean))
+    .catch(() => []);
+}
+
 /**
  * Load the shared courses once, for the atlas and the designer: the library
  * published to the track board (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E), or
@@ -879,7 +891,10 @@ export function loadGlobalTrackLibrary() {
       globalTrackSource = 'bundled';
       return bundledLibrary();
     })
-    .then(parsed => setGlobalTrackLibrary(parsed))
+    .then(async parsed => {
+      surfSpotList = await surfSpots();
+      return setGlobalTrackLibrary(parsed);
+    })
     .catch(err => {
       console.error('Global tracks did not load', err);
       globalTrackLoad = null;

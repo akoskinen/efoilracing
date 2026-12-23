@@ -11,6 +11,7 @@ import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
+import { createSurfGpu } from './surf.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -247,6 +248,7 @@ export function createGroundRenderer(canvas) {
   const swell = createSwellGpu(gl);
   const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
   let bank = null;
+  let surf;
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -377,7 +379,8 @@ export function createGroundRenderer(canvas) {
      * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
      * `rings` (optional) are the droplet rings on the water, over the tiles:
      * see chaseRings.js.
-     * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js).
+     * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js),
+     * and at a surf spot its breaking waves in `surf` (surf.js).
      */
     draw(camera, quads, clear, air, wave, venue, rings, wakes, sea) {
       const w = canvas.width;
@@ -552,6 +555,14 @@ export function createGroundRenderer(canvas) {
         }
       }
       drawRings();
+      if (sea && sea.surf && air) {
+        if (surf === undefined) surf = createSurfGpu(gl, link);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        if (surf) surf.draw(sea.surf, camera, air, view, p => {
+          if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
+          else gl.uniform1f(uniformLoc(gl, p, 'u_waveOn'), 0);
+        }, 3);
+      }
       forgetUnused(live);
       forgetStill();
     }

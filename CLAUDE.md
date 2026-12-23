@@ -187,7 +187,15 @@ Branch `cursor/swell`, on top of `cursor/foil-wake`. Details are in the roadmap 
 - `swell.js` works out from the water maps where swell gets in: full outside Menton's breakwaters, none on the course inside them, none on lakes. The water is really lifted near the eye, and boards, buoys, lines, wakes and the camera ride on it through `cam.sea` (`chaseCam.js`). Anything new drawn on the water must go through the camera's own projection, or use `SWELL_GLSL` in a ground shader.
 - Down a face the board speeds up, up the back it slows. That push is off while a lap is timed, so the leaderboard stays fair.
 - `?swell=0` turns it off, `?swell=2` makes it 2 m.
-- Next, only after Antti has checked 60 fps on the iPhone: steeper, breaking waves near the beach that carry the board with the motor off.
+
+## Just landed: breaking waves with a tube at Peniche (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roadmap under "Milestone: breaking waves and the tube".
+
+- Supertubos is on the globe as "Peniche - Supertubos (surf)", from `surf-spots.json`, not from the live track board. No buoys, no laps.
+- `surf.js` makes the wave once as a table. The drawing and the ride both read it, so change the shape there and nowhere else.
+- The wave carries the board with the motor off. The clock counts seconds in the tube. `?surf=1` to `?surf=8` sets the height in metres; it is 3.2 m without.
+- `node --check` passes some broken module files. Check a copy named `.mjs`.
 
 ## Next: commentary
 

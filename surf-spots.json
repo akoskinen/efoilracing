@@ -1,0 +1,26 @@
+{
+ "kind": "efoil-track-library",
+ "schemaVersion": 1,
+ "tracks": [
+  {
+   "id": "surf-supertubos",
+   "name": "Peniche - Supertubos (surf)",
+   "kind": "track",
+   "place": { "lat": 39.3435, "lng": -9.366, "rotationDeg": 0, "countryCode": "PT", "countryName": "Portugal" },
+   "track": {
+    "schemaVersion": 3,
+    "name": "Peniche - Supertubos (surf)",
+    "author": "",
+    "notes": "No course, just waves. Wait inside the peak and ride along the crest.",
+    "scale": 4,
+    "buoyColorScheme": "nautical",
+    "buoys": [],
+    "visits": [],
+    "gate": { "sameStartFinish": true, "directional": false, "directionalFinish": false, "direction": { "x": 1, "y": 0 }, "start": { "x1": -57, "y1": -119, "x2": -49, "y2": -137 }, "finish": null },
+    "startPosition": { "x": 43.8, "y": -100.7, "headingDeg": 24 },
+    "geo": { "origin": { "lat": 39.3435, "lng": -9.366 }, "rotationDeg": 0 },
+    "racingLines": []
+   }
+  }
+ ]
+}
