@@ -281,6 +281,23 @@ export function surfWaves(p, time) {
   return out;
 }
 
+/**
+ * Where and when lips first hit the water between two times: { t, x, y, h },
+ * world px and the wave's height. It lands at the peak, `REACH` heights out.
+ */
+export function surfLandings(p, from, to) {
+  const out = [];
+  const land = FALL_S * p.slow;
+  for (let i = Math.floor((from - land) / p.everyS) + 1; i * p.everyS + land <= to; i++) {
+    const t = i * p.everyS + land;
+    const w = surfWaves(p, t).find(v => v.i === i);
+    if (!w) continue;
+    const ahead = (p.speed * land + REACH * w.h) * p.ppm;
+    out.push({ t, x: p.x + p.dx * ahead, y: p.y + p.dy * ahead, h: w.h });
+  }
+  return out;
+}
+
 // The crest bends back on both sides of the peak. All three grow with the
 // wave (`wide`).
 const BEND_M = 700;

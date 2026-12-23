@@ -11,6 +11,18 @@ All source recordings are [CC0](https://creativecommons.org/publicdomain/zero/1.
 
 The water loops are 48 kHz stereo MP3s at 160 kbps. Each loop has a two-second equal-power crossfade baked in. Before encoding, the last 200 ms were copied to the front and the first 200 ms to the end. Use the loop points in the player to skip those margins and avoid MP3 padding. Update both the margins and the player timings when replacing the samples.
 
+## The open sea
+
+These three are **not in the repository**. It is public, and Apple lets you use its sound effects in your own work but not pass them on as separate files. They sit in `assets/audio/ocean/` on Antti's Mac, which git ignores. Without them the sim falls back to the hull recording for white water, with no boom. Settle the rights, or swap in CC0 recordings under the same names, before the sea's sound goes live.
+
+| Asset | Source | Edit |
+| --- | --- | --- |
+| `ocean/ocean-beach.m4a` | `Water Ocean 3` from Final Cut Pro Sound Effects | 55 s from 6 s, 1.3x louder, the same crossfade and margins as the lake |
+| `ocean/ocean-swell.m4a` | `Water Ocean 4` from Final Cut Pro Sound Effects | 54 s from 3 s, 1.2x louder, the same crossfade and margins |
+| `ocean/lip-boom.m4a` | `lip crash 1.m4a` from Antti, origin not known | from 0.25 s before the hit, 5.4 s, the end faded out |
+
+`oceanMix` sets the beach by how far the eye is from the shore and the swell by its height and how much of it gets in. `lipBoom` makes a bigger wave slower, deeper and louder, and a distant one duller. The boom leaves when the lip lands and is heard once it has travelled to the eye at 343 m/s (`lipBooms` in `engine.js`).
+
 ## Calls above the lake
 
 `calls.mp3` holds short, filtered phrases at 48 kHz and 128 kbps. The player picks a different phrase each time, waits briefly for the camera to settle into the altitude band and fades out calls when it leaves.

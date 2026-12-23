@@ -134,6 +134,15 @@ function bytesOf(m) {
   return m.bytes;
 }
 
+/** Metres out from the shore at a lat/lng, below 0 on land. Null without maps or past them. */
+export function shoreDistance(s, lat, lng) {
+  if (!s || !s.near || !s.far) return null;
+  const near = maskAt(bytesOf(s.near), s.near.win, s.near.stepM, lat, lng);
+  const far = maskAt(bytesOf(s.far), s.far.win, s.far.stepM, lat, lng);
+  // The near map only counts so far out.
+  return near !== null && Math.abs(near) < 120 * s.near.stepM ? near : far;
+}
+
 /**
  * The water maps as a coast field for the Helsinki mesh: isLand(x, y) in
  * track metres (null past the maps) and bounds. Null without water maps.

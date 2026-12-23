@@ -224,6 +224,13 @@ Branch `cursor/true-scale`, on top of `cursor/wave-physics`. Details and the aud
 - Past the last map tile (about 1 km) the far hills' mesh draws the sea with the same `waterFace` (`chaseHills.js`), so a new uniform for the water must be set in `surface` in `chaseGround.js`, which all three water passes share.
 - Riding speed and lap times are unchanged. What changed: how big the course looks against the board, the buoys' hit area (now the drawn hull on every screen), 1 km and 5 km, and the turn commentary, which on some screens never fired.
 
+## Just landed: the sound of the sea (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/ocean-sound`, on top of `cursor/true-scale`. Details are in the roadmap under "Milestone: the sound of the sea".
+
+- Small breakers near a beach, the open swell further out, a roar for white water and a boom when a lip lands, delayed by the speed of sound to the camera (Antti, 23 December 2026). None of it on lakes.
+- **The three recordings are not in git.** The repository is public, and their licences do not allow handing out the files. They are only on Antti's Mac, in `assets/audio/ocean/` (ignored by git). Do not commit them, and do not merge this as "done" for the live site before the rights are settled or CC0 recordings replace them. See `assets/audio/README.md`.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

@@ -11,7 +11,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL
+  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, SOUND_MS, lipBoom
 } from "./waterSound.js";
 import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
@@ -42,10 +42,10 @@ import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './ma
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { coastField, scapeSwell, venueScape } from "./venueScape.js";
+import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, leanAxes } from "./waveRide.js";
-import { SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfOut, surfSea, surfSpotNear, surfWaves } from "./surf.js";
+import { SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfOut, surfSea, surfLandings, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1461,6 +1461,47 @@ function surfSoundLevel() {
   return level;
 }
 
+// What the sea round the eye sounds like (oceanMix). Null on a lake.
+function oceanSound() {
+  if (!sea.swell || !(sea.amount > 0) || atlas.open) return null;
+  const cam = viewCamera();
+  const track = pixelToTrackMeters(cam.eyeX, cam.eyeY);
+  const ll = metersToLatLng(currentTrack.geo, track.x, track.y);
+  return {
+    shoreM: shoreDistance(sea.scape, ll.lat, ll.lng),
+    share: sea.swell.shareAt(cam.eyeX, cam.eyeY) * sea.amount,
+    seaM: sea.swell.built.heightM,
+    breaks: !!sea.surf
+  };
+}
+
+// The boom of a lip hitting the water. It leaves when the lip lands and is heard
+// once it has come all the way to the eye, wherever that is by then.
+const LIP_AHEAD_S = 0.6;
+const lipHits = { until: null, place: null, on: [] };
+function lipBooms() {
+  const l = lipHits;
+  const p = sea.surf && !atlas.open ? sea.surf.place : null;
+  const now = sea.time;
+  if (!p || l.place !== p || l.until === null || Math.abs(now + LIP_AHEAD_S - l.until) > 1) {
+    Object.assign(l, { place: p, until: p ? now + LIP_AHEAD_S : null, on: [] });
+    return null;
+  }
+  // Known a little ahead, for the rush of the falling lip before the hit.
+  l.on.push(...surfLandings(p, l.until, now + LIP_AHEAD_S));
+  l.until = Math.max(l.until, now + LIP_AHEAD_S);
+  if (!l.on.length) return null;
+  const cam = viewCamera();
+  const heard = [];
+  l.on = l.on.filter(hit => {
+    const distM = Math.hypot(cam.eyeX - hit.x, cam.eyeY - hit.y, cam.eyeZ) / p.ppm;
+    if (now < hit.t + distM / SOUND_MS - lipBoom(hit.h, distM).leadS) return true;
+    heard.push({ h: hit.h, distM });
+    return false;
+  });
+  return heard.length ? heard : null;
+}
+
 // A recorded lap has no trigger, so its motor is worked out from the speed:
 // more while it gains, off while it drops.
 let replayMotorKmh = 0;
@@ -1573,6 +1614,9 @@ const AudioManager = {
             splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
             spray: spraySoundLevel(),
             surf: surfSoundLevel(),
+            surfBig: sea.surf ? (sea.surf.place.heightM - 3) / 27 : 0,
+            ocean: oceanSound(),
+            booms: lipBooms(),
             motor: replay ? replayMotor(dt, replay.speedKmh || 0)
                 : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
         } : null);

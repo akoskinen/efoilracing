@@ -221,6 +221,16 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
 - **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
 
+## Milestone: the sound of the sea
+
+Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `oceanSound`, `surfSoundLevel` and `lipBooms` in `engine.js` feed it. Waiting for Antti's check in Safari and on the iPhone.
+
+- **Beach and swell.** Two loops, set by `oceanMix`: the beach fades with the eye's distance from the shore (`shoreDistance` in `venueScape.js`), the swell grows with its height and with how much of it gets in. Both fade from 60 m to 400 m of eye height. They load the first time the sea can be heard, so a lake never downloads them.
+- **White water.** The roar is the swell recording slowed down, slower and louder for a big wave. The old hull recording is the fallback.
+- **The boom.** `surfLandings` in `surf.js` says when and where each lip first hits the water. The sound leaves then and is heard when it has covered the distance to the eye at 343 m/s, measured afresh every frame, so riding away from it makes it later. The hit sits 0.25 s into the recording, after the rush of the falling lip, so it starts that much early. Measured: on time to 0.01 s from 33 m and 226 m. `lipBoom` makes a 30 m wave slower, deeper and louder than a 3 m one, and air dulls it with distance.
+- The boom stops with M, on the globe and in a pause.
+- The recordings are not in git (see `assets/audio/README.md`). Settle that before publishing.
+
 ## Milestone: one true scale (23 December 2026)
 
 Antti: fix the size so everything flows through scale, and audit what else it touches.

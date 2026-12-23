@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BOARD_LIFT_KMH, SPEED_CONVERSION } from './riders.js';
 import {
-  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars
+  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars, oceanMix, lipBoom, SOUND_MS
 } from './waterSound.js';
 
 const mix = (kmh, lift = 0, heightM = 0) => rideMix({ kmh, lift, heightM, maxKmh: 60 });
@@ -138,4 +138,29 @@ test('a slap is heard slow as well as fast, and only speed quickens the splashin
   assert.equal(splashPace(18), 0);
   assert.equal(splashPace(50), 1);
   assert.ok(splashPace(30) > 0.2 && splashPace(30) < 0.6);
+});
+
+test('the beach is loud by the shore and the swell out at sea, neither on a lake', () => {
+  assert.deepEqual(oceanMix({}), { beach: 0, swell: 0 });
+  const at = more => oceanMix({ shoreM: 20, share: 1, seaM: 1, heightM: 3, ...more });
+  assert.ok(at({}).beach > 0.5);
+  assert.ok(at({ shoreM: 150 }).beach < at({}).beach / 2);
+  assert.ok(at({ shoreM: 800 }).beach < 0.01);
+  assert.ok(at({ share: 0 }).beach > 0.1, 'small waves still reach a sheltered beach');
+  assert.equal(at({ share: 0 }).swell, 0);
+  assert.ok(at({ seaM: 4 }).swell > at({}).swell);
+  assert.ok(at({ heightM: 300 }).swell < at({}).swell);
+  assert.equal(at({ heightM: 500 }).swell, 0);
+  assert.equal(rideMix({ kmh: 20, lift: 1, heightM: 3 }).ocean, null);
+});
+
+test('a bigger lip booms louder and deeper, and distance dulls it', () => {
+  const small = lipBoom(3, 40);
+  const big = lipBoom(30, 40);
+  assert.ok(big.level > small.level * 1.5);
+  assert.ok(big.rate < small.rate && big.bassDb > small.bassDb);
+  const far = lipBoom(30, 900);
+  assert.ok(far.level < big.level && far.cutHz < big.cutHz / 3);
+  assert.ok(Math.abs(big.leadS * big.rate - 0.25) < 1e-9);
+  assert.equal(SOUND_MS, 343);
 });

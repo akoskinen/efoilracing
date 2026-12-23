@@ -53,8 +53,40 @@ export function windInEars(kmh) {
   return 0.18 + 0.47 * t * t * (3 - 2 * t) + 0.35 * clamp01((kmh - 30) / 32);
 }
 
+/**
+ * The open sea, 0..1: `beach`, small breakers near the shore, and `swell`, the
+ * sea itself. `shoreM` is how far the eye is from the shore, `share` how much of
+ * the swell gets in there and `seaM` how high it is. `heightM` is the eye's.
+ */
+export function oceanMix({ shoreM = null, share = 0, seaM = 0, heightM = 0 }) {
+  const near = clamp01(1 - (heightM - 60) / 340);
+  const big = clamp01(seaM / 2);
+  return {
+    beach: shoreM === null ? 0 : near * Math.exp(-Math.max(0, Math.abs(shoreM) - 15) / 110) * (0.3 + 0.7 * clamp01(share)) * (0.55 + 0.45 * big),
+    swell: near * clamp01(share) * clamp01(0.15 + 0.22 * seaM)
+  };
+}
+
+/** A lip `h` metres high hitting the water `distM` away: how loud, how deep, how dull. */
+export const SOUND_MS = 343;
+const BOOM_LEAD_S = 0.25;
+export function lipBoom(h, distM) {
+  const size = clamp01((h - 3) / 27);
+  // A bigger wave falls slower, so it sounds slower.
+  const rate = 1.05 - 0.45 * size;
+  return {
+    level: clamp01(h / 30) ** 0.45 * Math.min(1, (25 + 6 * h) / Math.max(1, distM)) ** 0.9,
+    rate,
+    bassDb: 2 + 6 * size,
+    // Air swallows the high notes on the way.
+    cutHz: Math.max(400, 16000 * Math.exp(-distM / 450)),
+    // The recording starts this long before the hit.
+    leadS: BOOM_LEAD_S / rate
+  };
+}
+
 /** lift is the displayed fraction of full foil height, including takeoff and touchdown. */
-export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, surf = 0, distanceM = 0 }, recentPeakKmh = kmh) {
+export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, surf = 0, surfBig = 0, ocean = null, booms = null, distanceM = 0 }, recentPeakKmh = kmh) {
   const foil = clamp01(lift);
   const push = clamp01(kmh / BOARD_LIFT_KMH);
   const wake = washAmount(kmh, recentPeakKmh);
@@ -70,6 +102,9 @@ export function rideMix({ kmh, lift, heightM, rail = 0, splash = 0, spray = 0, s
     spray: clamp01(spray),
     // Waves breaking at a surf spot (surf.js).
     surf: clamp01(surf),
+    surfBig: clamp01(surfBig),
+    ocean: ocean && { ...oceanMix({ ...ocean, heightM }), breaks: !!ocean.breaks },
+    booms,
     music: musicLevel(heightM),
     calls: heightM >= 80 ? 'hawk' : heightM > 60 ? 'birds' : null
   };
@@ -153,7 +188,9 @@ const RAIL_SPLASH = { full: RAIL_LEVEL, rates: [[1, 1.25], [1.08, 1.6]], thinHz:
 const SPRAY_SPLASH = { full: SPRAY_LEVEL, rates: [[1.1, 1.55], [1.3, 2.05]], thinHz: [260, 480], brightDb: [1, 4], hit: 1, rise: 0.1, from: 0.04 };
 // A breaking wave: the same water, slowed down until it rolls.
 const SURF_ROAR = { full: SURF_LEVEL, rates: [[0.42, 0.42], [0.57, 0.57]], thinHz: [45, 45], brightDb: [2, 2], hit: 1, rise: 0.4, from: 0.03 };
-function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, rise, from }) {
+// The same from the ocean recording, deeper the bigger the wave.
+const OCEAN_ROAR = { full: 0.2, rates: [[0.86, 0.6], [0.66, 0.45]], thinHz: [40, 28], brightDb: [0, -2], hit: 1, rise: 0.4, from: 0.03, seconds: 54 };
+function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, rise, from, seconds = 31 }) {
   let playing = null;
   let last = 0;
   let lastPace = 0;
@@ -181,10 +218,10 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, ri
         source.buffer = buffer;
         source.loop = true;
         source.loopStart = LOOP_START;
-        source.loopEnd = LOOP_START + 31;
+        source.loopEnd = LOOP_START + seconds;
         source.playbackRate.value = mid(rate, pace);
         source.connect(thin);
-        source.start(at, LOOP_START + Math.random() * 30);
+        source.start(at, LOOP_START + Math.random() * (seconds - 1));
         return source;
       });
       sources[0].onended = () => gain.disconnect();
@@ -206,6 +243,107 @@ function createSplash(ctx, out, buffer, { full, rates, thinHz, brightDb, hit, ri
   };
 }
 
+// The sea: a loop for the beach, one for the swell, the roar of white water, and
+// the boom of a lip. A couple of megabytes, so they load where there is a sea.
+// `fallback` plays the roar when the recordings are missing.
+const BEACH_LEVEL = 0.17;
+const SWELL_LEVEL = 0.34;
+const BOOM_LEVEL = 0.45;
+function createOcean(ctx, out, fallback) {
+  const layers = { beach: null, swell: null };
+  let roar = null;
+  let boom = null;
+  let limit = null;
+  let asked = false;
+  let askedBoom = false;
+  let ringing = [];
+
+  function startLoop(key, source) {
+    if (!source) return;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    source.connect(gain).connect(out);
+    source.start(ctx.currentTime, LOOP_START + Math.random() * 50);
+    layers[key] = { source, gain, last: 0 };
+  }
+
+  function play({ h, distM }, at) {
+    const b = lipBoom(h, distM);
+    if (b.level < 0.02) return;
+    if (!limit) {
+      // Holds the first hit down a little so the rumble after it is as big.
+      limit = ctx.createDynamicsCompressor();
+      limit.threshold.value = -14;
+      limit.ratio.value = 4;
+      limit.attack.value = 0.012;
+      limit.release.value = 0.35;
+      limit.connect(out);
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = boom;
+    source.playbackRate.value = b.rate;
+    const bass = ctx.createBiquadFilter();
+    bass.type = 'lowshelf';
+    bass.frequency.value = 110;
+    bass.gain.value = b.bassDb;
+    const air = ctx.createBiquadFilter();
+    air.type = 'lowpass';
+    air.frequency.value = b.cutHz;
+    const gain = ctx.createGain();
+    // The bass is on top, so make room for it.
+    gain.gain.value = b.level * BOOM_LEVEL * 10 ** (-b.bassDb / 40);
+    source.connect(bass).connect(air).connect(gain).connect(limit);
+    const one = { source, gain };
+    source.onended = () => {
+      gain.disconnect();
+      ringing = ringing.filter(r => r !== one);
+    };
+    source.start(at);
+    ringing.push(one);
+  }
+
+  return {
+    step({ ocean = null, surf = 0, surfBig = 0, booms = null, hush = false }, at) {
+      if (!asked && ocean && (ocean.beach > 0.01 || ocean.swell > 0.01)) {
+        asked = true;
+        loadLoop(ctx, 'ocean/ocean-beach.m4a', 55).then(s => startLoop('beach', s));
+        loadLoop(ctx, 'ocean/ocean-swell.m4a', 54).then(s => {
+          startLoop('swell', s);
+          if (!s) return;
+          fallback?.(0, ctx.currentTime, 0);
+          roar = createSplash(ctx, out, s.buffer, OCEAN_ROAR);
+        });
+      }
+      if (!askedBoom && ocean?.breaks) {
+        askedBoom = true;
+        loadRecording(ctx, 'ocean/lip-boom.m4a', 5).then(b => { boom = b; });
+      }
+      for (const [key, full] of [['beach', BEACH_LEVEL], ['swell', SWELL_LEVEL]]) {
+        const layer = layers[key];
+        const want = ocean ? ocean[key] : 0;
+        if (!layer || (Math.abs(want - layer.last) < 0.004 && (want === 0) === (layer.last === 0))) continue;
+        layer.gain.gain.setTargetAtTime(want * full, at, 0.5);
+        layer.last = want;
+      }
+      if (roar) roar(surf * (1 + 0.9 * surfBig), at, surfBig);
+      else fallback?.(surf, at, 0);
+      if (boom && booms) for (const b of booms) play(b, at);
+      // On the globe or in a pause nothing goes on rumbling.
+      if (hush && ringing.length) {
+        for (const r of ringing) {
+          r.gain.gain.setTargetAtTime(0, at, 0.08);
+          r.source.stop(at + 0.5);
+        }
+        ringing = [];
+      }
+    },
+    stop() {
+      this.step({ hush: true }, ctx.currentTime);
+      for (const layer of Object.values(layers)) layer?.source.stop();
+    }
+  };
+}
+
 export async function createWaterSound(ctx, out, report = () => {}) {
   const ready = (key, source) => {
     report(key, !!source);
@@ -220,7 +358,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   const stepCalls = calls && createBirdCalls(ctx, out, calls);
   const stepRail = hull && createSplash(ctx, out, hull.buffer, RAIL_SPLASH);
   const stepSpray = hull && createSplash(ctx, out, hull.buffer, SPRAY_SPLASH);
-  const stepSurf = hull && createSplash(ctx, out, hull.buffer, SURF_ROAR);
+  const sea = createOcean(ctx, out, hull && createSplash(ctx, out, hull.buffer, SURF_ROAR));
 
   const master = ctx.createGain();
   master.gain.value = 0;
@@ -237,11 +375,11 @@ export async function createWaterSound(ctx, out, report = () => {}) {
   let lastBed = 0;
   let lastWash = 0;
   return {
-    setMix({ bed, wash, rail = 0, spray = 0, surf = 0, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
+    setMix({ bed, wash, rail = 0, spray = 0, surf = 0, surfBig = 0, ocean = null, booms = null, hush = false, splashPace = 1, calls = null }, at = ctx.currentTime, tau = 0.18) {
       stepCalls?.(calls, at);
       stepRail?.(rail < 0.01 ? 0 : rail, at, splashPace);
       stepSpray?.(spray, at, splashPace);
-      stepSurf?.(surf, at, 0);
+      sea.step({ ocean, surf, surfBig, booms, hush }, at);
       // Only touch the timeline on a real change, including the final fade to zero.
       if (Math.abs(bed - lastBed) > 0.004 || (bed === 0) !== (lastBed === 0)) {
         master.gain.setTargetAtTime(bed * MASTER_LEVEL, at, tau);
@@ -256,7 +394,7 @@ export async function createWaterSound(ctx, out, report = () => {}) {
       stepCalls?.(null, ctx.currentTime);
       stepRail?.(0, ctx.currentTime);
       stepSpray?.(0, ctx.currentTime);
-      stepSurf?.(0, ctx.currentTime);
+      sea.stop();
       lake?.stop();
       hull?.stop();
       master.disconnect();
@@ -343,7 +481,7 @@ export function setStreamLevel(audio, level) {
   }
 }
 
-const silent = { bed: 0, wash: 0, rail: 0, spray: 0, wind: 0, music: 0, calls: null };
+const silent = { bed: 0, wash: 0, rail: 0, spray: 0, wind: 0, music: 0, calls: null, hush: true };
 
 /** Pass null on the globe, under a dialog or while paused. */
 export function stepRideSound(dt, ride) {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
+import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -146,6 +146,22 @@ test('the water runs out level behind a wave and ahead of the next, however high
         }
         last = { hit };
       }
+    }
+  }
+});
+
+test('each lip lands once, however the time is cut up, at the front of the wave', () => {
+  for (const h of [3, 30]) {
+    const p = place(h);
+    const all = surfLandings(p, 100, 100 + p.everyS * 4);
+    assert.equal(all.length, 4);
+    const cut = [];
+    for (let t = 100; t < 100 + p.everyS * 4 - 1e-6; t += p.everyS / 50) cut.push(...surfLandings(p, t, t + p.everyS / 50));
+    assert.equal(cut.length, 4);
+    for (const hit of all) {
+      const w = surfWaves(p, hit.t).find(v => Math.abs(v.h - hit.h) < 1e-6);
+      const ahead = ((hit.x - p.x) * p.dx + (hit.y - p.y) * p.dy) / PPM - p.speed * w.t;
+      assert.ok(ahead > h * 0.8 && ahead < h * 1.6, `${ahead} m ahead of a ${h} m crest`);
     }
   }
 });
