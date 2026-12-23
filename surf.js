@@ -278,9 +278,9 @@ export function surfWaves(p, time) {
   for (let i = Math.ceil((time - last) / p.everyS); i * p.everyS - time < p.comeS; i++) {
     const t = time - i * p.everyS;
     // Sets: no two waves quite the same.
-    const own = 0.9 + 0.1 * Math.sin(i * 2.4);
-    const h = p.heightM * own * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
-    if (h > 0.05) out.push({ i, t, h });
+    const full = p.heightM * (0.9 + 0.1 * Math.sin(i * 2.4));
+    const h = full * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
+    if (h > 0.05) out.push({ i, t, h, full });
   }
   return out;
 }
@@ -685,6 +685,10 @@ uniform sampler2D u_surfLook;
 uniform sampler2D u_surfFace;
 uniform vec4 u_surfPlace;  // peak from the eye (world px), the way it travels
 uniform vec4 u_surfWave;   // seconds since it broke, height, speed, peel
+// Its height before it dies down at the beach. Anything that multiplies or
+// divides the running time has to use this one: with a height that changes,
+// the pattern races.
+uniform float u_surfFull;
 uniform float u_surfSlow;
 uniform float u_surfWide;
 uniform float u_surfSeed;
@@ -863,6 +867,7 @@ ${AIR_GLSL}
 ${SKY_GLSL}
 ${WAVE_GLSL}
 ${SWELL_GLSL}
+uniform float u_surfFull;
 uniform vec4 u_surfWave;
 uniform float u_surfSlow;
 ${WATER_GLSL}
@@ -924,7 +929,7 @@ void main() {
   float t = u_surfWave.x;
   float lip = step(${f(FROM[1])}, q) * (1.0 - smoothstep(${f(FROM[3] - 1)}, ${f(FROM[3])}, q)) * (1.0 - smoothstep(2.1, 2.9, T));
   float ago = clamp(q < ${f(FROM[2])} ? (q - ${f(FROM[1])}) / ${f(PART[1])} : 1.0 - (q - ${f(FROM[2])}) / ${f(PART[2])}, 0.0, 1.0) * clamp(T / ${f(FALL_S)}, 0.0, 1.0);
-  float fall = 1.25 * v_on.w * (ago - t / (${f(FALL_S)} * u_surfSlow));
+  float fall = 1.25 * u_surfFull * (ago - t / (${f(FALL_S)} * u_surfSlow));
   float thrown_ = lip * smoothstep(0.0, 0.4, T);
   float up_ = on.y + u_surfWave.z * t;
   float line_ = mix(waveNoise(vec2(on.x * 2.1, up_ * 0.10)) * 0.6 + waveNoise(vec2(on.x * 6.5, up_ * 0.28)) * 0.4,
@@ -1046,7 +1051,8 @@ void main() {
   float kind = a_drop.w;
   bool burst = kind > ${f(KIND[1])};
   bool cloud = burst ? kind > ${f(KIND[2])} : kind > ${f(KIND[0])};
-  float big = sqrt(u_surfWave.y / ${f(REF_H)});
+  // Of the wave's full height: a drop in the air does not shrink with it.
+  float big = sqrt(u_surfFull / ${f(REF_H)});
   float life = (burst ? (cloud ? 1.1 : 1.5) : (cloud ? 1.0 : 1.2)) * (0.7 + 0.6 * a_drop.z) * big;
   float turn = (u_surfWave.x + 60.0) / life + a_drop.y;
   float age = fract(turn) * life;
@@ -1123,6 +1129,8 @@ void main() {
   v_puff.w = c + round_ * 0.37;
   gl_PointSize = clamp(px, 1.0, 130.0);
   float far = vd / u_ppm;
+  // It thins out as the wave lies down at the beach.
+  much *= smoothstep(0.25, 0.95, u_surfWave.y / u_surfFull);
   v_a = much * smoothstep(0.0, 0.08, age) * pow(1.0 - age / life, cloud ? 1.3 : 0.6)
     * (cloud ? (burst ? 0.80 : 0.62) : 0.9) * min(px, 1.0) * smoothstep(0.6, 1.5, h) * smoothstep(0.8, 3.0, far);
 }
@@ -1274,6 +1282,7 @@ export function createSurfGpu(gl, link) {
       };
       const wave = (loc, w) => {
         gl.uniform4f(loc('u_surfWave'), w.t, w.h, place.speed, place.peel);
+        gl.uniform1f(loc('u_surfFull'), w.full);
         gl.uniform1f(loc('u_surfSeed'), w.i * 1.37 % 6.2832);
       };
       gl.enable(gl.BLEND);

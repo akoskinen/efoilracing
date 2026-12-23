@@ -240,6 +240,7 @@ Also on `cursor/ocean-sound`, 23 December 2026. Details are in the roadmap under
 - The far hills' mesh has no hole in the middle any more (`chaseHills.js`): it fills in under and past the last tiles, where the bare sky used to show as white wedges.
 - Any pattern on the water must be placed by the world, not by the camera. An offset may only wrap by whole tiles of its own size (`gustOffset` in `chaseWater.js`). Never scale another layer's wrapped offset: that made the wind patches jump 50 m.
 - The rows of the lip lie on the crest until the wave throws, so they need the crest's own light (`glow` in `surf.js`), or a dark line runs along it.
+- The spray and the lip's foam run on the clock, so they are sized by the wave's full height (`u_surfFull`), never by `u_surfWave.y`, which shrinks at the beach. Clock times a changing size makes a pattern race.
 
 ## Next: commentary
 

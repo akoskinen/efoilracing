@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_CREST_Q, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
+import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -233,4 +233,22 @@ test('the light along an unbroken crest has no dark thread in it', () => {
       assert.ok(Math.abs(thin(k, q + 1) - thin(k, q)) < 0.05, `row ${q}: ${thin(k, q)} to ${thin(k, q + 1)}`);
     }
   }
+});
+
+test('nothing that runs on the clock is scaled by a height that changes', () => {
+  // A wave keeps its full height to the end, while its own height dies down.
+  const spot = SURF_SPOTS[0];
+  const p = placeSurf(spot, { x: 0, y: 0 }, 4, 30);
+  const end = p.runM / p.speed;
+  const at = t => surfWaves(p, t).find(w => w.i === 0);
+  const early = at(end * 0.5);
+  const late = at(end + p.layS * 0.6);
+  assert.equal(late.full, early.full);
+  assert.ok(late.h < 0.6 * early.h);
+  // The spray's lives are counted from the running time, so a life that
+  // shrinks with the wave runs through them all at once (the flicker).
+  const big = DROP_VERT.match(/float big = ([^;]+);/)[1];
+  assert.ok(big.includes('u_surfFull') && !big.includes('u_surfWave'));
+  assert.ok(DROP_VERT.match(/float life = ([^;]+);/)[1].endsWith('* big'));
+  assert.match(SURF_FRAG, /float fall = 1\.25 \* u_surfFull \*/);
 });
