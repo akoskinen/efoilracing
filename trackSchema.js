@@ -1087,7 +1087,7 @@ export function sampleGhostFrames(frames, maxFrames = GHOST_REPLAY_FRAMES) {
 
 export function packLeaderboardGhostFrame(frame) {
   return {
-    time: roundDigits(frame.time ?? frame.t, 2),
+    time: roundDigits(frame.time ?? frame.t, 3),
     x: roundDigits(frame.x, 2),
     y: roundDigits(frame.y, 2),
     heading: roundDigits(frame.heading ?? frame.h ?? 0, 2),
@@ -1097,7 +1097,7 @@ export function packLeaderboardGhostFrame(frame) {
 
 export function packRacingLineGhostFrame(frame) {
   return {
-    t: roundDigits(frame.time ?? frame.t, 2),
+    t: roundDigits(frame.time ?? frame.t, 3),
     x: roundDigits(frame.x, 2),
     y: roundDigits(frame.y, 2),
     h: roundDigits(frame.heading ?? frame.h ?? 0, 2),

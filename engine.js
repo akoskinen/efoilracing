@@ -4485,6 +4485,18 @@ let oldPos  = { x: 0, y: 0 };
 
 let lapActive      = false;
 let lapStartTime   = 0;
+
+// One moment for the whole frame. The board moves by this clock, so laps are
+// timed and recorded on it, and the replay's camera, board and wake all read
+// it. performance.now() runs on while a frame is drawn, and by a different
+// amount each frame, which made a replayed board jump back and forth.
+let frameClockMs = 0;
+function rideNowMs() {
+  const now = performance.now();
+  // No frame for a while (a hidden tab): the last one is no longer "now".
+  return frameClockMs && now - frameClockMs < 250 ? frameClockMs : now;
+}
+
 let currentLapTime = 0;
 let validCrossing  = false;
 let lastCrossingTime = 0;
@@ -5385,7 +5397,7 @@ function toggleGhostReplay() {
 }
 
 function ghostNowMs() {
-  return (rideSimPaused && rideSimPauseAt) ? rideSimPauseAt : performance.now();
+  return (rideSimPaused && rideSimPauseAt) ? rideSimPauseAt : rideNowMs();
 }
 
 function ghostDurationSec() {
@@ -5440,7 +5452,7 @@ function seekGhostTo(sec, { play } = {}) {
   if (lapActive && lapStartTime) {
     ghostRaceOffsetSec = t - (now - lapStartTime) / 1000;
   } else {
-    ghostPreviewStart = now || performance.now();
+    ghostPreviewStart = now;
     if (play != null) ghostPlaying = !!play;
   }
 }
@@ -5457,7 +5469,7 @@ function startGhostPreview() {
   ghostScrubbing = false;
   ghostScrubPointerId = null;
   ghostPlaying = true;
-  ghostPreviewStart = performance.now();
+  ghostPreviewStart = rideNowMs();
   clearGhostTrails();
   syncGhostTimelineUi();
 }
@@ -5692,7 +5704,7 @@ function startLap(){
   const playhead = (ghostPreviewStart || ghostUserSeeked)
     ? ghostPlaybackTimeSec()
     : 0;
-  lapStartTime = performance.now();
+  lapStartTime = rideNowMs();
   currentLapTime = 0;
   lapActive = true;
   ghostRaceOffsetSec = 0;
@@ -5760,7 +5772,7 @@ function calculateAvgSpeed(distance, time) {
 
 function completeLap() {
     // Calculate the final lap time based on the current time
-    const rawSec = (performance.now() - lapStartTime) / 1000;
+    const rawSec = (rideNowMs() - lapStartTime) / 1000;
     currentLapTime = rawSec;
     
     if (collidedThisLap) {
@@ -5814,7 +5826,7 @@ function completeLap() {
       ghostClockOrigin = Math.max(0, ghostRaceOffsetSec);
       ghostSeekSec = ghostClockOrigin;
       ghostPlaying = false;
-      ghostPreviewStart = performance.now();
+      ghostPreviewStart = rideNowMs();
     } else {
       resetGhostTimeline();
     }
@@ -6415,7 +6427,7 @@ function update(dt){
     checkBuoyCollisions();
     checkBuoyApexes(dt);
 
-    const rawSec = (performance.now() - lapStartTime) / 1000;
+    const rawSec = (rideNowMs() - lapStartTime) / 1000;
     // Update currentLapTime continuously during active lap
     currentLapTime = rawSec;
     recordGhostData(rawSec);
@@ -8086,6 +8098,7 @@ function perfShow() {
 }
 
 function gameLoop(timestamp) {
+  frameClockMs = timestamp;
   perfFrameStart();
   promoteFreshTiles();
   // The ride step that hides the menu does not run while paused or on the

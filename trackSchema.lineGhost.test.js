@@ -40,7 +40,7 @@ test('a saved line keeps the controls and the sample a leaderboard ghost keeps',
   assert.equal(saved.leanDeg, raced.leanDeg);
   assert.equal(saved.liftM, raced.liftM);
   assert.equal(saved.power, raced.power);
-  assert.equal(saved.t, 10.18);
+  assert.equal(saved.t, 10.183);
   assert.notEqual(saved.t, 10.2);
 
   const replay = ghostFromRacingLine({ id: 'l1', name: 'Line A', ghost: line.ghost });
