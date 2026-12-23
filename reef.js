@@ -27,10 +27,14 @@ const smooth = (lo, hi, v) => {
 };
 const f = v => v.toFixed(4);
 
+/** How many times deeper and wider the reef is under waves this high: they break in deeper water. */
+export const reefSize = waveM => Math.max(1, waveM / 3.2);
+
 /** Metres of water over the bottom, `along` in from the peak and `side` off it. */
-export function reefDepthAt(along, side) {
-  const T = along / REEF.speed - (Math.sqrt(side * side + 9) - 3) / REEF.peel;
-  return REEF.deepM + (REEF.shallowM - REEF.deepM) * smooth(EDGE_S[0], EDGE_S[1], T) + 0.6 * smooth(4, 16, T);
+export function reefDepthAt(along, side, size = 1) {
+  const s = side / size;
+  const T = along / size / REEF.speed - (Math.sqrt(s * s + 9) - 3) / REEF.peel;
+  return size * (REEF.deepM + (REEF.shallowM - REEF.deepM) * smooth(EDGE_S[0], EDGE_S[1], T) + 0.6 * smooth(4, 16, T));
 }
 
 /** `reefSee(at, ray)`: rgb the light off the bottom, a the share of the water's own colour. */
@@ -39,12 +43,13 @@ uniform float u_reefOn;
 uniform vec4 u_reefPlace; // the peak from the eye, metres, and the way waves travel
 uniform sampler2D u_reefTile;
 uniform float u_reefTime;
+uniform float u_reefSize;
 float reefDepth(vec2 m) {
-  vec2 r = m - u_reefPlace.xy;
+  vec2 r = (m - u_reefPlace.xy) / u_reefSize;
   float a = dot(r, u_reefPlace.zw);
   float s = r.y * u_reefPlace.z - r.x * u_reefPlace.w;
   float T = a / ${f(REEF.speed)} - (sqrt(s * s + 9.0) - 3.0) / ${f(REEF.peel)};
-  return mix(${f(REEF.deepM)}, ${f(REEF.shallowM)}, smoothstep(${f(EDGE_S[0])}, ${f(EDGE_S[1])}, T)) + 0.6 * smoothstep(4.0, 16.0, T);
+  return u_reefSize * (mix(${f(REEF.deepM)}, ${f(REEF.shallowM)}, smoothstep(${f(EDGE_S[0])}, ${f(EDGE_S[1])}, T)) + 0.6 * smoothstep(4.0, 16.0, T));
 }
 vec4 reefSee(vec3 at, vec3 ray) {
   if (u_reefOn <= 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
@@ -189,6 +194,7 @@ export function createReef(gl) {
       const p = surf.place;
       gl.uniform4f(loc('u_reefPlace'), (p.x - camera.eyeX) / p.ppm, (p.y - camera.eyeY) / p.ppm, p.dx, p.dy);
       gl.uniform1f(loc('u_reefTime'), surf.time % 1000);
+      gl.uniform1f(loc('u_reefSize'), reefSize(p.heightM));
     }
   };
 }

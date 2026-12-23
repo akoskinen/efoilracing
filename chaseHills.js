@@ -31,6 +31,8 @@ void main() {
   vec3 at = a_pos;
   // Flat round the rider, or a long ride ends up under a hill (hillClearM).
   at.z = min(at.z, 0.0) + max(at.z, 0.0) * smoothstep(u_clear, u_clear * 2.2, length(at.xy - u_eye.xy));
+  // From a deep trough the flat part must not hang over the eye (chaseGround.js).
+  at.z -= max(0.0, 0.3 - u_eye.z) * (1.0 - smoothstep(0.0, 20.0, at.z));
   vec3 d = at - u_eye;
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);

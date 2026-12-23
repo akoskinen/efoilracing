@@ -44,7 +44,7 @@ import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } f
 import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
-import { placeSurf, surfAt, surfSpotNear, surfWaves } from "./surf.js";
+import { SURF_LIMITS, placeSurf, surfAt, surfOut, surfSea, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -990,22 +990,26 @@ function venueWater() {
 
 // --- The swell from the open sea (swell.js) ---
 // ?swell=0 leaves it out, ?swell=1.5 makes it 1.5 m, &swellfrom=180 turns it.
+// At a surf spot it is the height of the breaking waves, up to 30 m, and the
+// sea outside grows with them.
+const SWELL_MOST_M = 12;
 const SWELL_WISH = (() => {
   const q = new URLSearchParams(location.search);
   const h = q.get('swell');
   const from = q.get('swellfrom');
   return {
-    ...(h != null && Number.isFinite(Number(h)) ? { heightM: Math.max(0, Math.min(3, Number(h))) } : {}),
+    ...(h != null && Number.isFinite(Number(h)) ? { heightM: Math.max(0, Math.min(SURF_LIMITS[1], Number(h))) } : {}),
     ...(from != null && Number.isFinite(Number(from)) ? { fromDeg: Number(from) } : {})
   };
 })();
 // `up` is how much of the height is really lifted: all of it in the ride,
 // none from high above. `liftPx` raises the camera with the water.
 // `amount` fades it in once its maps are ready, and out from high above.
-const sea = { surf: null, swell: null, scape: null, geo: null, ppm: 0, time: 0, amount: 0, up: 0, liftPx: 0 };
+const sea = { surf: null, swell: null, scape: null, geo: null, ppm: 0, time: 0, amount: 0, up: 0, liftPx: 0, pushedM: 0 };
 const SEA_FADE_IN_S = 2.5;
 // The camera follows the board over the waves a little late.
 const SEA_LIFT_TAU = 0.45;
+const SEA_LIFT_LATE_M = 1.6;
 // The eye stays this far above the water under it.
 const SEA_EYE_CLEAR_M = 0.8;
 
@@ -1014,15 +1018,18 @@ function stepSea(dt) {
   const venue = SWELL_WISH.heightM === 0 ? null : venueWater();
   const scape = venue ? venue.scape : null;
   const spot = scape ? surfSpotNear(scape.lat, scape.lng) : null;
-  const built = scape ? scapeSwell(scape, { ...spot?.swell, ...SWELL_WISH }) : null;
+  const wish = { ...SWELL_WISH };
+  if (spot) Object.assign(wish, { ...surfSea(spot, surfWishM(spot)), ...(SWELL_WISH.fromDeg != null ? { fromDeg: SWELL_WISH.fromDeg } : {}) });
+  else if (wish.heightM > SWELL_MOST_M) wish.heightM = SWELL_MOST_M;
+  const built = scape ? scapeSwell(scape, wish) : null;
   const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
   if (!built) {
-    Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0 });
+    Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0, pushedM: 0 });
     return;
   }
   if (!sea.swell || sea.scape !== scape || sea.geo !== geoCanvasTransform || sea.ppm !== ppm) {
     Object.assign(sea, { swell: placeSwell(built, venue.toWorld, ppm), scape, geo: geoCanvasTransform, ppm, amount: 0 });
-    sea.surf = spot ? { place: placeSurf(spot, venue.toWorldLatLng(spot.lat, spot.lng), ppm, SURF_WISH_M || undefined), waves: [], time: 0, tint: scape.tint } : null;
+    sea.surf = spot ? { place: placeSurf(spot, venue.toWorldLatLng(spot.lat, spot.lng), ppm, surfWishM(spot)), waves: [], time: 0, tint: scape.tint } : null;
   }
   if (sea.surf) {
     sea.surf.time = sea.time;
@@ -1035,10 +1042,14 @@ function stepSea(dt) {
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
   stepWingSea(dt);
   const want = (seaHeight(r.x, r.y) + wingOffWater(r.x, r.y)) * ppm;
-  const eased = sea.liftPx + (want - sea.liftPx) * (1 - Math.exp(-dt / SEA_LIFT_TAU));
+  let eased = sea.liftPx + (want - sea.liftPx) * (1 - Math.exp(-dt / SEA_LIFT_TAU));
+  // Never so late that the board leaves the picture on a high wave.
+  eased = Math.max(want - SEA_LIFT_LATE_M * ppm, Math.min(want + SEA_LIFT_LATE_M * ppm, eased));
   const least = (seaHeight(cam.eyeX, cam.eyeY)
     + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
   sea.liftPx = Math.max(eased, least);
+  // Only a breaking wave is steep enough for this to lose the board.
+  sea.pushedM = sea.surf ? Math.max(0, least - Math.max(eased, want)) / ppm : 0;
 }
 
 /** The water at a point, metres above still. */
@@ -1101,8 +1112,9 @@ function wingOffWater(x, y) {
   return off * Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
 }
 
-// ?surf=5 makes the waves at a surf spot 5 m.
+// ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
 const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
+const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || spot.heightM;
 const SURF_STEEPEST = 1.6;
 const SURF_STEP_M = 0.4;
 
@@ -1276,7 +1288,7 @@ function surfSoundLevel() {
   for (const w of sea.surf.waves) {
     if (w.t <= 0) continue;
     const far = Math.hypot(along - p.speed * w.t, Math.max(0, s - w.t * p.peel), cam.eyeZ / p.ppm);
-    level = Math.max(level, Math.min(1, w.h / 3) * Math.min(1, 10 / Math.max(1, far)) ** 0.9);
+    level = Math.max(level, Math.min(1, w.h / 3) * Math.min(1, 10 * Math.max(1, p.slow) / Math.max(1, far)) ** 0.9);
   }
   return level;
 }
@@ -4105,7 +4117,7 @@ const RIDE_TOUCH_FULL_M = 0.1;
 
 // At a surf spot. `cam` is how much the camera has moved in for the wave,
 // `side` which way along the crest it is peeling from the board.
-const surfRide = { cam: 0, deep: 0, over: 0, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
+const surfRide = { cam: 0, deep: 0, over: 0, near: 1, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
 const SURF_CAM_TAU = 0.5;
 
 // Catch a wave and the camera keeps looking the way it looks at that moment,
@@ -4129,14 +4141,19 @@ function surfBreakM() {
   const p = sea.surf.place;
   const x = (pos.x - p.x) / p.ppm;
   const y = (pos.y - p.y) / p.ppm;
-  const along = Math.max(0, Math.min(p.spot.runM, x * p.dx + y * p.dy));
+  const along = Math.max(0, Math.min(p.runM, x * p.dx + y * p.dy));
   return Math.hypot(x - p.dx * along, y - p.dy * along);
 }
 
-/** `hd` turned most of the way to straight along the crest. */
+/**
+ * `hd` turned most of the way to straight along the crest. On a high wave a
+ * little past it: behind the board there is a wall there, so the eye keeps
+ * out in front of it.
+ */
 function alongWave(hd) {
   const p = sea.surf.place;
-  return hd + angleDelta(hd, Math.atan2(p.dx * surfRide.side, -p.dy * surfRide.side)) * 0.85;
+  const k = 0.85 + 0.35 * smooth01(5, 14, p.heightM);
+  return hd + angleDelta(hd, Math.atan2(p.dx * surfRide.side, -p.dy * surfRide.side)) * k;
 }
 
 function stepSurfHold(dt, w, caught) {
@@ -4152,7 +4169,7 @@ function stepSurfHold(dt, w, caught) {
     h.off = 0;
     if (h.on && !turned) h.to = alongWave(heading);
   }
-  const near = padConnected && surfBreakM() < SURF_AREA_M[h.on ? 1 : 0];
+  const near = padConnected && surfBreakM() < SURF_AREA_M[h.on ? 1 : 0] * sea.surf.place.wide;
   if (!h.on) {
     h.k *= Math.exp(-dt / SURF_SWING_BACK_S);
     if (h.k < 0.002) h.k = 0;
@@ -4182,20 +4199,27 @@ function dropSurfHold(gently = false) {
 // A held camera can end up behind the crest, with the wave between it and the
 // board. Then it rises, looking down over the crest, until the board shows.
 const SURF_OVER_M = 3;   // more from further back
+const SURF_NEAR_M = 3.3;
 
 function stepSurfOver(dt, w) {
   let want = 0;
+  let near = 1;
   if (surfHold.on && !(w && w.cover >= 0.3)) {
     const cam = viewCamera();
     const { place: p, waves } = sea.surf;
     const base = (padChase || padChaseFromBlend()).heightM;
     const water = w ? w.h : 0;
-    const backM = Math.hypot(cam.eyeX - pos.x, cam.eyeY - pos.y) / p.ppm;
+    // As far back as it is when nothing brings it in.
+    const far = 1 / surfRide.near;
+    const backM = Math.hypot(cam.eyeX - pos.x, cam.eyeY - pos.y) / p.ppm * far;
     const deck = water + 0.4;
     for (let i = 2; i <= 12; i++) {
       const t = i / 12;
-      const hit = surfAt(p, waves, pos.x + (cam.eyeX - pos.x) * t, pos.y + (cam.eyeY - pos.y) * t, surfHit, true);
-      if (hit) want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - water - base);
+      const hit = surfAt(p, waves, pos.x + (cam.eyeX - pos.x) * far * t, pos.y + (cam.eyeY - pos.y) * far * t, surfHit, true);
+      if (!hit) continue;
+      want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - water - base);
+      // A wall too high to look over: come in on this side of it.
+      if (hit.h - deck > Math.max(2, backM * t)) near = Math.min(near, Math.max(SURF_NEAR_M / backM, t - 1 / 12));
     }
     // Off the wave, one that comes between brings the camera in, as on it.
     if (!w && want > 0.3) surfRide.hiddenS = 2.5;
@@ -4204,6 +4228,9 @@ function stepSurfOver(dt, w) {
   }
   surfRide.over += (want - surfRide.over) * (1 - Math.exp(-dt / (want > surfRide.over ? 0.4 : 1.1)));
   if (surfRide.over < 0.002) surfRide.over = 0;
+  near = Math.min(1, near);
+  surfRide.near += (near - surfRide.near) * (1 - Math.exp(-dt / (near < surfRide.near ? 0.3 : 1.2)));
+  if (surfRide.near > 0.998) surfRide.near = 1;
 }
 
 /** The way the chase camera should look, for a board heading `hd`. */
@@ -4219,7 +4246,8 @@ function stepSurfRide(dt) {
   if (!sea.surf) {
     surfHold.wave = false;
     dropSurfHold();
-    surfRide.cam = surfRide.cover = surfRide.foam = 0;
+    surfRide.cam = surfRide.cover = surfRide.foam = surfRide.over = 0;
+    surfRide.near = 1;
     return null;
   }
   const p = sea.surf.place;
@@ -4671,9 +4699,10 @@ function stepPadCamera(dt, list) {
 // tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
 // at any height.
 function padChaseSettings() {
-  const { behindM } = padChase;
+  const behindM = padChase.behindM * surfRide.near;
   const heightM = padChase.heightM + surfRide.over;
-  const toBoard = Math.atan2(heightM, Math.max(0.1, behindM)) * 180 / Math.PI;
+  // The water under the eye may have pushed it higher still (stepSea).
+  const toBoard = Math.atan2(heightM + sea.pushedM, Math.max(0.1, behindM)) * 180 / Math.PI;
   const [lo, hi] = CHASE_LIMITS.lookDownDeg;
   const look = Math.max(lo, Math.min(hi, toBoard - PAD_BOARD_BELOW_DEG));
   return {
@@ -5016,8 +5045,13 @@ function placePlayerAtStart() {
   const sp = currentTrack.startPosition;
   if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
     const p = trackMetersToPixel(sp.x, sp.y);
-    pos.x = p.x;
-    pos.y = p.y;
+    // Bigger waves break further out, and the rider waits for them there.
+    const at = currentTrack.geo?.origin;
+    const spot = at ? surfSpotNear(at.lat, at.lng) : null;
+    const out = spot && SWELL_WISH.heightM !== 0 ? surfOut(spot, surfWishM(spot)) : { east: 0, south: 0 };
+    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    pos.x = p.x + out.east * ppm;
+    pos.y = p.y + out.south * ppm;
     // headingDeg: 0 = +x in track meters, 90 = +y (north on track grid).
     // For geo tracks, convert to screen-space so heading matches the map rotation.
     const deg = sp.headingDeg ?? 90;
@@ -5165,10 +5199,11 @@ function surfPose(pose) {
   const k = padChase || ghostReplaySample ? 0 : surfRide.cam;
   if (!(k > 0.001)) return pose;
   const c = { ...SURF_CAM, behindM: SURF_CAM.behindM + (SURF_CAM_DEEP_M - SURF_CAM.behindM) * surfRide.deep };
-  if (surfRide.over > 0) {
+  c.behindM *= surfRide.near;
+  if (surfRide.over + sea.pushedM > 0) {
     // Tilted down as much as the board drops in the view.
     const down = h => Math.atan2(h, c.behindM) * 180 / Math.PI;
-    c.lookDownDeg += down(c.heightM + surfRide.over) - down(c.heightM);
+    c.lookDownDeg += down(c.heightM + surfRide.over + sea.pushedM) - down(c.heightM);
     c.heightM += surfRide.over;
   }
   const near = chaseFraming(0, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M, {
@@ -6769,7 +6804,7 @@ function update(dt){
     const ms = speed * speedConversion / 3.6;
     const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
     const drag = (1 - foil) * (0.35 + 0.09 * ms * ms) + foil * (0.32 + 0.0058 * ms * ms)
-      + surf.foam * 2.2 + Math.max(0, ms - 15) * 0.6;
+      + surf.foam * 2.2 + Math.max(0, ms - 15 * Math.max(1, sea.surf.place.slow)) * 0.6;
     speed += (surf.push - Math.min(drag, ms * 4)) * 3.6 / speedConversion * dt;
     if (power > 0 && thrust && speed < power * top) speed = Math.min(power * top, speed + (activeRider.accelRate + drag * 3.6 / speedConversion) * dt);
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;

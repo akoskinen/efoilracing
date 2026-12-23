@@ -12,7 +12,7 @@ import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { createReef } from './reef.js';
-import { createSurfGpu } from './surf.js';
+import { createSurfGpu, surfAt } from './surf.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -28,12 +28,15 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 uniform vec2 u_shift;
+uniform float u_ppm;
 varying vec2 v_uv;
 varying vec2 v_delta;
 varying float v_z;
 void main() {
   vec2 dl = a_delta + u_shift;
-  vec3 d = vec3(dl, a_z - u_eyeZ);
+  // In a deep trough the eye is under the still sea level. The flat tiles
+  // would then hang over it like a ceiling and hide the sky.
+  vec3 d = vec3(dl, a_z > 0.0 ? a_z - u_eyeZ : min(a_z - u_eyeZ, -0.3 * u_ppm));
   float vx = dot(d, u_r3);
   float vu = dot(d, u_u3);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
@@ -90,6 +93,7 @@ void main() {
 const FAN_VERT = `
 attribute vec2 a_fan;
 uniform float u_fanHalf;
+uniform vec2 u_fanSink; // metres down at the eye, and none left this far off
 uniform float u_eyeZ;
 uniform vec2 u_f;
 uniform vec3 u_r3;
@@ -106,7 +110,10 @@ void main() {
   float a = a_fan.x * u_fanHalf;
   vec2 way = vec2(u_f.x * cos(a) - u_f.y * sin(a), u_f.y * cos(a) + u_f.x * sin(a));
   vec2 dl = way * a_fan.y * u_ppm;
-  vec3 d = vec3(dl, swellLift(dl) * u_ppm - u_eyeZ);
+  // The trough before a breaking wave lies under this water. The wave is
+  // drawn over it, but from down there it would hang overhead.
+  float sink = u_fanSink.x * (1.0 - smoothstep(0.4 * u_fanSink.y, u_fanSink.y, a_fan.y));
+  vec3 d = vec3(dl, (swellLift(dl) - sink) * u_ppm - u_eyeZ);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
   v_delta = dl;
@@ -515,6 +522,8 @@ export function createGroundRenderer(canvas) {
         surface(fan);
         gl.enable(gl.BLEND);
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+        const trough = sea.surf ? surfAt(sea.surf.place, sea.surf.waves, camera.eyeX, camera.eyeY, {}, true) : null;
+        gl.uniform2f(uniformLoc(gl, fan, 'u_fanSink'), trough ? Math.max(0, -trough.h) : 0, trough ? 8 * trough.waveM : 1);
         swell.drawFan(fan, camera);
         gl.disable(gl.BLEND);
         if (banks.length) {

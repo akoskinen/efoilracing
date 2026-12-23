@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSwell, openSea, placeSwell, reachFade, slopePush, swellAt, swellWaves, sweep, travelDir, SWELL_REACH_M } from './swell.js';
+import { buildSwell, openSea, placeSwell, reachFade, slopePush, swellAt, swellWaves, sweep, travelDir, SWELL_REACH_M, swellPeriod } from './swell.js';
 import { cameraAt, makeCamera, project, projectHeight } from './chaseCam.js';
 
 const N = 128;
@@ -89,4 +89,11 @@ test('the camera puts things on top of the swell', () => {
   const b = projectHeight(still, 30, 10, 17);
   assert.ok(Math.hypot(a.x - b.x, a.y - b.y) < 1e-9);
   assert.equal(cameraAt(still, 1, 1), still);
+});
+
+test('a higher swell is longer, not steeper', () => {
+  assert.equal(swellPeriod(0.5), swellPeriod(1.2));
+  const steep = h => h / (9.81 * swellPeriod(h) ** 2 / (2 * Math.PI));
+  assert.ok(swellPeriod(12) > 15);
+  assert.ok(Math.abs(steep(12) - steep(1.2)) < 1e-3);
 });

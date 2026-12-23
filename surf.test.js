@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfSpotNear, surfWaves } from './surf.js';
+import { SURF_LIMITS, SURF_SPOTS, SURF_VERT, crestJitter, crestRough, placeSurf, surfAt, surfOut, surfSea, surfSpotNear, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -53,6 +53,29 @@ test('a bigger wave is higher and travels faster, within the limits', () => {
   const top = p => Math.max(...across(p, waveAt(p, 6), 6 * p.peel).map(h => h.waveM));
   assert.ok(top(big) > 2 * top(small));
   assert.equal(place(50).speed, place(SURF_LIMITS[1]).speed);
+});
+
+test('a giant wave breaks further out, comes less often and keeps clear of the next', () => {
+  const usual = place();
+  assert.equal(surfOut(spot).m, 0);
+  assert.deepEqual(surfSea(spot), spot.swell);
+  let last = usual;
+  for (const h of [5, 8, 15, 30]) {
+    const p = place(h);
+    assert.ok(surfOut(spot, h).m > 0 && p.runM > last.runM && p.everyS > last.everyS);
+    // It is gone where the usual one is, before the beach.
+    assert.ok(Math.abs(p.runM + p.layS * p.speed - surfOut(spot, h).m - (usual.runM + usual.layS * usual.speed)) < 0.01);
+    // A section reaches 9 heights back and 8 ahead.
+    assert.ok(p.everyS * p.speed > 17 * p.heightM, `${h} m waves overlap`);
+    // The lip still peels one way.
+    for (let s = 0; s < 300; s += 2) {
+      const T = x => -x / p.peel / p.slow + crestJitter(x, 1, { i: 3 }, p.slow);
+      assert.ok(T(s + 2) < T(s) + 0.02, `${h} m at ${s}`);
+    }
+    last = p;
+  }
+  const sea = surfSea(spot, 30);
+  assert.ok(sea.heightM < 5 && sea.periodS > 12);
 });
 
 test('every surf spot has a place on the map that loads', () => {

@@ -186,7 +186,7 @@ Branch `cursor/swell`, on top of `cursor/foil-wake`. Details are in the roadmap 
 
 - `swell.js` works out from the water maps where swell gets in: full outside Menton's breakwaters, none on the course inside them, none on lakes. The water is really lifted near the eye, and boards, buoys, lines, wakes and the camera ride on it through `cam.sea` (`chaseCam.js`). Anything new drawn on the water must go through the camera's own projection, or use `SWELL_GLSL` in a ground shader.
 - Down a face the board speeds up, up the back it slows. That push is off while a lap is timed, so the leaderboard stays fair.
-- `?swell=0` turns it off, `?swell=2` makes it 2 m.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m, up to 12 m on a course.
 
 ## Just landed: breaking waves with a tube at Peniche (waiting for Antti's check in Safari and on the iPhone)
 
@@ -196,8 +196,8 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - `surf.js` makes the wave once as a table. The drawing and the ride both read it, so change the shape there and nowhere else.
 - The wave is shaded by the sea's own `waterFace` (`chaseWater.js`), so it has no edge. A change to the water's look goes there and reaches both. Under the break lies a reef (`reef.js`), seen bent through the water.
 - The crest is uneven, the offshore wind blows spray off it, and the lip lands in a burst. The crest's lumps are written twice, in the shader and in `surfAt`: change both.
-- The foil flies smoothly over those lumps: the board follows the wave without them (`stepWingSea`, `surfAt(..., deep)`). White water is a foam texture (`foam.js`), not noise.
-- The wave carries the board with the motor off. The clock counts seconds in the tube. `?surf=1` to `?surf=8` sets the height in metres; it is 3.2 m without.
+- The foil flies smoothly over those lumps: the board follows the wave without them (`stepWingSea`, `surfAt(..., deep)`). White water is a foam texture (`foam.js`), not noise. It moves with the water: down with the lip, up the wall, tumbling at the front. Never pin it to the wave.
+- The wave carries the board with the motor off. The clock counts seconds in the tube. `?swell=1` to `?swell=30` (or `?surf=`) sets the height in metres; it is 3.2 m without. A giant one breaks further out, faster and less often.
 - On a wave, and with a gamepad anywhere within 250 m of the break (`SURF_AREA_M`), the camera holds its direction while the rider carves (`surfHold` in `engine.js`, Antti, 23 December 2026). Without a gamepad only on a wave, since nothing else can turn the camera. On a catch it settles along the crest, or keeps the stick's own direction if the stick has turned it. The stick still turns it, it rises when the crest hides the board, and it swings back behind the board on leaving the area (280 m out), or without a gamepad about a second after the ride.
 - The sky shows through the top of the wave and the lip (`seenThrough`), from the same `skyAt` as the backdrop (`SKY_GLSL` in `chaseAir.js`). How much depends on the metres of water in the way.
 - Over the reef the mast, motor and wing show under water, drawn where Snell's law makes them appear (`SUNK_PROJECT` in `chaseBoard3d.js`). Only at surf spots (`clear` in `drawCraft`). The board, its reflection and this part are all cut at one water plane, tilted with the wave (`waterTilt`).

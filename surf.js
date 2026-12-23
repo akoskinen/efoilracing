@@ -10,7 +10,12 @@
 // A section runs from the flat water behind, over the crest, out along the
 // lip, back under it, down the wall of the tube and out in front. Lengths
 // are in wave heights. A bigger wave is the same wave, slower: times go with
-// the square root of its height.
+// the square root of its height. It also breaks further out, in deeper water,
+// runs in faster and comes less often (placeSurf).
+//
+// The foam moves as the water does (SURF_FRAG). It is born on the lip and
+// falls with it, is drawn up the wall with the water of the trough, tumbles
+// down the rolling front, and stays where it is behind the wave.
 ////////////////////////////////////////////////////////////
 
 import { attribLoc, uniformLoc } from './glLocations.js';
@@ -34,7 +39,7 @@ const REF_H = 3.2;
 // At REF_H: how fast the wave comes in, and how fast it peels, m/s.
 const SPEED = 7;
 const PEEL = 5.5;
-export const SURF_LIMITS = [1, 8];
+export const SURF_LIMITS = [1, 30];
 
 // The rows of a section: back, lip, under the lip, wall, front.
 const PART = [22, 14, 13, 28, 22];
@@ -48,6 +53,10 @@ const FALL_S = 0.87;
 const REACH = 1.28;
 // The tube closes between these.
 const SHUT_S = [2.5, 4.1];
+// Out at sea a wave rises over this long, and by the beach it lies down over
+// this far.
+const COME_S = 20;
+const LAY_M = 42;
 // How far ahead of the crest rolling white water reaches.
 const FRONT = 1.15;
 const U_RANGE = [-10, 14];
@@ -106,7 +115,7 @@ function section(T) {
   for (let i = 0; i < PART[1]; i++) {
     const f = i / PART[1];
     const [u, z] = jet(f * flung);
-    add(u, z, lip * smooth(0.45, 1, f) * 0.8, steep * (0.5 + 0.5 * f * lip), 0, f * Math.PI / 4);
+    add(u, z, lip * smooth(0, 0.85, f) * 0.8, steep * (0.5 + 0.5 * f * lip), 0, f * Math.PI / 4);
   }
   for (let i = 0; i < PART[2]; i++) {
     const f = 1 - i / PART[2];
@@ -124,7 +133,7 @@ function section(T) {
     const c = 3 * (1 - t) * t * t;
     const d = t ** 3;
     add(b * p1[0] + c * p2[0] + d * face, a * rootZ + b * p1[1] + c * p2[1] - d * deep,
-      landed * 0.5 * smooth(0.8, 1, t), (0.35 + 0.65 * steep) * 0.9 * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
+      landed * 0.5 * smooth(0.45, 1, t), (0.35 + 0.65 * steep) * 0.9 * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
       Math.PI * (0.39 + 0.11 * t));
   }
   for (let i = 0; i <= PART[4]; i++) {
@@ -212,43 +221,65 @@ export function surfSpotNear(lat, lng) {
   return SURF_SPOTS.find(s => Math.hypot((s.lat - lat) * 111320, (s.lng - lng) * 111320 * Math.cos(lat * Math.PI / 180)) < 600) || null;
 }
 
+const heightHere = h => Math.max(SURF_LIMITS[0], Math.min(SURF_LIMITS[1], h));
+
+/** How much further out than its usual peak a wave this high breaks: metres east and south. */
+export function surfOut(spot, heightM = spot.heightM) {
+  const a = spot.fromDeg * Math.PI / 180;
+  const m = spot.runM * Math.max(0, Math.sqrt(heightHere(heightM) / REF_H) - 1);
+  return { m, east: Math.sin(a) * m, south: -Math.cos(a) * m };
+}
+
+/** The open sea that goes with waves this high: longer and higher with them. */
+export function surfSea(spot, heightM = spot.heightM) {
+  const k = heightHere(heightM) / spot.heightM;
+  return { ...spot.swell, heightM: spot.swell.heightM * k ** 0.8, periodS: spot.swell.periodS * k ** 0.3 };
+}
+
 /** A spot laid on a course: `origin` its place in world px. */
 export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
   surfTable();
   const a = spot.fromDeg * Math.PI / 180;
-  const h = Math.max(SURF_LIMITS[0], Math.min(SURF_LIMITS[1], heightM));
+  const h = heightHere(heightM);
   const slow = Math.sqrt(h / REF_H);
+  const out = surfOut(spot, h);
+  const speed = SPEED * slow;
+  // It lies down over the last metres to the beach.
+  const layM = LAY_M * Math.max(1, slow);
+  const runM = out.m + spot.runM + LAY_M - layM;
   return {
     spot, ppm, heightM: h, slow,
-    x: origin.x + spot.peak.east * ppm, y: origin.y + spot.peak.south * ppm,
+    // How much longer the crest is, and how gently it bends.
+    wide: 1 + 0.8 * Math.max(0, slow - 1),
+    x: origin.x + (spot.peak.east + out.east) * ppm, y: origin.y + (spot.peak.south + out.south) * ppm,
     dx: -Math.sin(a), dy: Math.cos(a),
-    speed: SPEED * slow, peel: PEEL * slow,
-    everyS: Math.max(spot.everyS, 13 * slow)
+    speed, peel: PEEL * slow, runM, layS: layM / speed,
+    comeS: COME_S * Math.max(1, slow),
+    everyS: spot.everyS * Math.max(1, h / REF_H) ** 0.3
   };
 }
-
-const COME_S = 20;
 
 /** The waves on the water now: seconds since each one broke, and its height. */
 export function surfWaves(p, time) {
   const out = [];
-  const endS = p.spot.runM / p.speed;
-  const last = endS + 6;
-  for (let i = Math.ceil((time - last) / p.everyS); i * p.everyS - time < COME_S; i++) {
+  const endS = p.runM / p.speed;
+  const last = endS + p.layS;
+  for (let i = Math.ceil((time - last) / p.everyS); i * p.everyS - time < p.comeS; i++) {
     const t = time - i * p.everyS;
     // Sets: no two waves quite the same.
     const own = 0.9 + 0.1 * Math.sin(i * 2.4);
-    const h = p.heightM * own * smooth(-COME_S, -3, t) * (1 - smooth(endS, last, t));
+    const h = p.heightM * own * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
     if (h > 0.05) out.push({ i, t, h });
   }
   return out;
 }
 
-// The crest bends back on both sides of the peak.
+// The crest bends back on both sides of the peak. All three grow with the
+// wave (`wide`).
 const BEND_M = 700;
 const ROUND_M = 3;
 const SIDE_M = [150, 290];
-const crestS = s => Math.sqrt(s * s + ROUND_M * ROUND_M) - ROUND_M;
+const crestS = (s, r) => Math.sqrt(s * s + r * r) - r;
 
 /**
  * A crest is never a line. The sea it has lifted is lumpy, so it is higher
@@ -267,13 +298,16 @@ export function crestRough(s, side, w, slow) {
     + 0.22 * Math.sin(x * 4.3 + n - w.t * 1.9 + 1.3 * Math.sin(x * 0.9)) * (1 - smooth(6, 16, d)));
 }
 export function crestJitter(s, side, w, slow) {
-  const x = s / slow;
+  // In step with the peeling, or a big lip would throw in blocks.
+  const x = s / (slow * slow);
   const n = w.i * 1.37 % 6.2832 + side * 2.1;
   return Math.min(1, x / 8) * (0.13 * Math.sin(x * 0.67 + n * 2.3 + 0.9 * Math.sin(x * 0.23 + n)) + 0.05 * Math.sin(x * 1.71 + n * 1.1));
 }
-// Of the wave's height, and no more on a wave higher than this.
+// Of the wave's height, and less so on a wave higher than this.
 const ROUGH = 0.075;
 const ROUGH_MOST_M = 4;
+const ROUGH_MORE = 0.35;
+const roughOf = h => Math.min(h, ROUGH_MOST_M + ROUGH_MORE * Math.max(0, h - ROUGH_MOST_M));
 const roughHere = (z, T) => ROUGH * smooth(0.45, 0.95, z) * smooth(-9, -2, T);
 
 const probe = { u: 0, z: 0 };
@@ -332,19 +366,19 @@ export function surfAt(p, waves, x, y, out = {}, deep = false) {
   const across = -rx * p.dy + ry * p.dx;
   const s = Math.abs(across);
   const way = across < 0 ? -1 : 1;
-  if (s > SIDE_M[1]) return null;
-  const round = crestS(s);
-  const side = 1 - smooth(SIDE_M[0], SIDE_M[1], s);
+  if (s > SIDE_M[1] * p.wide) return null;
+  const round = crestS(s, ROUND_M * p.wide);
+  const side = 1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide);
   for (const w of waves) {
     const h = w.h * side;
     if (h < 0.03) continue;
-    const u = (along - p.speed * w.t + s * s / (2 * BEND_M)) / h;
+    const u = (along - p.speed * w.t + s * s / (2 * BEND_M * p.wide)) / h;
     if (u < -9 || u > 8) continue;
     const even = (w.t - round / p.peel) / p.slow;
     // Only as it is about to throw: the wall before that is even.
     const T = even + crestJitter(s, way, w, p.slow) * smooth(-2.5, -0.3, even);
     const r = lowest(deep ? even : T, u);
-    out.h = r.z * h + (deep ? 0 : crestRough(s, way, w, p.slow) * roughHere(r.z, T) * Math.min(h, ROUGH_MOST_M));
+    out.h = r.z * h + (deep ? 0 : crestRough(s, way, w, p.slow) * roughHere(r.z, T) * roughOf(h));
     out.foam = r.foam;
     out.T = T;
     out.u = u * h;
@@ -365,6 +399,7 @@ uniform sampler2D u_surfFace;
 uniform vec4 u_surfPlace;  // peak from the eye (world px), the way it travels
 uniform vec4 u_surfWave;   // seconds since it broke, height, speed, peel
 uniform float u_surfSlow;
+uniform float u_surfWide;
 uniform float u_surfSeed;
 uniform float u_ppm;
 float surfRow(float T) {
@@ -404,14 +439,15 @@ float crestRough(float s, float side, float t) {
     + 0.22 * sin(x * 4.3 + n - t * 1.9 + 1.3 * sin(x * 0.9)) * (1.0 - smoothstep(6.0, 16.0, d)));
 }
 float surfTimeAt(float s, float side, float t) {
-  float x = s / u_surfSlow;
+  float x = s / (u_surfSlow * u_surfSlow);
   float n = u_surfSeed + side * 2.1;
-  float even = (t - (sqrt(s * s + ${f(ROUND_M * ROUND_M)}) - ${f(ROUND_M)}) / u_surfWave.w) / u_surfSlow;
+  float r = ${f(ROUND_M)} * u_surfWide;
+  float even = (t - (sqrt(s * s + r * r) - r) / u_surfWave.w) / u_surfSlow;
   return even + min(1.0, x / 8.0) * smoothstep(-2.5, -0.3, even)
     * (0.13 * sin(x * 0.67 + n * 2.3 + 0.9 * sin(x * 0.23 + n)) + 0.05 * sin(x * 1.71 + n * 1.1));
 }
 float surfHeight(float s) {
-  return u_surfWave.y * (1.0 - smoothstep(${f(SIDE_M[0])}, ${f(SIDE_M[1])}, s));
+  return u_surfWave.y * (1.0 - smoothstep(${f(SIDE_M[0])}, ${f(SIDE_M[1])}, s / u_surfWide));
 }
 // Metres ahead of the crest and up, with the lumps of the crest.
 vec2 surfPoint(float q, float s, float side, float t) {
@@ -419,11 +455,11 @@ vec2 surfPoint(float q, float s, float side, float t) {
   vec2 p = surfShape(q, T);
   float h = surfHeight(s);
   float rough = crestRough(s, side, t) * ${f(ROUGH)} * smoothstep(0.45, 0.95, p.y) * smoothstep(-9.0, -2.0, T);
-  return p * h + vec2(0.0, rough * min(h, ${f(ROUGH_MOST_M)}));
+  return p * h + vec2(0.0, rough * min(h, ${f(ROUGH_MOST_M)} + ${f(ROUGH_MORE)} * max(0.0, h - ${f(ROUGH_MOST_M)})));
 }
 // Metres from the peak, up in z: across the crest and s along it.
 vec3 surfWorld(float side, float s, float ahead, float up) {
-  float go = u_surfWave.x * u_surfWave.z - s * s / ${f(2 * BEND_M)} + ahead;
+  float go = u_surfWave.x * u_surfWave.z - s * s / (${f(2 * BEND_M)} * u_surfWide) + ahead;
   vec2 way = u_surfPlace.zw;
   return vec3(way * go + vec2(-way.y, way.x) * side * s, up);
 }
@@ -462,15 +498,17 @@ float bump(vec2 p) {
   return mix(mix(hash1(i), hash1(i + vec2(1.0, 0.0)), w.x), mix(hash1(i + vec2(0.0, 1.0)), hash1(i + vec2(1.0, 1.0)), w.x), w.y);
 }
 float lumps(float s, float q, float t) {
-  vec2 at = vec2(s * 0.42 + q * 0.03, q * 0.13 + t * 0.7 - s * 0.05);
-  float near = 1.0 - smoothstep(12.0, 40.0, abs(s - max(t, 0.0) * u_surfWave.w));
+  // They tumble down the front, as the foam on them does.
+  float x = s / (u_surfSlow * u_surfSlow);
+  vec2 at = vec2(x * 0.42 + q * 0.03, q * 0.13 - t / u_surfSlow * 2.6 - x * 0.05);
+  float near = 1.0 - smoothstep(12.0, 40.0, abs(s - max(t, 0.0) * u_surfWave.w) / u_surfSlow);
   return bump(at) * 0.7 + mix(0.5, bump(vec2(at.x * 1.9 - at.y * 1.1, at.y * 1.9 + at.x * 1.1) + 5.0), near) * 0.3;
 }
 void main() {
   float q = a_surf.x;
   // Columns crowd round the throwing lip and travel with it.
   float lipS = max(u_surfWave.x * u_surfWave.w, 0.0);
-  float s = a_surf.y < 0.0 ? lipS * (1.0 - pow(-a_surf.y, 1.4)) : lipS + 300.0 * pow(a_surf.y, 2.2);
+  float s = a_surf.y < 0.0 ? lipS * (1.0 - pow(-a_surf.y, 1.4)) : lipS + 300.0 * u_surfWide * pow(a_surf.y, 2.2);
   float t = u_surfWave.x;
   float T = surfTimeAt(s, a_surf.z, t);
   float h = surfHeight(s);
@@ -479,7 +517,7 @@ void main() {
   vec2 n = surfFace(q, T);
   float ds = 0.4;
   vec2 p2 = surfPoint(q, s + ds, a_surf.z, t);
-  vec2 along = (p2 - p) / ds + vec2(-s / ${f(BEND_M)}, 0.0);
+  vec2 along = (p2 - p) / ds + vec2(-s / (${f(BEND_M)} * u_surfWide), 0.0);
   float ns = -dot(n, along) * a_surf.z;
   // White water heaves, and boils where the lip lands.
   float heap = smoothstep(${f(SHUT_S[0])}, ${f(SHUT_S[1])}, T);
@@ -490,7 +528,7 @@ void main() {
   if (wild > 0.0) {
     float d0 = lumps(s, q, t);
     p += n * (d0 - 0.4) * wild;
-    ns -= (lumps(s + 0.3, q, t) - d0) / 0.3 * wild * a_surf.z;
+    ns -= (lumps(s + 0.3 * u_surfSlow, q, t) - d0) / (0.3 * u_surfSlow) * wild * a_surf.z;
     n -= vec2(n.y, -n.x) * (lumps(s, q + 0.6, t) - d0) / (0.6 * 0.09 * h) * wild * 0.7;
   }
   vec2 way = u_surfPlace.zw;
@@ -539,6 +577,7 @@ ${SKY_GLSL}
 ${WAVE_GLSL}
 ${SWELL_GLSL}
 uniform vec4 u_surfWave;
+uniform float u_surfSlow;
 ${WATER_GLSL}
 ${FOAM_GLSL}
 void main() {
@@ -579,8 +618,20 @@ void main() {
   }
   vec4 water = waterFace(u_waterTint, v_rel, 0.0, along, n0, thin, v_look.z);
   // Water drawn up a face shows fine lines.
-  float line_ = waveNoise(vec2(on.x * 2.1, on.y * 0.10 + u_time * 0.5)) * 0.6 + waveNoise(vec2(on.x * 6.5, on.y * 0.28 + u_time)) * 0.4;
-  water.rgb *= 1.0 + (line_ - 0.5) * 0.42 * smoothstep(0.1, 0.7, 1.0 - n0.z) * exp(-distM / 60.0);
+  // The wave runs in under the water, so they climb its face, but on the lip
+  // they come down with it. "ago" is how long ago the water here was thrown,
+  // as a share of the whole fall, and "fall" its place in the pattern.
+  float q = v_row.x;
+  float T = v_on.z;
+  float t = u_surfWave.x;
+  float lip = step(${f(FROM[1])}, q) * (1.0 - smoothstep(${f(FROM[3] - 1)}, ${f(FROM[3])}, q)) * (1.0 - smoothstep(2.1, 2.9, T));
+  float ago = clamp(q < ${f(FROM[2])} ? (q - ${f(FROM[1])}) / ${f(PART[1])} : 1.0 - (q - ${f(FROM[2])}) / ${f(PART[2])}, 0.0, 1.0) * clamp(T / ${f(FALL_S)}, 0.0, 1.0);
+  float fall = 1.25 * v_on.w * (ago - t / (${f(FALL_S)} * u_surfSlow));
+  float thrown_ = lip * smoothstep(0.0, 0.4, T);
+  float up_ = on.y + u_surfWave.z * t;
+  float line_ = mix(waveNoise(vec2(on.x * 2.1, up_ * 0.10)) * 0.6 + waveNoise(vec2(on.x * 6.5, up_ * 0.28)) * 0.4,
+    waveNoise(vec2(on.x * 2.6, fall * 0.35)) * 0.6 + waveNoise(vec2(on.x * 7.5, fall * 0.8)) * 0.4, thrown_);
+  water.rgb *= 1.0 + (line_ - 0.5) * mix(0.42, 0.8, thrown_) * smoothstep(0.1, 0.7, 1.0 - n0.z) * exp(-distM / 60.0);
   vec3 c = mix(water.rgb, vec3(0.045, 0.23, 0.23), inside);
   // Before it throws the crest feathers: white strings where the wind catches it.
   float top_ = max(max(${f(FROM[1])} - v_row.x, v_row.x - ${f(FROM[3])}), 0.0);
@@ -588,27 +639,71 @@ void main() {
   float feather = smoothstep(-1.9, -0.1, v_on.z) * (1.0 - smoothstep(0.4, 1.2, v_on.z)) * smoothstep(0.30, 0.75, strings + 0.25 - top_ * 0.16);
   float much = v_look.x;
   if (much > 0.01 || feather > 0.01) {
-    // Behind, it lies where the wave left it. In front it tumbles down.
-    float u = on.y + v_row.y;
-    float rolls = smoothstep(-1.5, -0.2, u / v_on.w);
-    vec4 lies = foamAt(vec2(on.x, on.y + u_surfWave.z * u_time));
-    vec4 tumbles = foamAt(vec2(on.x, on.y - 1.5 * u_time) + 1.9);
-    vec4 fo = mix(lies, tumbles, rolls);
-    // Bubbles, up close.
+    // The foam goes where the water goes. "lies" is water at rest: the wave
+    // runs in under it, so behind the wave it is left lying and in front it
+    // is drawn up the wall. "falls" left the crest at one moment and goes
+    // down with the lip: its place in the pattern is that moment.
+    // "rolls" tumbles down the front of the white water.
+    float roll = (1.0 - lip) * (smoothstep(-1.5, -0.2, (on.y + v_row.y) / v_on.w) * smoothstep(2.1, 2.9, T)
+      + smoothstep(${f(FALL_S * 0.95)}, ${f(FALL_S * 1.35)}, T) * (1.0 - smoothstep(2.1, 2.9, T)) * smoothstep(${f(FROM[4] - 3)}, ${f(FROM[4] + 1)}, q));
+    float lie = max(1.0 - lip - roll, 0.0);
+    float size = sqrt(u_surfSlow);
+    vec4 fo = vec4(0.0);
+    vec4 big = vec4(0.0);
+    float patchy = 0.0;
     float close_ = 1.0 - smoothstep(4.0, 14.0, distM);
-    if (close_ > 0.0) {
-      vec4 fine = texture2D(u_foamTile, vec2(on.x * 0.6 - on.y * 0.8, on.y * 0.6 + on.x * 0.8 + mix(u_surfWave.z * 0.6, -0.9, step(0.5, rolls)) * u_time) / 0.62);
-      fo.r = mix(fo.r, fo.r * 0.62 + fine.r * 0.38, close_);
-      fo.g = mix(fo.g, fo.g * 0.75 + fine.g * 0.25, close_);
-      fo.zw += (fine.ba - 0.5) * 0.35 * close_;
+    vec4 fine = vec4(0.5);
+    if (lie > 0.01) {
+      vec2 p = vec2(on.x, on.y + u_surfWave.z * t) / size;
+      fo += lie * foamAt(p);
+      big += lie * texture2D(u_foamTile, vec2(p.x + 0.3 * p.y, p.y - 0.3 * p.x) / 15.0);
+      patchy += lie * waveNoise(p * vec2(0.22, 0.3));
+      if (close_ > 0.0) fine += lie * (texture2D(u_foamTile, vec2(p.x * 0.6 - p.y * 0.8, p.y * 0.6 + p.x * 0.8) / 0.62) - 0.5);
     }
+    if (lip > 0.01) {
+      // Falling faster and faster, it is pulled into strings.
+      vec2 p = vec2(on.x, fall) / size + 1.9;
+      fo += lip * foamAt(p);
+      big += lip * texture2D(u_foamTile, vec2(p.x + 0.3 * p.y, p.y - 0.3 * p.x) / 15.0);
+      patchy += lip * waveNoise(p * vec2(0.5, 0.35));
+      if (close_ > 0.0) fine += lip * (texture2D(u_foamTile, vec2(p.x * 0.6 - p.y * 0.8, p.y * 0.6 + p.x * 0.8) / 0.62) - 0.5);
+    }
+    if (roll > 0.01) {
+      // Two layers take turns: each wells up, tumbles down a stretch and is
+      // gone, so it boils and does not slide past like a belt.
+      vec4 sum = vec4(0.0);
+      vec4 sumBig = vec4(0.0);
+      vec4 sumFine = vec4(0.0);
+      float even = 0.0;
+      for (int i = 0; i < 2; i++) {
+        float turn = t / (1.3 * u_surfSlow) + 40.0 + 0.5 * float(i);
+        float at = fract(turn);
+        float w = 1.0 - abs(2.0 * at - 1.0);
+        float own = floor(turn) * 3.71 + float(i) * 9.3;
+        vec2 p = vec2(on.x + own, on.y - 0.55 * u_surfWave.z * 1.3 * u_surfSlow * (at - 0.5) + 1.7 * own) / size;
+        sum += w * foamAt(p);
+        sumBig += w * texture2D(u_foamTile, vec2(p.x + 0.3 * p.y, p.y - 0.3 * p.x) / 15.0);
+        if (close_ > 0.0) sumFine += w * texture2D(u_foamTile, vec2(p.x * 0.6 - p.y * 0.8, p.y * 0.6 + p.x * 0.8) / 0.62);
+        even += w * w;
+      }
+      // Two at once are flatter than one, so bring the depth back.
+      even = 1.0 / sqrt(even);
+      vec4 mid = vec4(0.5, 0.45, 0.0, 0.0);
+      fo += roll * (mid + (sum - mid) * even);
+      big += roll * (0.5 + (sumBig - 0.5) * even);
+      patchy += roll * waveNoise(vec2(on.x * 0.22, on.y * 0.3 - 0.8 * t / u_surfSlow));
+      if (close_ > 0.0) fine += roll * (sumFine - 0.5) * even;
+    }
+    // Bubbles, up close.
+    fo.r = mix(fo.r, fo.r * 0.62 + fine.r * 0.38, close_);
+    fo.g = mix(fo.g, fo.g * 0.75 + fine.g * 0.25, close_);
+    fo.zw += (fine.ba - 0.5) * 0.35 * close_;
     // Nowhere evenly thick.
-    much = clamp(max(much * (0.62 + 0.62 * waveNoise(vec2(on.x * 0.22, on.y * 0.3 + mix(u_surfWave.z * 0.3, 0.0, rolls) * u_time))), 0.0), 0.0, 1.0);
+    // And it turns white here sooner, there later, not along a line.
+    float ragged = waveNoise(vec2(on.x * 0.45, on.y * 0.35) / size) * 0.6 + waveNoise(vec2(on.x * 1.4, on.y * 0.9) / size + 4.0) * 0.4 - 0.5;
+    much = clamp(much * (0.62 + 0.62 * patchy) + 1.5 * ragged * smoothstep(1.3, 2.1, T) * (1.0 - smoothstep(2.6, 3.6, T)) * smoothstep(0.02, 0.2, much), 0.0, 1.0);
     float net = mix(fo.g, max(fo.g, fo.r), smoothstep(0.45, 0.9, much));
     float thick = smoothstep(0.98 - much, 1.42 - much, net);
-    // The big billows, metres across.
-    vec4 big = texture2D(u_foamTile, vec2(on.x + 0.3 * on.y, on.y - 0.3 * on.x + mix(u_surfWave.z, -0.9, step(0.5, rolls)) * u_time) / 15.0);
-    big = mix(vec4(0.6, 0.5, 0.5, 0.5), big, abs(rolls * 2.0 - 1.0));
     // Seen edge-on it is spray, with no outline.
     float flat_ = abs(dot(view, n0));
     if (flat_ + 0.08 < 0.23 * fo.r * thick * smoothstep(${f(FALL_S)}, ${f(FALL_S + 0.4)}, v_on.z)) discard;
@@ -700,6 +795,8 @@ void main() {
     much = smoothstep(-1.3, -0.3, T) * (1.0 - 0.6 * smoothstep(0.6, 1.5, T))
       * smoothstep(-0.55, 0.45, tip + 0.4 * sin(born * 1.9 + s * 0.21));
   }
+  // Everything a bigger wave throws flies longer and further.
+  tau *= big;
   float flown = tau * (1.0 - exp(-age / tau));
   vec2 at = from + v * flown + vec2(-(u_surfWave.z + ${f(WIND)}) * (burst ? 0.12 : 1.0), -9.81 * tau) * (age - flown);
   at.y += rise * (1.0 - exp(-1.6 * age)) / 1.6;
@@ -708,7 +805,7 @@ void main() {
   vec3 d = vec3(m.xy * u_ppm + u_surfPlace.xy, m.z * u_ppm - u_eyeZ);
   gl_Position = eyeSee(d);
   float vd = max(gl_Position.w, 1.0);
-  float size = cloud ? (burst ? 0.44 : 0.52) * (0.5 + 0.9 * a) * (1.0 + 2.2 * age) * big : 0.04 + 0.085 * c * c * big;
+  float size = cloud ? (burst ? 0.44 : 0.52) * (0.5 + 0.9 * a) * (1.0 + 2.2 * age / big) * big * big : 0.04 + 0.085 * c * c * big;
   float px = size * u_ppm * u_px / vd;
   // A puff is flat and would cut into the foam behind it along a line, so it
   // counts as nearer than it is.
@@ -873,6 +970,7 @@ export function createSurfGpu(gl, link) {
         gl.uniform1i(loc('u_foamTile'), unit + 3);
         gl.uniform1f(loc('u_ppm'), place.ppm);
         gl.uniform1f(loc('u_surfSlow'), place.slow);
+        gl.uniform1f(loc('u_surfWide'), place.wide);
         gl.uniform4f(loc('u_surfPlace'), place.x - camera.eyeX, place.y - camera.eyeY, place.dx, place.dy);
         return loc;
       };

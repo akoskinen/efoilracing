@@ -41,6 +41,8 @@ const SPREAD = [-45, -36, -27, -18, -9, 0, 9, 18, 27, 36, 45];
 // The swell lies down over the last metres to the shore.
 const SHORE_FROM_M = 3;
 const SHORE_TO_M = 38;
+// A high swell needs longer for it, this many of its heights.
+const SHORE_TO_HEIGHTS = 10;
 const GRID_N = 512;
 // The lifted water reaches this far from the eye, flat again by the end.
 export const SWELL_REACH_M = 650;
@@ -60,8 +62,11 @@ export function travelDir(fromDeg) {
   return { x: -Math.sin(a), y: Math.cos(a) };
 }
 
+/** The period of a wind sea this high: it grows with the root of the height, so a high one is long, not steep. */
+export const swellPeriod = heightM => SWELL_DEFAULT.periodS * Math.sqrt(Math.max(1, heightM / SWELL_DEFAULT.heightM));
+
 /** The waves of a swell. Lengths and speeds are those of deep water. */
-export function swellWaves({ fromDeg, heightM = SWELL_DEFAULT.heightM, periodS = SWELL_DEFAULT.periodS }) {
+export function swellWaves({ fromDeg, heightM = SWELL_DEFAULT.heightM, periodS = swellPeriod(heightM) }) {
   const mainM = G * periodS * periodS / TAU;
   // Significant height is four times the surface's standard deviation.
   const share = Math.sqrt(WAVES.reduce((s, w) => s + w[2] * w[2] / 2, 0));
@@ -232,7 +237,7 @@ export async function buildSwell(nearMap, farMap, wish = {}, pause = async () =>
     win: g.win,
     bytes: Uint8Array.from(g.sum, (v, i) => {
       // Energy adds up, so height is its square root.
-      const share = Math.sqrt(v / all) * smooth(SHORE_FROM_M, SHORE_TO_M, g.shore[i]);
+      const share = Math.sqrt(v / all) * smooth(SHORE_FROM_M, Math.max(SHORE_TO_M, SHORE_TO_HEIGHTS * heightM), g.shore[i]);
       return share < 0.03 ? 0 : Math.round(share * 255);
     })
   });
