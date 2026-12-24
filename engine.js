@@ -20,7 +20,7 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
+  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
@@ -45,7 +45,7 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1291,7 +1291,7 @@ function stepOnWater(dt) {
 
 // ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
 const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
-const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || spot.heightM;
+const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || surfUsualM(spot);
 const SURF_STEEPEST = 1.6;
 const SURF_STEP_M = 0.4;
 
@@ -2635,14 +2635,14 @@ function riderLatLng() {
 }
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
-function chaseEndMpp(select) {
+function chaseEndMpp(select, key) {
   const f = focalLength(canvas.height || 1, canvas.width);
   if (!select) {
     const ppm = pixelsPerMeter();
     return currentChasePose().distance / (f * ppm);
   }
   // A new course starts at rest with the board on the water.
-  return chaseFraming(0, 1, chaseSettings, 0).distance / f;
+  return chaseFraming(0, 1, chaseFor(!!trackSurfSpot(trackConfigs[key])), 0).distance / f;
 }
 
 /** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
@@ -2651,7 +2651,7 @@ function startDive({ key, look, select, intro = false }) {
   closeAtlasCards();
   hideAtlasRace();
   const seam = seamMpp();
-  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select), {
+  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select, key), {
     dir: 'down',
     key,
     select,
@@ -4831,12 +4831,13 @@ function chaseOrbit() {
 // The pose the speed blend has right now, so the pad takes over without a jump.
 function padChaseFromBlend() {
   const kmh = rideKmh();
-  const t = chaseSpeedBlend(kmh, chaseSettings);
+  const set = chaseFor(atSurfSpot);
+  const t = chaseSpeedBlend(kmh, set);
   const mix = (a, b) => a + (b - a) * t;
   const surf = (a, b) => a + (b - a) * surfRide.cam;
   return {
-    behindM: surf(mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM), SURF_CAM.behindM),
-    heightM: surf(mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM), SURF_CAM.heightM),
+    behindM: surf(mix(set.slowBehindM, set.fastBehindM), SURF_CAM.behindM),
+    heightM: surf(mix(set.slowHeightM, set.fastHeightM), SURF_CAM.heightM),
     orbit: 0
   };
 }
@@ -5249,12 +5250,17 @@ function trackMetersToPixel(mx, my) {
 // Without this every passing wave carries the board some way in to the beach,
 // and after a minute of looking on it would be under the breaking ones.
 let lineupWait = false;
+let atSurfSpot = false;
+
+function trackSurfSpot(track) {
+  const at = track?.geo?.origin;
+  return at ? surfSpotNear(at.lat, at.lng) : null;
+}
 
 function placePlayerAtStart() {
   const sp = currentTrack.startPosition;
-  const at = currentTrack.geo?.origin;
-  const spot = at ? surfSpotNear(at.lat, at.lng) : null;
-  lineupWait = !!spot;
+  const spot = trackSurfSpot(currentTrack);
+  lineupWait = atSurfSpot = !!spot;
   if (spot) {
     // Behind the breaking waves, wherever waves this high break.
     const lineup = surfLineup(placeSurf(spot, trackMetersToPixel(0, 0), pixelsPerMeter(), surfWishM(spot)));
@@ -5374,6 +5380,11 @@ function setChaseSettings(next) {
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
 }
 
+/** The speed blend's settings. A phone's own are low enough to see the waves. */
+function chaseFor(surfSpot) {
+  return surfSpot && !ON_PHONE ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
+}
+
 function currentChasePose() {
   const replay = ghostReplaySample;
   const kmh = replay ? replay.speedKmh : rideKmh();
@@ -5381,7 +5392,7 @@ function currentChasePose() {
   return chaseFraming(
     kmh,
     pixelsPerMeter(),
-    padChase ? padChaseSettings() : chaseSettings,
+    padChase ? padChaseSettings() : chaseFor(atSurfSpot),
     liftM
   );
 }

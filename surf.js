@@ -43,9 +43,13 @@ export const SURF_SPOTS = [{
   // in from the south-west, and where it crosses the rest a peak stands up.
   name: 'Praia do Norte', lat: 39.6065, lng: -9.0895,
   peak: { east: -258, south: -168 }, fromDeg: 285,
-  heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
+  // The numbers here are for 15 m; the sim runs it at 30 (Antti, 24 December 2026).
+  heightM: 15, usualM: 30, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
   shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false, waitSide: -1, waitLookDeg: 42
 }];
+
+/** How high a spot's waves are unless the address asks for another height. */
+export const surfUsualM = spot => spot.usualM || spot.heightM;
 
 /**
  * The two kinds of wave. A tube stands up hollow and throws its lip clear. A

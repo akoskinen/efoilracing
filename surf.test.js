@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfLineup, surfOut, surfSea, surfSpotNear, surfStart, surfWaves } from './surf.js';
+import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfLineup, surfOut, surfSea, surfSpotNear, surfStart, surfUsualM, surfWaves } from './surf.js';
+import { CHASE_DEFAULTS, CHASE_SURF, surfChase } from './chaseCam.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -332,4 +333,24 @@ test('a ride starts behind the break: no wave of any size reaches it breaking', 
     }
     assert.ok(passed > 20, 'waves still pass under the rider');
   }
+});
+
+test("the map dives to the start at each spot's usual height, 30 m at Nazaré", () => {
+  const { tracks } = JSON.parse(readFileSync(new URL('surf-spots.json', import.meta.url), 'utf8'));
+  assert.deepEqual(SURF_SPOTS.map(surfUsualM), [3.2, 30]);
+  for (const { place, track } of tracks) {
+    const spot = surfSpotNear(place.lat, place.lng);
+    const at = surfLineup(placeSurf(spot, { x: 0, y: 0 }, 1, surfUsualM(spot)));
+    const { x, y, headingDeg } = track.startPosition;
+    assert.ok(Math.hypot(at.x - x, -at.y - y) < 0.2, `${track.name}: ${at.x} ${-at.y}`);
+    assert.ok(Math.abs(-at.heading * 180 / Math.PI - headingDeg) < 1);
+  }
+});
+
+test('the camera waits low at a surf spot, unless the rider set their own', () => {
+  const at = surfChase(CHASE_DEFAULTS);
+  assert.equal(at.slowHeightM, CHASE_SURF.slowHeightM);
+  assert.equal(at.fastHeightM, CHASE_DEFAULTS.fastHeightM);
+  const own = { ...CHASE_DEFAULTS, slowHeightM: 40 };
+  assert.equal(surfChase(own), own);
 });

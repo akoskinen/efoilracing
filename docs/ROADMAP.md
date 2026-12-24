@@ -248,7 +248,8 @@ Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland her
 
 **Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
 
-- **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power.
+- **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power. On a desktop the camera waits 7 m up (`CHASE_SURF`), so the wave is in the picture.
+- **Height.** 30 m unless the address asks for another (`usualM`, `surfUsualM`). `heightM: 15` stays the size the spot's other numbers are written for: change that and every size changes shape. Ridden by autopilot at 30 m: 35 s on the shoulder, up to 102 km/h. Right under the peak the white water throws the rider.
 
 ## Milestone: the sound of the sea
 
