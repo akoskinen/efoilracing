@@ -249,6 +249,31 @@ export function latLngToWorldPx(lat, lng, zoom) {
   };
 }
 
+/**
+ * World pixels to a real metre, on every course and in every window. Riding,
+ * the board, the waves, the hills and the camera all measure by this one.
+ */
+export const WORLD_PX_PER_M = 4;
+
+/**
+ * Mercator pixels to the game's world, with `at` (course metres) as its zero.
+ * The window has no say in it. It only changes what the camera shows.
+ */
+export function courseTransform(geo, at = { x: 0, y: 0 }) {
+  // Photos of about a quarter metre a pixel.
+  const mpp = Math.cos(geo.origin.lat * Math.PI / 180) * 156543.03392;
+  const zoom = Math.max(12, Math.min(19, Math.round(Math.log2(mpp * WORLD_PX_PER_M))));
+  const merc = (x, y) => {
+    const ll = metersToLatLng(geo, x, y);
+    return latLngToWorldPx(ll.lat, ll.lng, zoom);
+  };
+  const a = merc(0, 0);
+  const b = merc(100, 0);
+  const scale = WORLD_PX_PER_M * 100 / Math.hypot(b.x - a.x, b.y - a.y);
+  const zero = merc(at.x, at.y);
+  return { zoom, scale, offsetX: -zero.x * scale, offsetY: -zero.y * scale };
+}
+
 export function worldPxToLatLng(wx, wy, zoom) {
   const scale = 256 * Math.pow(2, zoom);
   const lng = wx / scale * 360 - 180;
@@ -835,9 +860,13 @@ export function globalTrackPresets() {
 }
 
 /** Replace the shared courses with a parsed library file. Returns the presets. */
+// Surf spots stay whatever library is loaded or published.
+let surfSpotList = [];
+
 export function setGlobalTrackLibrary(parsed) {
   const imported = parseTrackImport(parsed);
-  globalTrackList = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  const shared = (imported.entries || []).map(asGlobalPreset).filter(Boolean);
+  globalTrackList = [...shared, ...surfSpotList.filter(s => !shared.some(t => t.id === s.id))];
   return globalTrackList;
 }
 
@@ -863,6 +892,14 @@ function bundledLibrary() {
   });
 }
 
+/** Places to surf, no courses: always there, whatever the board holds. */
+function surfSpots() {
+  return fetch(new URL('./surf-spots.json', import.meta.url))
+    .then(res => res.ok ? res.json() : { tracks: [] })
+    .then(lib => (parseTrackImport(lib).entries || []).map(asGlobalPreset).filter(Boolean))
+    .catch(() => []);
+}
+
 /**
  * Load the shared courses once, for the atlas and the designer: the library
  * published to the track board (World Map, Cmd/Ctrl-C then Cmd/Ctrl-E), or
@@ -879,7 +916,10 @@ export function loadGlobalTrackLibrary() {
       globalTrackSource = 'bundled';
       return bundledLibrary();
     })
-    .then(parsed => setGlobalTrackLibrary(parsed))
+    .then(async parsed => {
+      surfSpotList = await surfSpots();
+      return setGlobalTrackLibrary(parsed);
+    })
     .catch(err => {
       console.error('Global tracks did not load', err);
       globalTrackLoad = null;
@@ -1059,7 +1099,7 @@ function roundDigits(value, digits) {
   return Math.round(Number(value) * p) / p;
 }
 
-// Lean, lift, ride height on the foil, and trigger power. Absent on a lap recorded before these
+// Lean, lift, ride height on the foil, pitch, and trigger power. Absent on a lap recorded before these
 // existed, and left off then so an old file does not grow invented numbers.
 export function ghostControlFields(frame) {
   const out = {};
@@ -1068,6 +1108,7 @@ export function ghostControlFields(frame) {
   if (Number.isFinite(Number(frame.leanDeg))) out.leanDeg = roundDigits(frame.leanDeg, 1);
   if (Number.isFinite(Number(frame.liftM))) out.liftM = roundDigits(frame.liftM, 3);
   if (frame.rideM != null && Number.isFinite(Number(frame.rideM))) out.rideM = roundDigits(frame.rideM, 3);
+  if (frame.pitchDeg != null && Number.isFinite(Number(frame.pitchDeg))) out.pitchDeg = roundDigits(frame.pitchDeg, 1);
   if (Number.isFinite(Number(frame.power))) out.power = Math.round(Number(frame.power));
   return out;
 }
@@ -1087,7 +1128,7 @@ export function sampleGhostFrames(frames, maxFrames = GHOST_REPLAY_FRAMES) {
 
 export function packLeaderboardGhostFrame(frame) {
   return {
-    time: roundDigits(frame.time ?? frame.t, 2),
+    time: roundDigits(frame.time ?? frame.t, 3),
     x: roundDigits(frame.x, 2),
     y: roundDigits(frame.y, 2),
     heading: roundDigits(frame.heading ?? frame.h ?? 0, 2),
@@ -1097,7 +1138,7 @@ export function packLeaderboardGhostFrame(frame) {
 
 export function packRacingLineGhostFrame(frame) {
   return {
-    t: roundDigits(frame.time ?? frame.t, 2),
+    t: roundDigits(frame.time ?? frame.t, 3),
     x: roundDigits(frame.x, 2),
     y: roundDigits(frame.y, 2),
     h: roundDigits(frame.heading ?? frame.h ?? 0, 2),
@@ -1895,7 +1936,8 @@ export function smoothSparseGhostFrames(frames, options = {}) {
           speedKmh: lerpNum(a.speedKmh || 0, b.speedKmh || 0, t),
           leanDeg: lerpRecordedField(a.leanDeg, b.leanDeg, t),
           liftM: lerpRecordedField(a.liftM, b.liftM, t),
-          rideM: lerpRecordedField(a.rideM, b.rideM, t)
+          rideM: lerpRecordedField(a.rideM, b.rideM, t),
+          pitchDeg: lerpRecordedField(a.pitchDeg, b.pitchDeg, t)
         }, out[out.length - 1]);
       }
     }

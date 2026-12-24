@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   RIDE_NOMINAL_M, RIDE_TUNING, makeWobble, railFloorM, speedScaleAt,
-  mastEquivalentM, createRideHeight
+  mastEquivalentM, createRideHeight, createSplash, hullDip
 } from './rideHeight.js';
 
 const MAST = 0.85, BEAM = 0.30, CLEAR = 0.07;
@@ -53,16 +53,70 @@ test('the rail floor lifts a low board into the carve', () => {
   const floor55 = railFloorM(55, MAST, BEAM, CLEAR);
   assert.ok(floor55 > 0.6 && floor55 < RIDE_TUNING.breachM);
   assert.ok(railFloorM(0, MAST, BEAM, CLEAR) < 0.1);
-  // Dipping hard and then leaning to 55° still never goes under the floor.
-  const { out } = ride(3, t => {
+  // Dipping at speed and then leaning to 55°, the rail stays out of the water.
+  const rh = createRideHeight(7);
+  const out = [];
+  for (let i = 0; i < 180; i++) {
+    const t = i * DT;
     const lean = Math.min(55, t * 60);
-    return { throttle: t < 0.5 ? 1 : 0, leanDeg: lean, floorM: railFloorM(lean, MAST, BEAM, CLEAR) };
-  });
-  out.forEach((h, i) => {
-    const lean = Math.min(55, i * DT * 60);
-    assert.ok(h >= railFloorM(lean, MAST, BEAM, CLEAR) - 1e-9);
-  });
+    const st = rh.step(DT, {
+      throttle: t < 0.5 ? 1 : 0, kmh: 40, liftKmh: 15, foil: 1,
+      leanDeg: lean, floorM: railFloorM(lean, MAST, BEAM, CLEAR), clearM: CLEAR
+    });
+    assert.equal(st.dipM, 0);
+    out.push(st.heightM);
+  }
+  assert.ok(out.at(-1) > floor55 - 0.04 && out.at(-1) < floor55 + 0.08);
   for (let i = 1; i < out.length; i++) assert.ok(Math.abs(out[i] - out[i - 1]) < 0.03, 'no snap');
+});
+
+// From a full lean one way to a full lean the other, as hard as the board rolls.
+function flick(kmh) {
+  const rh = createRideHeight(3);
+  let lean = 55;
+  let vel = null;
+  let last = null;
+  let dip = 0;
+  let hardest = 0;
+  for (let i = 0; i < 420; i++) {
+    if (i > 180) lean = Math.max(-55, lean - (lean > 0 ? 110 : lean > -30 ? 60 : 28) * DT);
+    const floorM = railFloorM(lean, MAST, BEAM, CLEAR);
+    const st = rh.step(DT, { throttle: 0.6, kmh, liftKmh: 15, foil: 1, leanDeg: lean, floorM, clearM: CLEAR });
+    if (last != null) {
+      const v = (st.heightM - last) / DT;
+      if (vel != null && i > 60) hardest = Math.max(hardest, Math.abs(v - vel) / DT);
+      vel = v;
+    }
+    last = st.heightM;
+    if (i > 60) dip = Math.max(dip, st.dipM);
+  }
+  return { dip, hardest };
+}
+
+test('a slow, hard switch dips the rail in the water, a fast one stays dry, and neither stops hard', () => {
+  const slow = flick(17);
+  const fast = flick(35);
+  assert.ok(slow.dip > 0.02 && slow.dip < 0.12, slow.dip);
+  assert.equal(fast.dip, 0);
+  assert.ok(slow.hardest < 25, `${slow.hardest} m/s²`);
+  assert.ok(fast.hardest < 25, `${fast.hardest} m/s²`);
+});
+
+test('a slap splashes once, where the rail first touched, as hard as it went in', () => {
+  const s = createSplash();
+  let x = 0;
+  const go = dip => s.step(DT, dip, () => ({ x: ++x, y: 0, heading: 0, side: -1 }));
+  go(0);
+  assert.equal(s.strength, 0);
+  for (const d of [0.01, 0.02, 0.04, 0.02, 0.01]) go(d);
+  assert.equal(s.x, 1);
+  assert.equal(s.strength, 1);
+  assert.ok(s.t < 0.1);
+  for (let i = 0; i < 20; i++) go(0);
+  assert.equal(s.wet, false);
+  go(0.01);
+  assert.equal(s.x, 2);
+  assert.ok(s.strength < 0.5);
 });
 
 test('higher is faster: 58, 60 and 61.5 at low, nominal and high on a 60 board', () => {
@@ -165,4 +219,51 @@ test('riding straight creeps higher; carving or flicking side to side gives it b
   const slow = rh.state.steadyM;
   go(4, t => (Math.floor(t / 1.0) % 2 ? 3 : -3));
   assert.ok(rh.state.steadyM > slow, 'slow weaving still climbs');
+});
+
+// A dive at a small lean: the deck comes down to `lowM` and back up.
+function dive(kmh, water, dt = DT) {
+  const p = createPitch();
+  const out = [];
+  for (let t = 0; t < 2.4; t += dt) {
+    const u = Math.max(0, Math.min(1, (t - 0.6) / 1.1));
+    const deckM = 0.5 - 0.48 * Math.sin(Math.PI * u) ** 2;
+    p.step(dt, deckM - MAST, kmh, 1, water ? { deckM, leanDeg: 10, halfBeamM: BEAM } : null);
+    const d = hullDip(deckM, 10, p.state.deg, BEAM);
+    out.push({ t, deg: p.state.deg, climb: p.state.climbMs2, ...d });
+  }
+  return out;
+}
+
+test('a dive puts the nose in first, and the water turns it back up', () => {
+  const dry = dive(18, false);
+  const wet = dive(18, true);
+  const first = wet.find(f => f.dipM > 0);
+  assert.ok(first && first.aheadM > 0.8, 'the nose touches first');
+  assert.ok(first.deg < 0, 'diving nose down');
+  const deepest = a => Math.max(...a.map(f => f.dipM));
+  assert.ok(deepest(wet) < deepest(dry) * 0.8, `${deepest(wet)} m against ${deepest(dry)}`);
+  const later = wet.find(f => f.t > first.t + 0.3);
+  assert.ok(later.deg > first.deg + 4, 'nose up again within 0.3 s');
+  assert.ok(Math.max(...wet.map(f => f.climb)) > 0.5, 'and the board is lifted');
+  // It settles back instead of ringing, and no frame jumps.
+  assert.ok(Math.abs(wet.at(-1).deg - dry.at(-1).deg) < 1.5);
+  for (let i = 1; i < wet.length; i++) assert.ok(Math.abs(wet[i].deg - wet[i - 1].deg) < 1.6);
+});
+
+test('the nose rocks the same at 30 and 120 frames a second', () => {
+  const peak = dt => Math.max(...dive(18, true, dt).map(f => f.deg));
+  assert.ok(Math.abs(peak(1 / 30) - peak(1 / 120)) < 1.2, `${peak(1 / 30)} and ${peak(1 / 120)}`);
+});
+
+test('a hull clear of the water is not pushed', () => {
+  const p = createPitch();
+  const q = createPitch();
+  for (let i = 0; i < 120; i++) {
+    const deckM = 0.5 + 0.05 * Math.sin(i / 15);
+    p.step(DT, deckM - MAST, 30, 1, { deckM, leanDeg: 0, halfBeamM: BEAM });
+    q.step(DT, deckM - MAST, 30, 1);
+  }
+  assert.equal(p.state.deg, q.state.deg);
+  assert.equal(p.state.climbMs2, 0);
 });

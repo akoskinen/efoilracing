@@ -14,12 +14,13 @@
 (function () {
   var MODULES = [
     'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
-    'chaseCam.js', 'chaseGround.js', 'chaseShore.js', 'chaseSpray.js',
-    'chaseWaves.js',
-    'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'ghostPose.js', 'globe.js',
-    'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js',
-    'inflatedTetraBuoy.js', 'mapPad.js', 'railTurn.js', 'rideHeight.js', 'riders.js', 'shoreGeom.js',
-    'soundCheck.js', 'trackSchema.js', 'waterSound.js'
+    'chaseCam.js', 'chaseGround.js', 'chaseHills.js', 'chaseLand.js', 'chaseRings.js', 'chaseShore.js', 'chaseSpray.js',
+    'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js',
+    'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'ghostPose.js', 'glLocations.js', 'globe.js',
+    'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js', 'hillRing.js',
+    'inflatedTetraBuoy.js', 'mapPad.js', 'motorSound.js', 'railTurn.js', 'reef.js', 'foam.js', 'rideHeight.js', 'riders.js', 'shoreGeom.js',
+    'soundCheck.js', 'surf.js', 'swell.js', 'touchDrive.js', 'townFile.js', 'trackSchema.js', 'venueScape.js', 'waterMask.js', 'waterSound.js',
+    'waveRide.js'
   ];
   // Past this, start without versions rather than keep the player waiting.
   var WAIT_MS = 2500;

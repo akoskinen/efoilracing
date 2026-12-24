@@ -20,11 +20,13 @@
 // null and the ground draws as before.
 ////////////////////////////////////////////////////////////
 
+import { uniformLoc } from './glLocations.js';
+
 export const WAVE_N = 512;
 export const WAVE_CELL_M = 0.15;
-// At most this many pressure sources a step: hull, mast and rail for the
-// rider, and the same for the ghost.
-export const WAVE_SOURCES = 6;
+// At most this many pressure sources a step: hull, mast, rail and a splash
+// for the rider, and the same for the ghost.
+export const WAVE_SOURCES = 8;
 
 // The board's reflection reads the water's slope under it from a small
 // window, PROBE_N cells a side, around the board: read back once a frame
@@ -125,7 +127,6 @@ uniform float u_waveOn;
 uniform float u_waveEyeZ;
 const float WAVE_N = ${WAVE_N.toFixed(1)};
 const float WAVE_DX = ${WAVE_CELL_M.toFixed(4)};
-const vec3 WAVE_SUN = vec3(0.42, -0.55, 0.72);
 // Slopes are drawn this many times steeper than simulated, so waves a few
 // centimetres high still catch the light from a chase camera.
 const float WAVE_SLOPE_GAIN = ${WAVE_SLOPE_GAIN.toFixed(2)};
@@ -147,11 +148,12 @@ vec3 waveSky(vec3 r) {
 float waveFresnel(vec3 view, vec3 n) {
   return 0.02 + 0.98 * pow(1.0 - max(dot(-view, n), 0.0), 5.0);
 }
-vec3 waveShade(vec3 c, vec2 delta, float z) {
-  if (u_waveOn < 0.5 || z > 0.01) return c;
+/* Slopes in xy, foam in z, 1 in w inside the square. */
+vec4 waveAt(vec2 delta) {
+  if (u_waveOn < 0.5) return vec4(0.0);
   vec2 cell = (delta - u_waveRect.xy) / u_waveRect.z;
   vec2 uv = cell / WAVE_N;
-  if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return c;
+  if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return vec4(0.0);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.12), uv) * smoothstep(vec2(1.0), vec2(0.88), uv);
   float fade = rim.x * rim.y;
   float t = 1.0 / WAVE_N;
@@ -160,6 +162,19 @@ vec3 waveShade(vec3 c, vec2 delta, float z) {
   float gy = (texture2D(u_wave, uv + vec2(0.0, t)).r - texture2D(u_wave, uv - vec2(0.0, t)).r) / (2.0 * WAVE_DX);
   gx *= WAVE_SLOPE_GAIN * fade;
   gy *= WAVE_SLOPE_GAIN * fade;
+  // Foam breaks up into lace as it thins.
+  vec2 grain = (cell + u_waveCell) * WAVE_DX;
+  float lace = waveNoise(grain * 4.3) * 0.6 + waveNoise(grain * 11.7) * 0.4;
+  float foam = smoothstep(0.3, 0.95, s.b * (0.3 + lace * 1.1)) * fade;
+  return vec4(gx, gy, foam, 1.0);
+}
+/* The waves over the plain photo, where there is no water mask. */
+vec3 waveShade(vec3 c, vec2 delta, float z) {
+  if (z > 0.01) return c;
+  vec4 wave = waveAt(delta);
+  if (wave.w == 0.0) return c;
+  float gx = wave.x;
+  float gy = wave.y;
   vec3 n = normalize(vec3(-gx, -gy, 1.0));
   vec3 level = vec3(0.0, 0.0, 1.0);
   vec3 view = normalize(vec3(delta, -u_waveEyeZ));
@@ -167,16 +182,11 @@ vec3 waveShade(vec3 c, vec2 delta, float z) {
   vec3 r0 = reflect(view, level);
   // Only the change from flat water: the photo already has its own sheen.
   c += (waveSky(r) * waveFresnel(view, n) - waveSky(r0) * waveFresnel(view, level)) * 0.75;
-  vec3 sun = normalize(WAVE_SUN);
-  float glint = pow(max(dot(r, sun), 0.0), 220.0) - pow(max(dot(r0, sun), 0.0), 220.0);
-  c += vec3(1.0, 0.97, 0.9) * max(glint, 0.0) * 0.6 * fade;
+  float glint = pow(max(dot(r, SUN), 0.0), 220.0) - pow(max(dot(r0, SUN), 0.0), 220.0);
+  c += vec3(1.0, 0.97, 0.9) * max(glint, 0.0) * 0.6;
   // Faces toward the sun a touch lighter, so the waves read from above too.
-  c += vec3(0.55, 0.65, 0.75) * dot(vec2(-gx, -gy), normalize(WAVE_SUN.xy)) * 0.18;
-  // Foam breaks up into lace as it thins.
-  vec2 grain = (cell + u_waveCell) * WAVE_DX;
-  float lace = waveNoise(grain * 4.3) * 0.6 + waveNoise(grain * 11.7) * 0.4;
-  float foam = smoothstep(0.3, 0.95, s.b * (0.3 + lace * 1.1)) * fade;
-  c = mix(c, vec3(0.86, 0.9, 0.92), foam * 0.7);
+  c += vec3(0.55, 0.65, 0.75) * dot(vec2(-gx, -gy), normalize(SUN.xy)) * 0.18;
+  c = mix(c, vec3(0.86, 0.9, 0.92), wave.z * 0.7);
   return max(c, vec3(0.0));
 }
 `;
@@ -449,7 +459,7 @@ export function createWaveSim(gl) {
 
     /** Set WAVE_GLSL's uniforms on `program` (in use), texture on `unit`. */
     bind(program, unit, eyeX, eyeY, eyeZ) {
-      const loc = name => gl.getUniformLocation(program, name);
+      const loc = name => uniformLoc(gl, program, name);
       const on = active && live && cellPx > 0;
       gl.uniform1f(loc('u_waveOn'), on ? 1 : 0);
       if (!on) return;

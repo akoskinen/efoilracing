@@ -4,8 +4,17 @@
 ////////////////////////////////////////////////////////////
 
 import { viewDepth } from './chaseCam.js';
-import { AIR_GLSL } from './chaseAir.js';
+import { AIR_GLSL, SKY_GLSL } from './chaseAir.js';
 import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
+import { WATER_GLSL, createWater } from './chaseWater.js';
+import { createLand } from './chaseLand.js';
+import { createHills } from './chaseHills.js';
+import { createRings } from './chaseRings.js';
+import { createTrails } from './chaseTrail.js';
+import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
+import { createReef } from './reef.js';
+import { createSurfGpu, surfAt } from './surf.js';
+import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
 attribute vec2 a_delta;
@@ -20,12 +29,15 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 uniform vec2 u_shift;
+uniform float u_ppm;
 varying vec2 v_uv;
 varying vec2 v_delta;
 varying float v_z;
 void main() {
   vec2 dl = a_delta + u_shift;
-  vec3 d = vec3(dl, a_z - u_eyeZ);
+  // In a deep trough the eye is under the still sea level. The flat tiles
+  // would then hang over it like a ceiling and hide the sky.
+  vec3 d = vec3(dl, a_z > 0.0 ? a_z - u_eyeZ : min(a_z - u_eyeZ, -0.3 * u_ppm));
   float vx = dot(d, u_r3);
   float vu = dot(d, u_u3);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
@@ -55,15 +67,90 @@ varying float v_z;
 uniform sampler2D u_tex;
 uniform float u_ppm;
 uniform float u_dim;
+uniform float u_eyeUp;
+uniform float u_fan; // 1 where the lifted water is drawn over this
 ${AIR_GLSL}
 ${WAVE_GLSL}
+${SWELL_GLSL}
+${WATER_GLSL}
 void main() {
-  vec3 c = texture2D(u_tex, v_uv).rgb;
-  c = mix(c, WASH, u_dim);
+  vec3 photo = texture2D(u_tex, v_uv).rgb;
+  // Under the lifted water nothing of this shows, so do not shade it.
+  if (u_fan > 0.5 && v_z <= 0.0 && length(v_delta) < ${(SWELL_REACH_M * 0.98).toFixed(1)} * u_ppm && swellShare(v_delta) > 0.2) {
+    gl_FragColor = vec4(HAZE, 1.0);
+    return;
+  }
+  vec4 water = waterShade(photo, v_delta, v_z);
+  vec3 c = mix(photo, WASH, u_dim);
   // The board's waves light the washed water, so they read on the dark map.
-  c = waveShade(c, v_delta, v_z);
+  if (water.a < 1.0) c = waveShade(c, v_delta, v_z);
+  c = mix(c, mix(water.rgb, WASH, u_dim), water.a);
   c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
   gl_FragColor = vec4(c, 1.0);
+}
+`;
+
+// The swell: a fan of water round the eye, lifted, far to near.
+const FAN_VERT = `
+attribute vec2 a_fan;
+uniform float u_fanHalf;
+uniform vec2 u_fanSink; // metres down at the eye, and none left this far off
+uniform float u_eyeZ;
+uniform vec2 u_f;
+uniform vec3 u_r3;
+uniform vec3 u_u3;
+uniform float u_sp;
+uniform float u_cp;
+uniform float u_focal;
+uniform vec2 u_view;
+uniform float u_ppm;
+${SWELL_GLSL}
+varying vec2 v_delta;
+varying float v_up;
+void main() {
+  float a = a_fan.x * u_fanHalf;
+  vec2 way = vec2(u_f.x * cos(a) - u_f.y * sin(a), u_f.y * cos(a) + u_f.x * sin(a));
+  vec2 dl = way * a_fan.y * u_ppm;
+  // The trough before a breaking wave lies under this water. The wave is
+  // drawn over it, but from down there it would hang overhead.
+  float sink = u_fanSink.x * (1.0 - smoothstep(0.4 * u_fanSink.y, u_fanSink.y, a_fan.y));
+  vec3 d = vec3(dl, (swellLift(dl) - sink) * u_ppm - u_eyeZ);
+  float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
+  v_delta = dl;
+  v_up = d.z;
+}
+`;
+
+const FAN_FRAG = `
+precision highp float;
+varying vec2 v_delta;
+varying float v_up;
+uniform float u_ppm;
+uniform float u_dim;
+uniform float u_eyeUp;
+${AIR_GLSL}
+${WAVE_GLSL}
+${SWELL_GLSL}
+${WATER_GLSL}
+void main() {
+  float share = swellShare(v_delta);
+  float show = smoothstep(0.04, 0.16, share);
+  if (show <= 0.0) discard;
+  vec4 water = waterFace(u_waterTint, vec3(v_delta, v_up), 0.0, v_delta / u_ppm, vec3(0.0, 0.0, 1.0), 0.0, 0.0);
+  vec3 c = mix(water.rgb, WASH, u_dim);
+  c = mix(c, HAZE, hazeAmount(length(v_delta) / u_ppm));
+  gl_FragColor = vec4(c, show * water.a);
+}
+`;
+
+// Lifted land in front of the swell must hide it. This lays only its depth.
+const BANK_FRAG = `
+precision mediump float;
+varying float v_z;
+void main() {
+  if (v_z <= 0.05) discard;
+  gl_FragColor = vec4(1.0);
 }
 `;
 
@@ -86,49 +173,14 @@ uniform float u_sp;
 uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
-uniform vec3 u_eyeM;
-uniform float u_time;
 ${AIR_GLSL}
-const float CLOUD_M = 1600.0;
-float hash(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float noise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
-}
-float fbm(vec2 p) {
-  float s = 0.0;
-  float a = 0.5;
-  for (int k = 0; k < 5; k++) {
-    s += a * noise(p);
-    p = p * 2.03 + vec2(17.1, 9.2);
-    a *= 0.5;
-  }
-  return s;
-}
+${SKY_GLSL}
 void main() {
   float vx = gl_FragCoord.x - u_view.x * 0.5;
   float vu = gl_FragCoord.y - u_view.y * 0.5;
   vec3 fwd = vec3(u_f.x * u_sp, u_f.y * u_sp, -u_cp);
   vec3 dir = normalize(u_r3 * vx + u_u3 * vu + fwd * u_focal);
-  float up = max(dir.z, 0.0);
-  vec3 col = mix(HAZE, ZENITH, pow(smoothstep(0.0, 0.6, up), 0.6));
-  if (up > 0.003) {
-    float t = max(CLOUD_M - u_eyeM.z, 100.0) / up;
-    vec2 q = (u_eyeM.xy + dir.xy * t) / 2200.0 + vec2(u_time * 0.004, u_time * 0.0015);
-    float cover = smoothstep(0.52, 0.78, fbm(q));
-    float lit = smoothstep(0.45, 0.9, fbm(q * 1.9 + 3.7));
-    vec3 cloud = mix(vec3(0.78, 0.81, 0.86), vec3(0.99, 0.99, 1.0), lit);
-    // Far clouds sink into the haze along with everything else.
-    col = mix(col, cloud, cover * 0.92 * exp(-t / 30000.0));
-  }
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(skyAt(dir), 1.0);
 }
 `;
 
@@ -148,33 +200,38 @@ export function createGroundRenderer(canvas) {
   const gl = canvas.getContext('webgl', {
     alpha: false,
     antialias: false,
-    depth: false,
+    depth: true,
     premultipliedAlpha: false
   });
   if (!gl) return null;
 
-  const program = gl.createProgram();
-  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERT));
-  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAG));
-  gl.linkProgram(program);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(program) || 'link');
-  }
-
-  const sky = gl.createProgram();
-  gl.attachShader(sky, compile(gl, gl.VERTEX_SHADER, SKY_VERT));
-  gl.attachShader(sky, compile(gl, gl.FRAGMENT_SHADER, SKY_FRAG));
-  gl.linkProgram(sky);
-  if (!gl.getProgramParameter(sky, gl.LINK_STATUS)) {
-    throw new Error(gl.getProgramInfoLog(sky) || 'link');
-  }
+  const link = (vert, frag) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vert));
+    gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, frag));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link');
+    return p;
+  };
+  const program = link(VERT, FRAG);
+  const sky = link(SKY_VERT, SKY_FRAG);
+  const water = createWater(gl);
+  const hills = createHills(gl, link);
+  const drops = createRings(gl, link);
+  const trails = createTrails(gl, link);
+  const swell = createSwellGpu(gl);
+  const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
+  let bank = null;
+  let land;
+  let surf;
+  const reef = createReef(gl);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
 
   function drawSky(camera, air) {
     gl.useProgram(sky);
-    const loc = name => gl.getUniformLocation(sky, name);
+    const loc = name => uniformLoc(gl, sky, name);
     gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
     gl.uniform3f(loc('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
     gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
@@ -183,10 +240,10 @@ export function createGroundRenderer(canvas) {
     gl.uniform1f(loc('u_focal'), camera.f);
     gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
     gl.uniform3f(loc('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
-    gl.uniform1f(loc('u_time'), air.time);
+    gl.uniform1f(loc('u_skyTime'), air.time);
     gl.uniform1f(loc('u_hazeThin'), air.thin);
     gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
-    const posLoc = gl.getAttribLocation(sky, 'a_pos');
+    const posLoc = attribLoc(gl, sky, 'a_pos');
     gl.enableVertexAttribArray(posLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -293,8 +350,16 @@ export function createGroundRenderer(canvas) {
      * `air` (optional) draws the sky first and hazes and washes the ground:
      * { ppm, dim, thin, eyeM: [x, y, z] metres, time: seconds }.
      * `wave` (optional) is chaseWaves' step input; null lets it settle.
+     * `venue` (optional) turns on real water and far hills:
+     * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
+     * With `land` its town is drawn here too (chaseLand.js).
+     * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
+     * `rings` (optional) are the droplet rings on the water, over the tiles:
+     * see chaseRings.js.
+     * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js),
+     * and at a surf spot its breaking waves in `surf` (surf.js).
      */
-    draw(camera, quads, clear, air, wave) {
+    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -305,30 +370,55 @@ export function createGroundRenderer(canvas) {
       gl.viewport(0, 0, w, h);
       gl.clearColor(clear[0], clear[1], clear[2], 1);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (air) drawSky(camera, air);
-      if (!quads.length) return;
+      // The water's look, the same for the flat tiles, the lifted fan and
+      // the sea past the last tile.
+      const surface = p => {
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_ppm'), air ? air.ppm : 1);
+        gl.uniform1f(at('u_dim'), air ? air.dim : 0);
+        gl.uniform1f(at('u_hazeThin'), air ? air.thin : 0);
+        if (waves) waves.bind(p, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
+        else gl.uniform1f(at('u_waveOn'), 0);
+        water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
+        swell.bind(p, 5, sea, camera);
+        reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
+      };
+      if (air) {
+        drawSky(camera, air);
+        hills.draw(venue, camera, air.ppm, surface);
+      }
+      const drawRings = () => {
+        if (wakes) trails.draw(wakes, camera, air, p => swell.bind(p, 5, sea, camera));
+        if (rings) drops.draw(rings, camera, p => swell.bind(p, 5, sea, camera));
+      };
+      if (!quads.length) {
+        drawRings();
+        return;
+      }
 
-      gl.useProgram(program);
-      const loc = name => gl.getUniformLocation(program, name);
-      gl.uniform1f(loc('u_eyeZ'), camera.eyeZ);
-      gl.uniform2f(loc('u_f'), camera.fx, camera.fy);
-      gl.uniform3f(loc('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
-      gl.uniform3f(loc('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
-      gl.uniform1f(loc('u_sp'), camera.sp);
-      gl.uniform1f(loc('u_cp'), camera.cp);
-      gl.uniform1f(loc('u_focal'), camera.f);
-      gl.uniform2f(loc('u_view'), camera.viewW, camera.viewH);
-      gl.uniform1f(loc('u_ppm'), air ? air.ppm : 1);
-      gl.uniform1f(loc('u_dim'), air ? air.dim : 0);
-      gl.uniform1f(loc('u_hazeThin'), air ? air.thin : 0);
-      if (waves) waves.bind(program, 1, camera.eyeX, camera.eyeY, camera.eyeZ);
-      else gl.uniform1f(loc('u_waveOn'), 0);
+      const view = p => {
+        gl.useProgram(p);
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_eyeZ'), camera.eyeZ);
+        gl.uniform2f(at('u_f'), camera.fx, camera.fy);
+        gl.uniform3f(at('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
+        gl.uniform3f(at('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
+        gl.uniform1f(at('u_sp'), camera.sp);
+        gl.uniform1f(at('u_cp'), camera.cp);
+        gl.uniform1f(at('u_focal'), camera.f);
+        gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
+      };
+      const lifted = !!(fan && sea && sea.up > 0 && air && venue && venue.amount >= 1);
+      view(program);
+      const loc = name => uniformLoc(gl, program, name);
+      surface(program);
+      gl.uniform1f(loc('u_fan'), lifted ? 1 : 0);
       const shiftLoc = loc('u_shift');
       let shifted = false;
 
-      const posLoc = gl.getAttribLocation(program, 'a_delta');
-      const zLoc = gl.getAttribLocation(program, 'a_z');
-      const uvLoc = gl.getAttribLocation(program, 'a_uv');
+      const posLoc = attribLoc(gl, program, 'a_delta');
+      const zLoc = attribLoc(gl, program, 'a_z');
+      const uvLoc = attribLoc(gl, program, 'a_uv');
       gl.enableVertexAttribArray(posLoc);
       gl.enableVertexAttribArray(zLoc);
       gl.enableVertexAttribArray(uvLoc);
@@ -409,6 +499,58 @@ export function createGroundRenderer(canvas) {
       gl.disableVertexAttribArray(zLoc);
       gl.disableVertexAttribArray(uvLoc);
       if (shifted) gl.uniform2f(shiftLoc, 0, 0);
+      // At a surf spot the town stands in this picture (chaseLand.js).
+      let ashore = false;
+      if (air && venue && venue.land) {
+        if (land === undefined) land = createLand(gl, link);
+        ashore = !!land && land.draw(venue, camera, air, view, 8);
+      }
+      if (lifted) {
+        // Water in front of the land covers it, and what lies behind is hidden.
+        if (ashore) gl.enable(gl.DEPTH_TEST);
+        const banks = ashore ? [] : plan.filter(d => d.still);
+        if (banks.length) {
+          if (!bank) bank = link(VERT, BANK_FRAG);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.colorMask(false, false, false, false);
+          view(bank);
+          const parts = [['a_delta', 2, 0], ['a_z', 1, 8]];
+          for (const d of banks) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, d.still.buf);
+            for (const [name, size, from] of parts) {
+              const at = attribLoc(gl, bank, name);
+              gl.enableVertexAttribArray(at);
+              gl.vertexAttribPointer(at, size, gl.FLOAT, false, 20, from);
+            }
+            gl.uniform2f(uniformLoc(gl, bank, 'u_shift'), d.still.ox - ex, d.still.oy - ey);
+            gl.drawArrays(gl.TRIANGLES, 0, d.still.count);
+          }
+          for (const [name] of parts) gl.disableVertexAttribArray(attribLoc(gl, bank, name));
+          gl.colorMask(true, true, true, true);
+          gl.depthMask(false);
+        }
+        view(fan);
+        surface(fan);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+        const trough = sea.surf ? surfAt(sea.surf.place, sea.surf.waves, camera.eyeX, camera.eyeY, {}, true) : null;
+        gl.uniform2f(uniformLoc(gl, fan, 'u_fanSink'), trough ? Math.max(0, -trough.h) : 0, trough ? 8 * trough.waveM : 1);
+        swell.drawFan(fan, camera);
+        gl.disable(gl.BLEND);
+        if (ashore) gl.disable(gl.DEPTH_TEST);
+        if (banks.length) {
+          gl.depthMask(true);
+          gl.disable(gl.DEPTH_TEST);
+        }
+      }
+      drawRings();
+      if (sea && sea.surf && air) {
+        if (surf === undefined) surf = createSurfGpu(gl, link);
+        gl.depthMask(true);
+        if (!ashore) gl.clear(gl.DEPTH_BUFFER_BIT);
+        if (surf) surf.draw(sea.surf, camera, air, view, surface, 8);
+      }
       forgetUnused(live);
       forgetStill();
     }

@@ -40,14 +40,25 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
+| `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, and where they are |
+| `foam.js` | White water close up: billows and the net that thin foam opens into, as one tile |
+| `reef.js` | The seafloor under a surf spot, seen bent through the water, with the nets of light on it |
+| `chaseWater.js` | The water's look: colour, sky reflection, glitter, ripples, and the blend to the photo at the shore |
+| `chaseHills.js`, `hillRing.js` | The far hills behind the shore: a ring of terrain heights from 700 m to 32 km |
+| `waterMask.js` | Turns map tiles into a signed distance to the shore |
+| `venueScape.js`, `data/venues/` | Loads a course's water map and hills, or builds them in the browser |
+| `tools/bakeVenues.mjs` | Makes the files in `data/venues/` for every shared course |
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
+| `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
 | `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
+| `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
+| `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
@@ -189,6 +200,194 @@ Antti asked for water that looks like water: the stroked wave fans and the bead 
 - **Retired while the sim runs:** the stroked hull wake fan (`drawHullWake`), the rail ripple strokes (`drawRailRipple`) and the broad bead-line wash on the water. The 15% mast, tip and rail hairlines and the droplet rings stay. A GPU that cannot render to half or full floats gets no sim, and the old strokes come back (`wavesSimulated()`).
 - **Not done yet:** droplets landing do not ripple the sim (they still draw rings). Waves near the shore can run onto flat land that has no height. Check the frame rate on the iPhone with `?perf`: the sim is one 512² pass a frame, and every water pixel near the board reads the grid five times.
 
+## Milestone: real water (23 December 2026, waiting for Antti's check in Safari)
+
+- **Where the water is** (`waterMask.js`): one byte a cell, 128 at the shore, more on water, less on land and piers. Near map 1024 cells of 2 m, far map 512 cells of 24 m. The outlines are OpenStreetMap's, through OpenFreeMap vector tiles (Overpass refused most requests). The Helsinki city mesh and the shore bank use the same maps to drop what floats on the water; the separate coastline download in `chaseShore.js` is gone.
+- **The shading** (`chaseWater.js`): three drifting layers of one ripple texture. Its blue channel keeps the steepness that mipmaps blur away, so far water gets rougher instead of flat and does not shimmer. Rough Fresnel (Bruneton) and sun glitter (Cox and Munk). A face leaning away from the eye mirrors the horizon, not the zenith; the zenith made the hull wake royal blue.
+- **Per place**: `tint` (water colour) and `shoalM` (how far out the photo shows through, 24 m if unset) in `data/venues/index.json`.
+- **Hills** (`chaseHills.js`): terrain from the AWS terrarium tiles, 192 directions by 30 distances, with the earth's curve. Drawn after the sky and before the ground. The rings are fixed round the course, so the hills stay flat near the rider (`hillClearM`: 600 m, more the farther out they ride). Without that, a ride past 700 m went under the mesh and its green covered the sky (Antti saw it east of Herttoniemenranta, 23 December 2026).
+- **Wash and haze**: the dark wash is 6 to 12% near the water instead of 32 to 42%, and the haze starts at 250 m.
+- **Missing imagery**: Esri sends a grey picture where it has no sharp photo (all of Bodrum was grey up close). Tiles are asked for with `blankTile=false`, which answers 404, and the next coarser tile is used.
+- **Cost**: uncapped in headless Chrome on Antti's Mac, 3.8 to 3.9 ms a frame against 3.5 to 3.9 on `main`. Not measured on the iPhone yet.
+
+## Milestone: Menton town
+
+Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/venues/index.json` has `<id>-town.bin`, `<id>-town-near.jpg` and `<id>-town-far.jpg`.
+
+- **Data.** `tools/bakeTown.mjs` reads IGN's Géoplateforme (no key): LiDAR HD ground at 2 m and surface at 1 m, BD TOPO outlines, BD ORTHO photos. Open licence (Licence Ouverte 2.0): name the source and a date. The layout is in `townFile.js`: a 12 m height grid over 4 km, a 3 m grid over the old town and the course, whose edge takes its heights from the coarse one so there is no crack, then the buildings.
+- **Heights.** Roof edge and ridge are percentiles of the scan inside each outline, not BD TOPO's own figures. Woods lift the ground to their tree tops. Land patches under 700 m² are sunk, because the scan caught boats. A bell tower is the part of a church roof that stands well above the rest.
+- **Drawing.** `chaseTown.js` builds two meshes once, in metres round the venue (503k triangles, two draw calls); a zoom or a turned course only changes their matrix. The ground stops at the waterline in the shader. Roofs use the ground's photo. Walls get a palette colour per house and shuttered windows, which average out with distance instead of shimmering.
+- **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
+- **Fallback.** If the files fail, the OSM extract and its boxes come back.
+- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+
+## Milestone: no gaps, a clean crest, still wind
+
+23 December 2026, branch `cursor/ocean-sound`, from three things Antti saw at Peniche with the camera high.
+
+- **White wedges.** Tiles reach about 520 m from the board, and the far hills' mesh began at a 700 m circle round the venue. From out at sea neither covered the space between, and the sky showed. The mesh now has a flat disc in the middle. In a low ride it skips everything within 380 m of the eye (`u_skip`), where the tiles always reach, to save the pixels; from higher up it is drawn whole. Where it is flattened round the eye it asks the water map what is sea, so fewer coarse hills lie over the water. Seen from 400 m a green wedge can still show where the coarse hills meet the sea (Cascais).
+- **Dark line on the crest.** Two causes. The lip's rows, folded up on the crest before it throws, let no light through (`glow` fixes it). And the crest was drawn as thin water with the sky behind it even when looked down on, which showed dark water; that now fades out as the view tips down, until the wave throws.
+- **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
+- **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
+
+## Milestone: Nazaré
+
+Praia do Norte with its big peak, the cliff with the fort and the red lighthouse, Sítio and Nazaré, and the wind turbines on the hills (24 December 2026).
+
+**The wave.** `SHAPES` in `surf.js` holds the two kinds of wave. `tube` is Peniche, unchanged to the last number. `peak` has a face about twice as long, steep only near the top. The crest falls on the face `reach` out and `drop` down and runs to the bottom as an avalanche (`spill`): foam that spreads with the time since it broke and tumbles on the way. There is no tube (`cover` is 0, `surfCeiling` is null) and no reef under it. Each wave's peak stands up to `shiftM` to one side (`surfShift`), so `w.off` belongs in anything that places a wave. `sideM` is how far the wave reaches along the crest before and after breaking. `inM` is how far its own height moves the break.
+
+**The land in the waves' picture.** The town used to be a canvas over the water, and it was switched off at surf spots because it showed through the waves. `chaseLand.js` draws it in the ground's WebGL context: tiles, then land with depth, then the lifted sea (tested against the land), then the waves, which keep that depth. It uses the same near plane as the waves; change both or neither. It fades out from 1200 to 3000 m like the rest. `venue.land` turns it on. That context has no antialiasing.
+
+**The data.** `tools/bakeTown.mjs` takes its data from `tools/townSources.mjs`: IGN in France, and in Portugal the DGT laser scan (2 m, ETRS89/TM06), OpenStreetMap outlines and the DGT aerial photo of 2018. The heights need an account at cdd.dgterritorio.gov.pt, so they are fetched by hand into the cache folder:
+
+```bash
+node tools/bakeTown.mjs 39.606_-9.089 <folder with the MDT-2m and MDS-2m files>
+```
+
+Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland here), `style` 1 is whitewash, `skip` drops a building by name, `marks` adds blocks, towers and lighthouses, `rocks` adds rocks the scan left out, `turbines` is [east, north, foot, hub, rotor] in metres. The fort is two blocks at the scan's heights, 43 m and 48 m, with the lighthouse from 43 to 52 m. The rock heights are judged from the photo.
+
+**Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
+
+## Milestone: the sound of the sea
+
+Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `oceanSound`, `surfSoundLevel` and `lipBooms` in `engine.js` feed it. Waiting for Antti's check in Safari and on the iPhone.
+
+- **Beach and swell.** Two loops, set by `oceanMix`. The beach fades with the eye's distance from the shore (`shoreDistance` in `venueScape.js`). Swell makes its noise where it breaks, so that loop is nearly silent out from the shore however high the sea is. Both fade from 60 m to 400 m of eye height. They load the first time the sea can be heard, so a lake never downloads them.
+- **The first crash.** `surfLandings` in `surf.js` says when and where each lip hits the water. The sound leaves then and is heard when it has covered the distance to the eye at 343 m/s, measured afresh every frame, so riding away from it makes it later. The hit sits 0.25 s into the recording, after the rush of the falling lip, so it starts that much early. `lipBoom`: close by it plays as recorded, with the hit standing out; from 400 m further off it plays at 0.8x, duller and heavier but still loud. A bigger wave is louder and deeper.
+- **By wave height.** Antti found the crash too powerful on small waves and named the steps: 1 m short and gentle, 2 m slightly louder, 5 m louder, 10 m and up loudest. `CRASH_DB` in `waterSound.js` holds the loudness at those heights and blends between them. The bass and the length of the rumble grow with it, so 1 m is a slap and 5 m already booms. A wave asked for at 10 m comes in at 8 to 10, so 8 m (`FULL_M`) is the whole recording.
+- **The crashes after it.** `lipSections` picks random moments while the wave breaks along the crest, and plays each crash at the widest piece of lip landing about then, so it matches the picture. Antti heard the first version as a steady beat, because the crest's lumps come at even distances. The number and loudness go by the wave's height: about one on a 1 m wave, two or three at 2 m, four at 3 m, five or six from 10 m. Up to about 4 m each one is softer than the last; a big wave goes on pounding.
+- **Uneven waves.** `surfStart(p, i)` is when wave `i` throws: up to 15% of the time between two early or late, less for giants so they never overlap. Nothing may assume `i * p.everyS`. The uneven gaps showed up an old one-frame stutter as a board left the back of a wave: one step could carry it past the end of the section's shape, where it was held back. `ride` in `waveRide.js` now goes the whole step.
+- **The barrage.** `surfHeard`: nothing until the lip lands, then a roar from both ends of the white water that surges with each section, over quieter rolling foam, and dies away as the wave lies down. It is the swell recording slowed down, slower for a big wave. The old hull recording is the fallback.
+- **Calm water.** `wallBetween` draws the line from the eye to the sound. A crest across it blocks up to 85% of the roar and the highs, and leaves only a thud of a crash. Measured 160 m out behind the 3 m break: 8 to 10 dB quieter between crashes than without it. From well above the wave the eye hears over it.
+- One soft ceiling (`SEA_TOP`) holds crash and roar together, so a 30 m wave doesn't clip. All of it stops with M, on the globe and in a pause.
+
+## Milestone: one true scale (23 December 2026)
+
+Antti: fix the size so everything flows through scale, and audit what else it touches.
+
+**What was wrong.** The course was laid out at the short side of the window over 160 px a metre: 6.25 in a window 1000 px high, 2.5 on an iPhone upright. Everything else (board, buoys, waves, hills, camera, fog, sound distances) used 4, because the check that should have joined the two came out as NaN and fell back to it. So a 1.6 m board was 1.02 m long against the course on a big Mac window and 2.55 m on the iPhone.
+
+**The fix.** The course is laid out at 4 px a metre everywhere (`courseTransform`), which is what every size was tuned at and what the map photos are picked for. Race zoom gets its 160 m from the camera, like 1 km and 5 km. `movePxPerMeter` and `_geoPxPerMeter` are gone. `courseScale.test.js` measures every shared course.
+
+**What the audit found, all measured before and after**
+
+| | Before | Now |
+|---|---|---|
+| Board against the course, 1600 by 1000 / iPhone upright | 1.02 m / 2.55 m | 1.60 m |
+| "1 km" and "5 km", 1600 by 1000 | 640 m, 3.2 km | 1,000 m, 5 km |
+| Globe flight at the hand-over, 1600 by 1000 | the picture jumped 1.6 times | no step, up or down |
+| Hills, houses and trees against their ground plan | 0.64 times on the Mac, 1.6 on the phone | true |
+| Swell and waves against the coast | the same error | true |
+| Side-on pass that still hits a buoy, Tuorinniemi | 0.82 m on the Mac | 1.3 m on the Mac, 1.2 on the phone |
+| Turn commentary, 27 km/h at Tuorinniemi | never fired | fires at both buoys |
+
+- The turn commentary needed the board to leave the buoy by 0.75 px a frame, so it depended on the window, the frame rate and the speed. It counts half a metre past the closest point now (`APEX_STEP_M`).
+- The world's zero is the start, not the middle of the window. A resize or a turned phone leaves the wake where it is and rebuilds nothing.
+- Lines in world pixels keep their screen width at race zoom (`worldMarkerScale`), and the flat buoy discs are the size of the buoy.
+- Lap times did not change: the same autopilot covered 196.37 m in 26.2 s before and after. Only the buoy penalty is judged differently.
+- **The sky fades out through a wave** (Antti, 23 December 2026: a hard line between green and blue on a 30 m wave). `SURF_FRAG` stopped letting the sky through at a set thickness of water; now it fades over the last metres (`sky_`), and thick walls glow less.
+- **Spray belongs to the wave** (Antti, same day: the mast's spray went sideways). The drops were thrown over level, still water while the wave carried the board up and along. On a face `sprayOnWave` in `engine.js` now gives `chaseSpray.js` the water's lean, bend and own speed, and near a wave the drops keep their own height as the board climbs. The plume lies along the face behind the board and is shorter there, because the face curves up into it.
+- **A breaking wave ends level at both ends** (Antti, 23 December 2026: a sudden drop halfway between 30 m waves). The section was cut off 9 heights behind the crest and 8 ahead of it, while it was still 0.23 m above and 0.59 m below the sea on a 30 m wave. Now it is level there (`NEAR_U` in `surf.js`), and a board gets on and off a wave on that level water (`SURF_ON`, `SURF_OFF`).
+- **The sea runs to the horizon** (Antti, 23 December 2026: the water far out looked green). The tiles end about a kilometre out, and past them the far hills' mesh showed, which painted open sea as woods. Where the land is no higher than the water and the water map says water, `chaseHills.js` now draws the ground's own `waterFace`. Past the map's 6 km its edge carries on outwards.
+- The chase camera keeps its metres. On a big Mac window the course now looks smaller and passes about a third slower, on the phone about 1.6 times faster. If it feels slow on the Mac, bring the camera closer rather than touching the scale.
+
+## Milestone: riding the wall, jumps and wipeouts (23 December 2026)
+
+`cursor/wave-physics`, on top of `cursor/breaking-waves`. Waiting for Antti's check in Safari, with the pad and on the iPhone.
+
+Antti: the board got into odd positions on a vertical face and "sticks to the water surface like glue". The water was one height for each spot with its slope capped, so a wall past vertical had no right answer, and nothing let the board leave the water.
+
+- **On the wave** (`face`). The board's place is a distance along the wave's section (`road`: flat water, wall, ceiling, edge of the lip), and steering works as if that curve were rolled out flat. The surface's own direction (`waveSurface`) gives the board its axes, so it can stand on the wall or hang from the ceiling. Water runs up the face and carries the board (`waterFlow`).
+- **What holds it on.** The lift needed is speed squared times the bend of the path, plus gravity across the surface. Where that turns negative past `holdMs2` the wing slides out, and at 0.32 m the board is free. A bend tighter than the foil can turn costs speed. The lip's two sides meet at its tip and must not be averaged across it: that once threw the board up through the roof.
+- **In the air.** Gravity, a little drag, and part of the spin it left with. The rider brings the board level and steering turns it. The height gauge shows the real height, in metres above 1 m.
+- **Landing.** A wipeout above 9.5 m/s into the water, 55 degrees of tilt or 65 degrees crooked (`WAVE_TUNING`). The tube shutting on the rider is one too. The board tumbles, floats, rights itself after about 3.2 s in the water and is ready from a standstill.
+- **The pumped jump** (`createPump`). Three squeezes 0.28 to 1.3 s apart, then a fourth past 96%, gives 3.4 to 4.6 m/s upward: about 1.1 m and a second in the air. Only on the foil, above 18 km/h, under 25 degrees of lean.
+- **Timed laps** see none of it.
+- **Drawing.** `craftPose` eases the axes and `ownCraft` hands them to `chaseBoard3d.js` (`axes`, `wingAt`, `water`), which can cut the board at any water plane, not just a level one.
+- **The camera.** Under the lip the eye stays 0.55 m below it (`surfCeiling`) and out in the open middle of the tube (`wantEyePush`), because behind a board high on the wall there is solid water. `stepGaze` turns the look, not the place, when the board would leave the frame.
+- **No jump at the edges** (Antti, 23 December 2026: a sudden push where the wave ends, with the trigger held). In a 1600 by 1000 window the board went from 34 to 52 km/h over the water there. Three causes. The wave and the air used 4 px a metre while the plain sea used the map's own scale (there is one scale now, see "Milestone: one true scale"). Boarding a wave skipped a frame of its travel (`lateM` in `board`). And the board took on the water's change of speed over a crest at once, as if it weighed nothing: now it keeps its way over the ground and its speed through the water changes (`drift`). The motor eases in within 5.4 km/h of what the trigger asks (`surfThrust`), not all or nothing.
+- Known: nothing stops the board at the beach, and white water can wash it up on the sand.
+- **A board leaning at a standstill** floated up to 70 cm over the water, outside a timed lap (Antti, 23 December 2026). `ownCraft` shifted the wing sideways along the leaned board instead of along the water, which only shows off the foil. `craftWing` in `waveRide.js` places it now. In the air and in a crash the rider's lean no longer moves it at all.
+
+## Milestone: breaking waves and the tube (step 2 of the swell, 23 December 2026)
+
+`cursor/breaking-waves`, on top of `cursor/swell`. Waiting for Antti's check in Safari and on the iPhone.
+
+- **Where.** Supertubos, Peniche. `surf-spots.json` holds the places to surf. They are merged into the shared courses by `trackSchema.js` whatever library the live board has, so they are never published to it. No buoys, no gate and no laps there (`handleLapTiming` returns), so the leaderboard never sees a surf ride. `SURF_SPOTS` in `surf.js` says where the peak is, where the waves come from, how high and how often.
+- **The wave** is one cross-section that depends only on `T`, the seconds since the lip threw at that point of the crest: it steepens, throws, holds a tube from about 0.8 to 2.5 s, shuts and rolls on as white water. The break runs both ways from the peak, so every place along the crest is at a different `T`, and that is the peel. Lengths are in wave heights and times go with the square root of the height, so 8 m is the same wave, slower and faster at once. The table is made once (`surfTable`) and used by the drawing (as a texture) and by the ride (`surfAt`), so the board is always on the water that is drawn.
+- **Drawing.** `createSurfGpu`, after the swell fan in `chaseGround.js`, with its own depth. Lip spray and the splash where it lands are points. The city layer is off at a surf spot, because it is a canvas above the water and would show through a wave.
+- **One sea.** The wave has no look of its own. `waterFace` in `chaseWater.js` shades level and leaning water alike (`waterShade` is the level case), and the wave rides on the swell, so its edge fades into the sea with nothing to see. Do not give the wave a colour, a ripple or a glint that the sea round it does not have. What `surf.js` adds is light through the lip, fine lines up the face, and foam. The section is rounded off along its own length (`soften`), and its normals are stored in 16 bits: 8 bits showed as rings in the tube.
+- **The crest is never a line** (23 December 2026, Antti: it looked cut with a ruler). `crestRough` lifts and lowers it and `crestJitter` lets it throw a little early or late from place to place. The same sums are in the shader (`SURF_POINT`) and in `surfAt`, so the board stays on the water you see; `surf.test.js` checks they match. Before it throws, the crest feathers white.
+- **The wing does not feel the lumps** (23 December 2026, Antti). `surfAt(..., deep)` is the wave without `crestRough` and `crestJitter`. `stepWingSea` in `engine.js` averages it over the wing's own size and follows it without jolts, and the rider's board is drawn at that level (`wingOffWater`) while the lumps pass under it, 45 cm at the most. The push, pitch and roll come from the same smooth wave. On the hull, off the foil, the board sits on the water as drawn. Along the crest the water jolts at about 8.6 m/s² and the board at 0.2.
+- **White water** (`foam.js`). A tile made at start-up: billows on billows, with their slopes so the sun shades them, and the net of bubbles that thin foam opens into. The shader moves it as the water moves, with milky water under and round it: "lies" is still water, left behind the wave and drawn up the wall; "falls" is born at the crest and goes down with the lip, its place in the pattern being the moment it was thrown; "rolls" is two layers taking turns, so the front boils. Never pin foam to the wave: it then stands still on a falling lip (Antti, 23 December 2026). Do not go back to `waveNoise` for foam: its square cells, on lumps finer than the mesh, were the "white bricks". `lumps` must stay longer than the spacing of the columns.
+- **Spray** (`DROP_VERT`). 6,000 drops and mist puffs a wave, half on touch, each worked out from its own number, with no state. The offshore wind tears them off the crest and carries them back over the wave (`WIND`). Where the lip lands (`FALL_S`) they burst up and ahead in jets, hardest in the first moment, and the rolling white water keeps throwing a few. White water has no hard outline: seen edge-on it frays (`sheer`).
+- **The reef** (`reef.js`). Deep water shoals to 2.3 m along the same line the wave breaks on (`reefDepthAt`). `waterFace` bends the sight line at the surface and `reefSee` looks up what is on the bottom, so it swims with the ripples and stretches up the foot of a wave. The bottom is one tile of sand, coral and light nets made at start-up, used at several sizes. The real Supertubos breaks on sand; the reef is Antti's idea, for the look.
+- **The ride** (`stepSurfRide`, `update`). Speed is the slope of the water along the heading minus the drag of the board or foil, and the motor only adds what its trigger asks for. That is why a wave carries the board with the motor off, about 28 to 46 km/h on the 3 m wave and over 50 on 8 m. Walls, white water and falls are in `waveRide.js` now, see "Riding the wall, jumps and wipeouts".
+- **The camera** comes in to 5 m behind and 1.35 m up and looks down the line (`SURF_CAM`), and also when a wave stands between it and the board. A camera set with the pad is left alone. A board behind the lip shows faintly.
+- **The clock** counts the seconds in the tube and keeps the last ride's time until the next tube.
+- **Sound.** The hull recording slowed to about half speed (`SURF_ROAR`), by distance to the nearest white water.
+- **Size.** `?swell=30` (or `?surf=30`) sets the wave height, 1 to 30 m. A bigger wave breaks further out in deeper water (`surfOut`, and the start moves out with it), runs in faster, comes less often, and its crest is longer (`wide`). The open sea outside grows with it (`surfSea`). A 30 m wave travels at 77 km/h, one comes every 27 s, and it carries the board to about 97 km/h with the motor off. The reef scales too, so it is too deep to see under a giant wave. On a tall wall the held camera keeps out in front of the crest (`alongWave`) and comes in closer when it cannot look over it (`surfRide.near`).
+
+**The held camera.** `stepSurfHold` starts the hold when the board rides along the wave, and ends it 1.2 s after the board has left the wave (`SURF_LET_GO_S`), stopped, or the view has changed. The held direction is a compass direction, so turns no longer swing the view. Straight behind the board is often behind the crest, so it first eases to 85% of the way along the crest (`alongWave`); a direction set with the stick is kept as it is. A click on the right stick goes back to the view along the wave. What the stick did on the wave is dropped when the ride ends. `stepSurfOver` raises the camera, by up to 3 m or more from further back and never steeper than 45 degrees down, while the crest is between it and the board.
+
+With a gamepad the hold covers the area round the break, not just a wave: it starts within 250 m of the stretch where waves break (`surfBreakM`, the peak and `runM` in from it) and ends 280 m out (`SURF_AREA_M`). Each new wave turns it along the crest again unless the stick has turned it. Without a gamepad it covers only the wave, because the rider could not turn the camera and would end up steering toward it. The close surf camera still comes in only on a wave, or when one gets between the eye and the board.
+
+**Sky through the wave.** The vertex shader works out the metres of water a level look would cross (`v_row.z`): little near the crest and in the lip, much at the foot. The fragment shader bends the ray, takes the sky there from `skyAt` and tints it by that depth. Seen from above the crest there is sea behind the wave, not sky, and it stays dark.
+
+**The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
+
+## Milestone: open-sea swell (step 1, 23 December 2026)
+
+Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, none behind Menton's breakwaters, easier downhill and harder uphill, and later breaking waves to ride with the motor off. This is the rolling swell. Breaking waves are step 2 and wait for his 60 fps check on the iPhone.
+
+- `swell.js` holds everything. The sea finds its own way in: straight sight lines are swept over the venue's water maps from 11 headings round the swell's (`buildSwell`, about 0.15 s, in slices), so a breakwater, a pier or a bay shelters what is behind it. A lake gets none. It lies down over the last 38 m to the shore, more for a high swell.
+- The heading is the middle of the widest open range of sea (at least 5.5 km of water, over 30° wide). Height 1.2 m, period 5.6 s (`SWELL_DEFAULT`), less through a narrow opening. Main waves are about 50 m long and run at about 31 km/h.
+- Menton, Cascais, Miami and Bodrum are calm at the course and have swell outside. Shenzhen's course itself is partly open.
+- The water is really lifted: a fan of triangles round the eye out to 650 m, drawn far to near over the flat tiles (`FAN_VERT` in `chaseGround.js`). The flat tiles skip their water shading under it. Land that is lifted hides it through a depth pass. From 90 to 160 m of eye height the lift fades out and only the shading is left.
+- `swellAt` in JavaScript and `SWELL_GLSL` are the same sum. Change both together.
+- Everything else asks the camera: `cam.sea(x, y)` is the height of the water there, so lines, buoys, numbers, wakes and spray sit on the swell. The 3D boards and buoys are drawn with `cameraAt`. The camera follows the board over the waves 0.45 s behind and stays 0.8 m above the water under it.
+- The push is the slope times gravity (`slopePush`). With the trigger held it moves the speed that trigger holds (`SWELL_HOLD_S`). **It is off while a lap is timed**, so lap times do not depend on the waves; the waves still show.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m, `&swellfrom=180` sets where it comes from. Up to 12 m on a course, and the period grows with the root of the height (`swellPeriod`). At a surf spot the number is the breaking waves' height, up to 30 m.
+- In a deep trough the eye is below still sea level. The flat tiles and the flat part of the hills are lowered to stay under it, or they hang over it like a grey or green ceiling. The lifted fan is lowered for the same reason under the trough of a breaking wave (`u_fanSink`).
+- Not modelled: waves do not bend towards the beach, bounce off walls or get steeper in the shallows. There are no depth maps.
+
+## Milestone: foil wake and motor
+
+Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real foil leaves "that little looong V shape wake which can stay behind for quite a while" and hardly any white water.
+
+- **Cause.** About 2,600 mast droplets a second each left a white ring for 1.25 s. Now 0.4% leave a ring (`MAST_RING_ODDS`). The mast adds no foam to the wave sim unless the prop breaches (`BREACH_FOAM_PER_S`). Rail and tip drops leave a ring 12% of the time.
+- **The V.** `chaseTrail.js` keeps the ridden line for `TRAIL_LIFE_S` (26 s), one point about every 0.7 to 1.2 m. The GPU moves two crests out from it at `TRAIL_SPREAD_MS` (0.5 m/s, narrower than the sim's 1.5 m/s waves) and shades them by slope with the sky and the sun, minus what flat water shows, so there is no colour of its own. A crest thinner than the screen can show is drawn wider and fainter. On the water the hull starts it wider and higher. The rail lays a second V while it touches.
+- The mast's 2D hairline is only drawn when the wave sim is not running.
+- **Buoys.** Each turn buoy draws a second, mirrored copy in the same render, bent by `plainRipples` and fading out 1.7 m down; stronger from a low camera (`REFLECT_LOW`, `REFLECT_HIGH`).
+- **Motor.** `createMotor` is torque against propeller load: a pinned trigger from rest reaches about 70% revs in the first second or so, and the rest comes only with boat speed. Revs jump in a breach (`wet` 0.12). `motorVoice` gives 130 to 820 Hz and a loudness that follows how hard the motor works, ducked by the wind. It is a close-up sound: full within 4 m of the camera, barely there at 12 m, gone at 40 m (`distanceM`). The tone is pure sines: the note, a little an octave down, and an octave up (`whistle`) that comes in with the revs. The first version, lower and with stacked overtones and a detuned twin, sounded like a drill to Antti; the real one is smoother, nearly a whistle. A replay has no trigger, so `replayMotor` in `engine.js` works one out from its speed. Weighted for the ear against the real recordings: a little over the water at take-off, below the wind at 55 km/h.
+- **Rail splash.** While the low rail is in the water (`railSprayGain`), `createSplash` (`RAIL_SPLASH`) in `waterSound.js` plays the hull recording from two random places at once, near its own rate up to 20 km/h and faster and brighter up to 45 (`splashPace`), louder with speed and lean, with a harder first touch. About as loud as the water at take-off. It is a recording because every synthesised splash was rejected.
+- **Mast plume.** Cutting the droplets with the rings left the spray too light. Antti sent a photo of Kai at full speed: thousands of very fine drops, narrow at the water, a haze by the mast, hanging for metres behind. `mastDrops` gives up to 8,000 a second (half on touch devices, `setSprayDensity`), few below 25 km/h, 10% of them haze (`HAZE`). It lives in the air only. Drops are born spread over the frame's ride (`backdate`), and the wakes step after the board moves, so the plume starts at the mast and does not break into puffs. Only the drops in the air are sent to the GPU.
+- **Spray round the camera.** `sprayAround` says how deep the eye is in the flying water (rider's or ghost's), silent from 6 m. `SPRAY_SPLASH` plays the hull recording faster and thinner by that much.
+- **No hard stops.** The height used to be clamped at the limit that keeps the low rail clear, with its fall set to zero in one frame (45 to 64 m/s² in a simulated switch), and the roll stopped dead at 55°. The limit is a soft spring now, firmer with speed, the water under it another, and past 55° `pin` holds the board to the rail height, so the height is one continuous motion through a rail turn (`leanFloorM`, `railPivot`). `followLean` smooths the roll; keys and rail turn work on `leanAimDeg`. Laps with many switches may differ a little from before.
+- **The slap.** Rolling fast at low speed loses lift (`rollSinkMs2`), so a hard switch at 16 to 20 km/h dips the rail 2.5 to 5 cm in. `railDipM` works from the recorded height and lean, so ghosts slap too. `pushSplashWave` is one 0.3 s push at the spot, `emitSplash` the sheet.
+- **The nose floats.** The dip only knew the low rail at the mast, so a nose-down dive buried the nose (12 cm at 17 km/h) and the board stayed nose down until it was out. `createPitch` now takes where the hull is and adds a rocking on top of the flight pitch: buoyancy, planing lift and entry drag on seven slices, against the foil and rider bringing it back at 0.75 Hz. At 17 to 18 km/h the nose goes about 5 cm in and is up again in about 0.15 s; from about 25 km/h it stays dry and nothing changes. `climbMs2` feeds the lift back into the ride height. The slap starts where the hull first touches, usually the nose. Off in a rail turn past 55°.
+- **From high up.** The white ring is gone. `drawFarWake` draws the last 26 px of the ridden line once the board is under 3.5 px.
+- **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
+- **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
+- **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
+
+## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
+
+Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, with the old photo water as well as the new. He also found the ride slow-looking, the board big, and the readout in the way.
+
+**Speed.** In headless Chrome with the CPU slowed four times, a carve took the wake from 1 to 10 ms a frame as the droplet rings piled up (up to 6,000 canvas arcs). Zoomed out they are too small to draw, which is why that was fast. The ground also asked for about 55 shader locations a frame and read the wave sim back once, and Safari waits on each. Now:
+- `chaseRings.js` draws the rings as GPU points over the tiles. `?rings=2d` is the old way.
+- `glLocations.js` looks each shader variable up once.
+- Touch devices do not read the waves back (`READ_WAVES`, `?readback=1` to compare); `setReflectionRipple` bends the reflection with three plain ripples.
+- `viewCamera()` keeps the camera until something moves it. It used to build one for every projected point.
+- After: 60 fps in the same test, wake 0.7 ms, ground about 1 ms. Not yet measured on the iPhone. The `?perf` meter wraps now, so all its numbers show upright.
+
+**Lens and camera.** The view was always 58° top to bottom, so upright it saw 35° across. `focalLength` now never sees less than 53° across; wide screens are unchanged. `CHASE_PHONE` is the phone's own chase start: 3.6 m up and 11.5 m back from 32 km/h, 11 m up and 21 m back when slow. The V panel still edits it, and Reset goes back to it.
+
+**Layout.** `body.phone` (coarse pointer, short side under 600 px): time and gap top left, speed and height gauge top right, everything else hidden while riding, 1.5 s after the last touch of a link. The links are behind Menu, without their key letters, and the leaderboard is there too (it only had the B key). Tablets keep the big layout.
+
+**Controls.** `touchDrive.js`: the left half is a stick centred where the thumb lands (54 px to a full lean, and it follows past the end so a switch answers at once); the right half is a trigger, full on landing, off 96 px further down. Letting go slows the board, as on the pad; before, touch coasted. Two fingers in the middle still pinch the zoom.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.
@@ -199,7 +398,7 @@ Landed with Claude on 10 December 2026. Not yet checked in Safari.
 - Board at 1:1. `CRAFT_DRAW_SCALE` is gone. `chaseBoard3d.js` scales the glTF by `MODEL_M = 0.5` (it was authored at 2×). `foilStance`, `MAST_CHORD_M` (0.12), `MAST_THICK_M` (0.02), `DECK_AHEAD_OF_MAST_M` (0.444), `RAIL_SPRAY_SPAN_M`, `BOARD_LENGTH_M` / `BOARD_BEAM_M`, the reflection fade (1.6 m), and the chase framing's lift are real metres.
 - Spray at 1:1. `chaseSpray.js` no longer takes a `scale`. Gravity, climb and throw are real. Droplet size, sheet thickness, trailing offset and tip span are half what they were, so the sheet keeps its proportion to the board.
 - The mesh draws in every view. The flat outline in `drawBoardOnWater` is only the stand-in while the model loads, at real size.
-- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. `drawBoardLocator` fades a white ring round the board between 14 px and 6 px of board length (pink for the ghost). The mesh stays drawn under it.
+- Readability far out. Buoy discs hold at least `BUOY_FLOOR_PX` (3 px) radius, and racing-line arrows hold their old screen size, through `groundFloorPx`. The white ring round the board went on 23 December 2026: `drawFarWake` draws the last stretch of the wake instead, and `drawGhostLocator` keeps the ghost's pink ring.
 
 What was there before is below, for reference.
 

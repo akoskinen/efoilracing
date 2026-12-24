@@ -11,7 +11,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, setSoundMuted, onSoundMuted
+  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
@@ -20,17 +20,20 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
+  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
-import { drawChaseBoards, setReflectionWaves } from "./chaseBoard3d.js";
-import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, spray, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
+import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
+import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
+import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
-  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale
+  noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
 } from "./railTurn.js";
 import { inferGhostPose } from "./ghostPose.js";
-import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch } from "./rideHeight.js";
+import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, hullDip
+} from "./rideHeight.js";
 import {
   clampViewZoom, clusterPlaces, farthestZoom, coastView, dragView, fitClusterZoom, lerpLng, placeSpanM,
   nearestVisiblePlace, placeAt, projectLatLng, renderGlobe, throwVelocity, tilesForView, unprojectLatLng, zoomAbout, zoomAtLat
@@ -39,13 +42,17 @@ import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './ma
 import { mountCameraPanel } from "./cameraPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
-import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore } from "./chaseShore.js";
+import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
+import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
+import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfOut, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
+import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
-  hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng,
+  hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng, courseTransform, WORLD_PX_PER_M,
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
@@ -63,6 +70,27 @@ const canvas = document.getElementById('gameCanvas');
 const groundCanvas = document.getElementById('groundCanvas');
 const ctx = canvas.getContext('2d');
 const followCam = { tx: 0, ty: 0, scale: 1 };
+
+// A phone, held either way: a finger for a pointer and a short side under
+// 600 px. index.html lays the HUD out in the corners for it (body.phone).
+const fingerPointer = matchMedia('(pointer: coarse)');
+const ON_PHONE = fingerPointer.matches && Math.min(screen.width, screen.height) < 600;
+if (fingerPointer.matches) setSprayDensity(0.5);
+document.body.classList.toggle('phone', ON_PHONE);
+document.body.classList.toggle('no-fullscreen',
+  !document.documentElement.requestFullscreen && !document.documentElement.webkitRequestFullscreen);
+
+// Links start with the key that does the same. A phone has no keys.
+function keyLabel(text) {
+  return ON_PHONE ? text.replace(/^[A-Z] (?=\S)/, '') : text;
+}
+if (ON_PHONE) {
+  for (const el of document.querySelectorAll('#viewChrome a, #viewChrome button, #rideChrome .hudLink')) {
+    if (!el.children.length) el.textContent = keyLabel(el.textContent);
+  }
+  const back = document.querySelector('#replayBadge .dim');
+  if (back) back.textContent = 'Tap to ride';
+}
 let zoomStopIndex = 0;
 
 // --- Track Setup Variables ---
@@ -87,7 +115,9 @@ const THROTTLE_WINDOW = 0.5; // last 0.5s of throttle at the mark
 const APEX_ZONE_M = 16;
 const COMMENTARY_TIGHT_LINE_M = 8;
 const OPTIMAL_SPEED_WINDOW_KMH = 8;
-const APEX_RECEDING_EPS_PX = 0.75;
+// The board has come closer to the mark, or left its closest point, by this
+// much. Metres in all, not a step a frame, so a fast screen counts the same.
+const APEX_STEP_M = 0.5;
 
 function initTurnStates() {
   turnStates = {};
@@ -96,7 +126,7 @@ function initTurnStates() {
       turnStates[b.turnIndex] = {
         apexReached: false,
         approached: false,
-        previousDistance: null,
+        enteredAt: null,
         minDistance: Infinity,
         apexSpeed: 0,
         throttleQueue: [],
@@ -132,98 +162,28 @@ const GEO_MAX_INFLIGHT = 16;
 const GEO_PREFETCH_PAD_TILES = 2;
 const GEO_LOOKAHEAD_SEC = 7;
 const GEO_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile';
-// Short viewport side at race zoom. Matches a fitted Official Speedtrack
-// (~90–160 m) with a little extra look-ahead so large courses aren't a peephole.
+// Metres across the short side of the window at race zoom. Matches a fitted
+// Official Speedtrack (~90–160 m) with a little extra look-ahead so large
+// courses aren't a peephole.
 const RACE_VIEW_METERS = 160;
 
 function computeGeoCanvasTransform() {
+  const last = geoCanvasTransform;
   geoCanvasTransform = null;
-  if (currentTrack) delete currentTrack._geoPxPerMeter;
   if (!hasGeo(currentTrack)) return;
-  if (!canvas.width || !canvas.height) return;
 
-  const geo = currentTrack.geo;
-  const latRad = geo.origin.lat * Math.PI / 180;
-  // Native imagery near ~0.25 m/world-px. Visible tiles are streamed at a
-  // camera-dependent zoom, so this no longer has to drop for a full-canvas bake.
-  let zoom = Math.round(Math.log2(156543.03392 * Math.cos(latRad) / 0.25));
-  zoom = Math.max(12, Math.min(19, zoom));
-
-  const toMerc = (mx, my) => {
-    const ll = metersToLatLng(geo, mx, my);
-    return latLngToWorldPx(ll.lat, ll.lng, zoom);
-  };
-  const mercPts = [];
-  currentTrack.buoys.forEach(b => mercPts.push(toMerc(b.x, b.y)));
-  if (currentTrack.gate) {
-    const addSeg = s => {
-      if (s && [s.x1, s.y1, s.x2, s.y2].every(Number.isFinite)) {
-        mercPts.push(toMerc(s.x1, s.y1), toMerc(s.x2, s.y2));
-      }
-    };
-    addSeg(currentTrack.gate.start);
-    addSeg(currentTrack.gate.finish);
-  }
-  if (currentTrack.startPosition && Number.isFinite(currentTrack.startPosition.x)) {
-    mercPts.push(toMerc(currentTrack.startPosition.x, currentTrack.startPosition.y));
-  }
-  if (currentTrack.parallelTrack) {
-    currentTrack.buoys.forEach(b => {
-      mercPts.push(toMerc(b.x, b.y + (currentTrack.trackSeparation || 0)));
-    });
-  }
-  // Include session/ghost GPS path so the rider isn't fitted out of view
-  const ghostForFit =
-    (currentGhost?.frames?.length && currentGhost) ||
-    (typeof ghostDataMap !== 'undefined' && ghostDataMap.get(currentTrackKey)) ||
-    null;
-  if (ghostForFit?.frames?.length) {
-    const step = Math.max(1, Math.ceil(ghostForFit.frames.length / 40));
-    for (let i = 0; i < ghostForFit.frames.length; i += step) {
-      const f = ghostForFit.frames[i];
-      if (Number.isFinite(f.x) && Number.isFinite(f.y)) mercPts.push(toMerc(f.x, f.y));
-    }
-    const last = ghostForFit.frames[ghostForFit.frames.length - 1];
-    if (last && Number.isFinite(last.x)) mercPts.push(toMerc(last.x, last.y));
-  }
-  if (!mercPts.length) return;
-
-  // Race zoom is a fixed "altitude" (short viewport side ≈ RACE_VIEW_METERS),
-  // not a fit of the whole course. Large venues pan; Z cycles, pinch zooms in/out.
-  const m0 = toMerc(0, 0);
-  const m1 = toMerc(100, 0);
-  const mercPerMeter = Math.hypot(m1.x - m0.x, m1.y - m0.y) / 100;
-  const targetPpm = Math.min(canvas.width, canvas.height) / RACE_VIEW_METERS;
-  const scale = (mercPerMeter > 0) ? (targetPpm / mercPerMeter) : 1;
-
-  let cx, cy;
-  if (currentTrack.startPosition && Number.isFinite(currentTrack.startPosition.x)) {
-    const s = toMerc(currentTrack.startPosition.x, currentTrack.startPosition.y);
-    cx = s.x;
-    cy = s.y;
-  } else {
-    const xs = mercPts.map(p => p.x), ys = mercPts.map(p => p.y);
-    cx = (Math.min(...xs) + Math.max(...xs)) / 2;
-    cy = (Math.min(...ys) + Math.max(...ys)) / 2;
-  }
-
-  geoCanvasTransform = {
-    zoom,
-    scale,
-    offsetX: canvas.width / 2 - cx * scale,
-    offsetY: canvas.height / 2 - cy * scale
-  };
-
-  // Calibrate pixels-per-meter for physics from geographic ground truth.
-  const p0 = mercatorToCanvas(toMerc(0, 0));
-  const p1 = mercatorToCanvas(toMerc(100, 0));
-  const pxDist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-  const ll0 = metersToLatLng(geo, 0, 0);
-  const ll1 = metersToLatLng(geo, 100, 0);
-  const groundDist = haversineMeters(ll0, ll1);
-  if (groundDist > 0) {
-    currentTrack._geoPxPerMeter = pxDist / groundDist;
-  }
+  // The start is the world's zero, or the middle of the buoys without one.
+  const start = currentTrack.startPosition;
+  const xs = currentTrack.buoys.map(b => b.x);
+  const ys = currentTrack.buoys.map(b => b.y);
+  const at = start && Number.isFinite(start.x) && Number.isFinite(start.y) ? start
+    : xs.length ? { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+      : { x: 0, y: 0 };
+  const next = courseTransform(currentTrack.geo, at);
+  // The same object while nothing moved, so what is cached for the course
+  // lives through a resize or a turned phone.
+  const same = last && Object.keys(next).every(k => last[k] === next[k]);
+  geoCanvasTransform = same ? last : next;
 }
 
 function mercatorToCanvas(wx, wy) {
@@ -349,9 +309,11 @@ function updateGeoAttribution(show) {
     div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
     document.body.appendChild(div);
   }
-  div.textContent = realityMeshActive()
-    ? 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0'
-    : 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics';
+  div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics'
+    + (realityMeshActive() ? ' \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0' : '')
+    + (townActive() ? ' \u00B7 Town: IGN \u2013 BD TOPO, BD ORTHO, LiDAR HD, 12/2026' : '')
+    + (lastScape && lastScape.town && surfSpotNear(lastScape.lat, lastScape.lng) ? ' \u00B7 Cliff and town: Fonte: Dire\u00E7\u00E3o-Geral do Territ\u00F3rio (DGT), CC BY 4.0' : '')
+    + (lastScape ? ' \u00B7 Water \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap \u00B7 Terrain: Mapzen' : '');
   div.style.display = show ? 'block' : 'none';
 }
 
@@ -447,6 +409,8 @@ function requestGeoTile(z, x, y, priority) {
   if (e) {
     e.lastUsed = performance.now();
     if (priority < e.priority) e.priority = priority;
+    // No photo this sharp here: keep the next coarser one loaded instead.
+    if (e.status === 'error') requestGeoTile(z - 1, x >> 1, y >> 1, priority);
     return e;
   }
   e = {
@@ -521,7 +485,9 @@ function pumpGeoTileQueue() {
       best.status = 'error';
       pumpGeoTileQueue();
     };
-    img.src = `${GEO_TILE_URL}/${best.z}/${best.y}/${best.x}`;
+    // Where Esri has no photo this sharp it sends a grey "no data" picture.
+    // blankTile=false makes that a 404, and the coarser photo stays.
+    img.src = `${GEO_TILE_URL}/${best.z}/${best.y}/${best.x}?blankTile=false`;
   }
 }
 
@@ -644,7 +610,7 @@ function expandChaseTileRange(range, forPrefetch) {
     const pose = currentChasePose();
     cam = viewCamera({ pitch: pose.pitch, bearing: heading, distance: pose.distance });
   }
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const reach = CHASE_TILE_REACH_M * ppm;
   const k = Math.pow(2, range.z - geoCanvasTransform.zoom);
   const extras = [];
@@ -764,7 +730,7 @@ function drawChaseHorizonFade() {
   if (!(pitch > 0.2) || !h) return;
   // Only the sky above the horizon. At the wide walking tilt the horizon is
   // still off the top of the screen, so the water is left alone.
-  const horizon = h / 2 - focalLength(h) * Math.cos(pitch) / Math.sin(pitch);
+  const horizon = h / 2 - focalLength(h, canvas.width) * Math.cos(pitch) / Math.sin(pitch);
   const roll = headTilt.deg * Math.PI / 180;
   // Rolled, the band is laid out level and turned about the screen centre,
   // padded so its ends still reach the corners.
@@ -874,16 +840,21 @@ function drawChaseGround(dim) {
     // The short bank lifts the satellite where there is no reality mesh.
     // On the Helsinki shore the mesh is the land, so the photo stays flat
     // and shows through only as water.
-    if (landFieldReady() && !elevationActive() && !realityMeshActive()) {
+    if (landFieldReady() && !elevationActive() && !realityMeshActive() && !townActive()) {
       const ppm = pixelsPerMeter();
       // Lifted tiles are cached; a new land field or course starts afresh.
       const field = landField();
-      if (!liftCache || liftCache.field !== field || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
-        liftCache = Object.assign(createLiftCache(), { field, geo: geoCanvasTransform, ppm });
+      const scape = SKIP_WATER ? null : venueScape(currentTrack.geo.origin);
+      if (!liftCache || liftCache.field !== field || liftCache.scape !== scape || liftCache.geo !== geoCanvasTransform || liftCache.ppm !== ppm) {
+        liftCache = Object.assign(createLiftCache(), {
+          field, scape, coast: coastField(scape, currentTrack.geo), geo: geoCanvasTransform, ppm
+        });
       }
       quads = liftGroundQuads(cam, quads, ppm, (x, y) => {
         const m = pixelToTrackMeters(x, y);
-        return landHeightAt(m.x, m.y);
+        // The loaded coast is rough; the water maps know the sea better.
+        const h = landHeightAt(m.x, m.y);
+        return h > 0 && liftCache.coast && liftCache.coast.isLand(m.x, m.y) === false ? 0 : h;
       }, liftCache);
       perfMark('lift');
     }
@@ -908,11 +879,445 @@ function drawChaseGround(dim) {
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  groundRenderer.draw(cam, quads, clear, air, geoCanvasTransform ? waveInput() : null);
+  const wave = geoCanvasTransform ? waveInput() : null;
+  groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
+    air && sea.swell ? sea : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
-  setReflectionWaves(probe);
+  if (wave && !READ_WAVES && isChaseZoom()) {
+    setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
+  } else setReflectionWaves(probe);
   if (perf && probe) perf.refl = (perf.refl || 0) + 1;
   return air;
+}
+
+// Real water and far hills (chaseWater.js, chaseHills.js), full in the ride.
+// From high up the photo comes back, on the same fade as the city, so the
+// hand-over to and from the globe still shows the same picture.
+let lastScape = null;
+function rideSceneAmount() {
+  const cam = viewCamera();
+  const eyeM = cam.eyeZ / pixelsPerMeter();
+  return 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
+}
+
+function venueWater() {
+  if (SKIP_WATER || !geoCanvasTransform) return null;
+  const scape = venueScape(currentTrack.geo.origin);
+  if (!scape) return null;
+  if (scape !== lastScape) {
+    lastScape = scape;
+    updateGeoAttribution(true);
+  }
+  const amount = rideSceneAmount();
+  if (!(amount > 0)) return null;
+  const px = 256 * Math.pow(2, geoCanvasTransform.zoom);
+  return {
+    scape,
+    amount,
+    land: !!surfSpotNear(scape.lat, scape.lng),
+    toWorld: (x, y) => mercatorToCanvas(x * px, y * px),
+    toWorldLatLng: (lat, lng) => {
+      const w = latLngToWorldPx(lat, lng, geoCanvasTransform.zoom);
+      return mercatorToCanvas(w.x, w.y);
+    }
+  };
+}
+
+// --- The swell from the open sea (swell.js) ---
+// ?swell=0 leaves it out, ?swell=1.5 makes it 1.5 m, &swellfrom=180 turns it.
+// At a surf spot it is the height of the breaking waves, up to 30 m, and the
+// sea outside grows with them.
+const SWELL_MOST_M = 12;
+const SWELL_WISH = (() => {
+  const q = new URLSearchParams(location.search);
+  const h = q.get('swell');
+  const from = q.get('swellfrom');
+  return {
+    ...(h != null && Number.isFinite(Number(h)) ? { heightM: Math.max(0, Math.min(SURF_LIMITS[1], Number(h))) } : {}),
+    ...(from != null && Number.isFinite(Number(from)) ? { fromDeg: Number(from) } : {})
+  };
+})();
+// `up` is how much of the height is really lifted: all of it in the ride,
+// none from high above. `liftPx` raises the camera with the water.
+// `amount` fades it in once its maps are ready, and out from high above.
+const sea = { surf: null, swell: null, scape: null, geo: null, ppm: 0, time: 0, amount: 0, up: 0, liftPx: 0, pushedM: 0 };
+const SEA_FADE_IN_S = 2.5;
+// The camera follows the board over the waves a little late.
+const SEA_LIFT_TAU = 0.45;
+const SEA_LIFT_LATE_M = 1.6;
+// The eye stays this far above the water under it.
+const SEA_EYE_CLEAR_M = 0.8;
+
+function stepSea(dt) {
+  sea.time = rideNowMs() / 1000;
+  const venue = SWELL_WISH.heightM === 0 ? null : venueWater();
+  const scape = venue ? venue.scape : null;
+  const spot = scape ? surfSpotNear(scape.lat, scape.lng) : null;
+  const wish = { ...SWELL_WISH };
+  if (spot) Object.assign(wish, { ...surfSea(spot, surfWishM(spot)), ...(SWELL_WISH.fromDeg != null ? { fromDeg: SWELL_WISH.fromDeg } : {}) });
+  else if (wish.heightM > SWELL_MOST_M) wish.heightM = SWELL_MOST_M;
+  const built = scape ? scapeSwell(scape, wish) : null;
+  const ppm = pixelsPerMeter();
+  if (!built) {
+    Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0, pushedM: 0 });
+    gazeRad = gazeSideRad = eyePushM = 0;
+    return;
+  }
+  if (!sea.swell || sea.scape !== scape || sea.geo !== geoCanvasTransform || sea.ppm !== ppm) {
+    Object.assign(sea, { swell: placeSwell(built, venue.toWorld, ppm), scape, geo: geoCanvasTransform, ppm, amount: 0 });
+    sea.surf = spot ? { place: placeSurf(spot, venue.toWorldLatLng(spot.lat, spot.lng), ppm, surfWishM(spot)), waves: [], time: 0, tint: scape.tint } : null;
+  }
+  if (sea.surf) {
+    sea.surf.time = sea.time;
+    sea.surf.waves = surfWaves(sea.surf.place, sea.time);
+  }
+  sea.amount = Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
+  const cam = viewCamera();
+  const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0);
+  sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
+  const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
+  stepWingSea(dt);
+  const want = (seaHeight(r.x, r.y) + wingOffWater(r.x, r.y)) * ppm;
+  // Under the lip the eye stays under it, however high up the wall the board
+  // is, and when the board goes in under it the eye comes along.
+  const roof = sea.surf ? surfCeiling(sea.surf.place, sea.surf.waves, cam.eyeX, cam.eyeY) : null;
+  const under = roof == null ? Infinity : (roof - SEA_ROOF_CLEAR_M) * ppm - stillEye;
+  const inside = waveRide.state.mode === 'face' && surfRide.cover > 0.3;
+  const aim = inside ? Math.min(want, under) : want;
+  let eased = sea.liftPx + (aim - sea.liftPx) * (1 - Math.exp(-dt / (aim < want ? 0.2 : SEA_LIFT_TAU)));
+  // Never so late that the board leaves the picture on a high wave.
+  eased = Math.max(aim - SEA_LIFT_LATE_M * ppm, Math.min(want + SEA_LIFT_LATE_M * ppm, eased));
+  if (roof != null && cam.eyeZ / ppm < roof) eased = Math.min(eased, under);
+  const least = (seaHeight(cam.eyeX, cam.eyeY)
+    + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
+  sea.liftPx = Math.max(eased, least);
+  // Only a breaking wave is steep enough for this to lose the board.
+  stepGaze(dt, cam, (stillEye + sea.liftPx - want) / ppm, r);
+  sea.pushedM = sea.surf ? Math.max(0, least - Math.max(eased, want)) / ppm : 0;
+}
+
+// The camera turns its eye up or down to keep the board in the picture when
+// the wave or a fall takes it out of where the pose looks: this far above and
+// below the middle of the view it may go. It never looks over the horizon.
+const GAZE_DEG = [-10, 11];
+const GAZE_TAU = 0.14;
+const GAZE_MOST_PITCH = 87 * Math.PI / 180;
+const SEA_ROOF_CLEAR_M = 0.55;
+let gazeRad = 0;
+// And to the side, when the eye has been moved off the wall: behind a board
+// high up in the tube there is solid water, so the eye stays this many wave
+// heights out from the crest, in the open middle. `eyePushM` is how far.
+const GAZE_SIDE_DEG = 13;
+const EYE_OUT_H = 0.34;
+const EYE_OUT_TAU = 0.12;
+let gazeSideRad = 0;
+let eyePushM = 0;
+
+function wantEyePush(cam) {
+  const at = waveRide.state.at;
+  if (!sea.surf || !at || waveRide.state.mode !== 'face' || waveRide.state.back || at.T < -0.8 || at.T > 3.2) return 0;
+  const { place: p, waves } = sea.surf;
+  const back = eyePushM * p.ppm;
+  const fr = surfFrame(p, waves, cam.eyeX - p.dx * back, cam.eyeY - p.dy * back);
+  if (!fr || fr.w.i !== waveRide.state.wave || fr.T > 3.4) return 0;
+  // Only for a board up on the wall or under the lip.
+  const up = smooth01(-0.8, 0, at.T) * Math.max(smooth01(0.15, 0.4, at.z01), smooth01(0.15, 0.4, surfRide.cover));
+  return Math.max(0, Math.min(1.5, EYE_OUT_H - fr.u / fr.h)) * fr.h * up;
+}
+
+function stepGaze(dt, cam, overM, r) {
+  let want = 0;
+  let side = 0;
+  if (isChaseZoom() && (sea.surf || waveRide.busy())) {
+    const flat = Math.max(0.5, Math.hypot(cam.eyeX - r.x, cam.eyeY - r.y) / sea.ppm);
+    const push = wantEyePush(cam);
+    eyePushM += (push - eyePushM) * (1 - Math.exp(-dt / (push > eyePushM ? EYE_OUT_TAU : 0.5)));
+    if (eyePushM < 0.003) eyePushM = 0;
+    const off = angleDelta(viewBearing, Math.atan2(r.y - cam.eyeY, r.x - cam.eyeX)) * 180 / Math.PI;
+    side = eyePushM > 0 ? (off - Math.max(-GAZE_SIDE_DEG, Math.min(GAZE_SIDE_DEG, off))) * Math.PI / 180 : 0;
+    const below = (Math.atan2(overM, flat) - (Math.PI / 2 - viewPitch)) * 180 / Math.PI;
+    want = (below - Math.max(GAZE_DEG[0], Math.min(GAZE_DEG[1], below))) * Math.PI / 180;
+  }
+  gazeRad += (want - gazeRad) * (1 - Math.exp(-dt / GAZE_TAU));
+  if (Math.abs(gazeRad) < 1e-4) gazeRad = 0;
+  gazeSideRad += angleDelta(gazeSideRad, side) * (1 - Math.exp(-dt / GAZE_TAU));
+  if (Math.abs(gazeSideRad) < 1e-4) gazeSideRad = 0;
+  if (!isChaseZoom()) eyePushM = 0;
+}
+
+/** The water at a point, metres above still. */
+function seaHeight(x, y) {
+  const surf = sea.surf ? surfAt(sea.surf.place, sea.surf.waves, x, y, surfHit) : null;
+  return (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0) + (surf ? surf.h : 0);
+}
+const surfHit = {};
+
+// The wing flies under the surface, so the board follows the wave and not
+// the lumps on it (Antti, 23 December 2026). This is the level it flies by,
+// metres, and how that level tilts ahead and to the right.
+const wingSea = { on: false, level: 0, rate: 0, ahead: 0, side: 0 };
+// The wing feels about this much water round it, and answers this fast.
+const WING_FEELS_M = 0.9;
+const WING_ANSWER_S = 0.14;
+const WING_TILT_S = 0.22;
+const WING_FREE_M = 0.3;
+
+function wingLevelAt(x, y) {
+  const w = surfAt(sea.surf.place, sea.surf.waves, x, y, surfHit, true);
+  return (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0) + (w ? w.h : 0);
+}
+
+function stepWingSea(dt) {
+  if (!sea.surf || !(sea.up > 0)) { wingSea.on = false; return; }
+  const ride = waveRide.state;
+  if (ride.mode !== 'off') {
+    // The board has its own place on the wave, or over it (waveRide.js).
+    Object.assign(wingSea, { on: true, level: ride.z, rate: ride.mode === 'air' ? ride.v[2] : 0, ahead: 0, side: 0 });
+    return;
+  }
+  const e = WING_FEELS_M * sea.ppm;
+  const c = Math.cos(heading) * e;
+  const n = Math.sin(heading) * e;
+  const fore = wingLevelAt(pos.x + c, pos.y + n);
+  const aft = wingLevelAt(pos.x - c, pos.y - n);
+  const right = wingLevelAt(pos.x - n, pos.y + c);
+  const left = wingLevelAt(pos.x + n, pos.y - c);
+  const want = wingLevelAt(pos.x, pos.y) / 3 + (fore + aft + right + left) / 6;
+  const ahead = (fore - aft) / (2 * WING_FEELS_M);
+  const side = (right - left) / (2 * WING_FEELS_M);
+  if (!wingSea.on || Math.abs(want - wingSea.level) > 2.5) {
+    Object.assign(wingSea, { on: true, level: want, rate: 0, ahead, side });
+    return;
+  }
+  if (!(dt > 0)) return;
+  // Follows a steady climb without trailing it, and rounds off every jolt.
+  const keep = Math.exp(-dt / WING_ANSWER_S);
+  const guess = wingSea.level + wingSea.rate * dt;
+  const off = want - guess;
+  wingSea.level = guess + off * (1 - keep * keep);
+  wingSea.rate += off * (1 - keep) ** 2 / dt;
+  const tilt = 1 - Math.exp(-dt / WING_TILT_S);
+  wingSea.ahead += (ahead - wingSea.ahead) * tilt;
+  wingSea.side += (side - wingSea.side) * tilt;
+}
+
+/** How far the rider's board flies above or below the water right under it, metres. */
+function wingOffWater(x, y) {
+  if (ghostReplaySample) return 0;
+  if (waveRide.state.mode !== 'off') return waveRide.state.z - seaHeight(x, y);
+  if (!wingSea.on) return waveRide.state.gap;
+  // Over the biggest lumps it gives way a little, or the wing would come out.
+  const raw = wingSea.level - seaHeight(x, y);
+  const over = Math.max(0, Math.abs(raw) - WING_FREE_M);
+  const off = Math.sign(raw) * (Math.abs(raw) - over + 0.15 * Math.tanh(over / 0.15));
+  return off * Math.min(1, shownBoardLiftM / BOARD_LIFT_M) + waveRide.state.gap;
+}
+
+// --- On the wall, in the air and in a crash (waveRide.js) ---
+const waveRide = createWaveRide();
+const jumpPump = createPump();
+// How the rider's board is drawn: its axes, and the way its mast hangs.
+const craftPose = { on: false, ax: null, hang: [0, 0, 1], n: [0, 0, 1], ease: 0 };
+// A board on the water no more than this far from flat throws the usual wake.
+const WAKE_STEEP_NZ = 0.55;
+// How hard the last landing was, for the water it throws.
+const airSplash = { t: Infinity, strength: 0 };
+const JUMP_KMH = 18;
+const JUMP_MS = [3.4, 4.6];
+
+function waveRideSea() {
+  const s = { ppm: pixelsPerMeter(), heightAt: seaLevelAt, swellAt: swellOnlyAt };
+  if (sea.surf && sea.up > 0) {
+    // Where the waves are now, not a frame ago: this wall moves fast.
+    sea.time = rideNowMs() / 1000;
+    sea.surf.time = sea.time;
+    sea.surf.waves = surfWaves(sea.surf.place, sea.time);
+    s.place = sea.surf.place;
+    s.waves = sea.surf.waves;
+  }
+  return s;
+}
+
+const swellOnlyAt = (x, y) => (sea.swell && sea.up > 0 ? sea.swell.heightAt(x, y, sea.time) * sea.up : 0);
+const seaLevelAt = (x, y) => (sea.surf ? wingLevelAt(x, y) : swellOnlyAt(x, y));
+
+/** The axes the rider's board should lie in, and the water's normal there. */
+function craftTarget() {
+  const s = waveRide.state;
+  if (waveRide.busy()) return { ax: s.ax, n: null };
+  let n;
+  let f = [Math.cos(heading), Math.sin(heading), 0];
+  if (s.at) {
+    n = s.at.n;
+    f = s.at.f;
+  } else {
+    const e = wingSea.on ? wingSea : null;
+    const a = e ? e.ahead : sea.up > 0 ? seaSlope(pos.x, pos.y, heading) : 0;
+    const b = e ? e.side : sea.up > 0 ? seaSlope(pos.x, pos.y, heading + Math.PI / 2) : 0;
+    n = [-a * f[0] + b * f[1], -a * f[1] - b * f[0], 1];
+    const l = Math.hypot(...n);
+    n = n.map(v => v / l);
+    f = [f[0], f[1], a];
+  }
+  const base = boardAxes(f, n);
+  // The rider stands a little more upright than square to a slope.
+  const upright = 0.3 * base.r[2];
+  return { ax: leanAxes(base, bankAngleDeg * Math.PI / 180 + upright, boardPitchRad), n };
+}
+
+function stepCraftPose(dt) {
+  const to = craftTarget();
+  const c = craftPose;
+  const n = to.n || to.ax.u;
+  if (!c.on || !c.ax) Object.assign(c, { on: true, ax: to.ax, hang: n, n });
+  // Straight there, unless it has just landed or left: then over a moment.
+  c.ease = Math.max(0, c.ease - dt / 0.35);
+  const k = waveRide.busy() ? 1 : 1 - Math.exp(-dt / (0.03 + 0.12 * c.ease));
+  const near = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  c.ax = boardAxes(near(c.ax.f, to.ax.f, k), near(c.ax.u, to.ax.u, k));
+  const h = near(c.hang, n, 1 - Math.exp(-dt / 0.06));
+  const l = Math.hypot(...h) || 1;
+  c.hang = h.map(v => v / l);
+  c.n = n;
+  if (!waveRide.busy()) waveRide.state.ax = c.ax;
+}
+
+/** Off the water, or on a wall too steep for the flat sea's spray and wake. */
+function offTheFlat() {
+  return waveRide.busy() || !!(waveRide.state.at && waveRide.state.at.n[2] < WAKE_STEEP_NZ);
+}
+
+/** Its shadow lies on fairly level water, under a jump too, not on a wall. */
+function shadeUnder() {
+  if (waveRide.state.mode === 'down') return false;
+  if (!waveRide.busy()) return craftPose.n[2] > 0.8;
+  const w = surfUnder(pos.x, pos.y);
+  return !w || Math.hypot(w.in, w.across) < 0.5;
+}
+
+/** In the air or in a crash: the board goes where it is thrown. */
+function flyBoard(dt) {
+  const s = waveRide.state;
+  const to = waveRide.fly(dt, waveRideSea(), {
+    x: pos.x, y: pos.y, lean: bankAngleDeg * Math.PI / 180, deckM: 0.5
+  });
+  pos.x = to.x;
+  pos.y = to.y;
+  riderHull = { dipM: 0, aheadM: 0 };
+  const ground = Math.hypot(s.v[0], s.v[1]);
+  if (s.mode === 'air') {
+    speed = Math.hypot(...s.v) * 3.6 / speedConversion;
+    if (ground > 1.5) heading += angleDelta(heading, Math.atan2(s.v[1], s.v[0])) * (1 - Math.exp(-dt / 0.25));
+  } else if (s.mode === 'down') {
+    speed = Math.max(0, speed - speed * Math.min(1, 3 * dt));
+    leanAimDeg *= Math.exp(-4 * dt);
+    stepBoardLift(dt);
+    // The first water it meets.
+    if (s.wetS > 0 && !s.splashed) { s.splashed = true; throwWater(1); }
+  }
+  takeWaveEvent();
+}
+
+function throwWater(strength) {
+  Object.assign(airSplash, { t: 0, strength });
+  Object.assign(riderSplash, { t: 0, strength: Math.min(1, strength), x: pos.x, y: pos.y, heading, side: bankAngleDeg < 0 ? -1 : 1 });
+}
+
+function takeWaveEvent() {
+  const s = waveRide.state;
+  const e = s.event;
+  if (!e) return;
+  s.event = null;
+  craftPose.ease = 1;
+  if (e.kind === 'land') {
+    heading = e.heading;
+    speed = e.ms * 3.6 / speedConversion;
+    rideHeight.state.biasVel -= Math.min(2, 0.28 * e.hit);
+    boardPitch.reset();
+    if (e.hit > 1.5) throwWater(Math.min(1, e.hit / 6));
+  } else if (e.kind === 'crash') {
+    s.splashed = false;
+    propBreachS = 0;
+  } else if (e.kind === 'up') {
+    heading = Math.atan2(s.ax.f[1], s.ax.f[0]);
+    speed = 0;
+    boardLiftT = shownBoardLiftM = 0;
+    leanAimDeg = bankAngleDeg = 0;
+    rideHeight.reset();
+    boardPitch.reset();
+    boardPitchRad = 0;
+    rideHeightM = RIDE_NOMINAL_M;
+  }
+}
+
+/** The speed to show: over the ground, so it runs on through a wave, a jump and a landing. */
+function rideKmh() {
+  const own = speed * speedConversion;
+  const over = waveRide.state.mode === 'face' ? waveRide.state.over : null;
+  if (!over || lapActive) return own;
+  // A hull that only bobs in a passing wave is standing still.
+  const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  return own + (Math.hypot(...over) * 3.6 - own) * foil;
+}
+
+/** The board's own step along the water. False where the plain sea carries it. */
+function stepOnWater(dt) {
+  if (lapActive || !(dt > 0)) {
+    if (waveRide.state.mode === 'face') waveRide.reset();
+    waveRide.state.gap = 0;
+    return false;
+  }
+  const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  const ms = speed * speedConversion / 3.6;
+  const water = waveRideSea();
+  const go = waveRide.ride(dt, water, { x: pos.x, y: pos.y, heading, ms, foil });
+  if (go) { pos.x = go.x; pos.y = go.y; }
+  speed = Math.max(0, speed + (waveRide.state.drift - waveRide.state.scrub * dt) * 3.6 / speedConversion);
+  if (!waveRide.busy()) {
+    const ready = foil > 0.98 && ms * 3.6 > JUMP_KMH && Math.abs(bankAngleDeg) < 25;
+    const pull = jumpPump.step(dt, ridePowerPct() / 100, ready);
+    if (pull > 0) waveRide.jump(JUMP_MS[0] + (JUMP_MS[1] - JUMP_MS[0]) * pull, { heading, ms, place: water.place });
+  } else jumpPump.reset();
+  takeWaveEvent();
+  return !!go;
+}
+
+// ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
+const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
+const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || spot.heightM;
+const SURF_STEEPEST = 1.6;
+const SURF_STEP_M = 0.4;
+
+/**
+ * The surf under a board: surfAt's numbers, and how steeply the water rises
+ * the way the wave travels (`in`) and along its crest to the wave's left
+ * (`across`). Null off the waves.
+ */
+function surfUnder(x, y) {
+  if (!sea.surf || !sea.surf.waves.length) return null;
+  const { place: p, waves } = sea.surf;
+  const here = surfAt(p, waves, x, y, {}, true);
+  if (!here) return null;
+  const e = SURF_STEP_M * p.ppm;
+  const rise = (dx, dy) => {
+    const n = surfAt(p, waves, x + dx * e, y + dy * e, surfHit, true);
+    return ((n ? n.h : 0) - here.h) / SURF_STEP_M;
+  };
+  const lim = v => Math.max(-SURF_STEEPEST, Math.min(SURF_STEEPEST, v));
+  here.in = lim(rise(p.dx, p.dy));
+  here.across = lim((rise(-p.dy, p.dx) - rise(p.dy, -p.dx)) / 2);
+  return here;
+}
+
+// How steeply the water rises ahead of a board, as drawn.
+function seaSlope(x, y, worldHeading) {
+  const s = sea.swell ? sea.swell.slopeAlong(x, y, worldHeading, sea.time) * sea.amount : 0;
+  const w = surfUnder(x, y);
+  if (!w) return s;
+  const { dx, dy } = sea.surf.place;
+  const c = Math.cos(worldHeading);
+  const n = Math.sin(worldHeading);
+  return s + w.in * (c * dx + n * dy) + w.across * (n * dx - c * dy);
 }
 
 // --- The board's waves (chaseWaves.js) ---
@@ -928,7 +1333,8 @@ const HULL_FOAM_PER_S = 4;
 // (Antti, 14 December 2026).
 const MAST_WAVE_PRESS = 1.8;
 const MAST_WAVE_HALF_LEN_M = 0.9;
-const MAST_FOAM_PER_S = 1;
+// Flying, the mast leaves no foam. A prop breaking the surface does.
+const BREACH_FOAM_PER_S = 7;
 // Water under a moving source only feels it for (length / speed), so the
 // push grows with speed past the waves' own speed (WAVE_C_MS in
 // chaseWaves.js) to keep the wave as strong up to lift-off.
@@ -943,7 +1349,7 @@ function smooth01(lo, hi, v) {
 }
 
 // A hull on the water, the mast once flying, and the low rail when it is in.
-function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs, rideM = RIDE_NOMINAL_M) {
+function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speedMs, rideM = RIDE_NOMINAL_M, breach = false) {
   const foil = Math.max(0, Math.min(1, liftM / BOARD_LIFT_M));
   const moving = smooth01(0.2, 1.5, speedMs);
   const stance = foilStance(liftM, rollRad, rideM);
@@ -962,8 +1368,8 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
     const cut = offsetRight(x, y, worldHeading, stance.waterSideM);
     out.push({
       x: cut.x, y: cut.y, heading: worldHeading,
-      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: 0.08,
-      press: MAST_WAVE_PRESS * mast * pace, foam: MAST_FOAM_PER_S * mast * smooth01(4, 10, speedMs)
+      halfLenM: MAST_WAVE_HALF_LEN_M, halfBeamM: breach ? 0.25 : 0.08,
+      press: MAST_WAVE_PRESS * mast * pace, foam: breach ? BREACH_FOAM_PER_S * mast : 0
     });
   }
   const rail = railSpraySource(stance, leanDeg || 0, liftM, x, y, worldHeading);
@@ -978,12 +1384,18 @@ function pushWaveSources(out, x, y, worldHeading, liftM, rollRad, leanDeg, speed
 }
 
 /** What chaseWaves needs this frame, or null when nothing is on the water. */
+// Reading the slopes back makes the page wait for the GPU. A Mac shrugs that
+// off; a phone or tablet, busy with the same frame, does not, so its board
+// reflection gets plain ripples instead. ?readback=1 or 0 to compare.
+const READ_WAVES = (new URLSearchParams(location.search).get('readback')
+  ?? (fingerPointer.matches ? '0' : '1')) === '1';
+
 function waveInput() {
   if (SKIP_WAKE || atlas.open) return null;
   const now = performance.now();
   let dt = waveClockMs ? Math.min(0.1, (now - waveClockMs) / 1000) : 0;
   waveClockMs = now;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const sources = [];
   let cx;
   let cy;
@@ -998,8 +1410,8 @@ function waveInput() {
     if (gamePaused || rideSimPaused) dt = 0;
     cx = pos.x;
     cy = pos.y;
-    pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
-      bankAngleDeg, speed * speedConversion / 3.6, rideHeightM);
+    if (!offTheFlat()) pushWaveSources(sources, pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180,
+      bankAngleDeg, speed * speedConversion / 3.6, rideHeightM, propBreachS > 0);
     const ghostShowing = showGhost && currentGhost?.frames?.length
       && (lapActive || ghostPreviewStart || ghostUserSeeked);
     if (ghostShowing) {
@@ -1007,8 +1419,10 @@ function waveInput() {
       if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6, g.rideM);
     }
   }
+  pushSplashWave(sources, riderSplash);
+  if (!ghostReplay) pushSplashWave(sources, ghostSplash);
   // The reflection ripples with the water under the board, close up only.
-  const probe = isChaseZoom() ? { x: cx, y: cy } : null;
+  const probe = READ_WAVES && isChaseZoom() ? { x: cx, y: cy } : null;
   return { centerX: cx, centerY: cy, ppm, dt, sources, probe };
 }
 
@@ -1016,6 +1430,84 @@ function waveInput() {
 function audioHeightM() {
   // Ignore sub-millimetre rounding at the call and music thresholds.
   return Math.round(viewCamera().eyeZ / pixelsPerMeter() * 1000) / 1000;
+}
+
+// From the drawn board (rider or replay) to the same eye.
+function audioDistanceM(x, y) {
+  const cam = viewCamera();
+  return Math.hypot(cam.eyeX - x, cam.eyeY - y, cam.eyeZ) / pixelsPerMeter();
+}
+
+// How much flying water that eye is in, the rider's or the ghost's.
+function spraySoundLevel() {
+  const cam = viewCamera();
+  return sprayAround(cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
+}
+
+// The breaking waves from there (surfHeard), and full in the tube.
+const NO_SURF = { level: 0, dull: 0, lee: 0 };
+function surfSound() {
+  if (!sea.surf || atlas.open) return NO_SURF;
+  const cam = viewCamera();
+  const heard = surfHeard(sea.surf.place, sea.surf.waves, cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
+  const tube = surfRide.cover * 0.9;
+  return tube > heard.level ? { level: tube, dull: 0, lee: 0 } : heard;
+}
+
+// What the sea round the eye sounds like (oceanMix). Null on a lake.
+function oceanSound(surf) {
+  if (!sea.swell || !(sea.amount > 0) || atlas.open) return null;
+  const cam = viewCamera();
+  const track = pixelToTrackMeters(cam.eyeX, cam.eyeY);
+  const ll = metersToLatLng(currentTrack.geo, track.x, track.y);
+  return {
+    shoreM: shoreDistance(sea.scape, ll.lat, ll.lng),
+    share: sea.swell.shareAt(cam.eyeX, cam.eyeY) * sea.amount,
+    seaM: sea.swell.built.heightM,
+    lee: surf.lee,
+    breaks: !!sea.surf
+  };
+}
+
+// The boom of a lip hitting the water. It leaves when the lip lands and is heard
+// once it has come all the way to the eye, wherever that is by then.
+const LIP_AHEAD_S = 0.6;
+const lipHits = { until: null, place: null, on: [] };
+function lipBooms() {
+  const l = lipHits;
+  const p = sea.surf && !atlas.open ? sea.surf.place : null;
+  const now = sea.time;
+  if (!p || l.place !== p || l.until === null || Math.abs(now + LIP_AHEAD_S - l.until) > 1) {
+    Object.assign(l, { place: p, until: p ? now + LIP_AHEAD_S : null, on: [] });
+    return null;
+  }
+  // Known a little ahead, for the rush of the falling lip before the hit.
+  l.on.push(...surfLandings(p, l.until, now + LIP_AHEAD_S));
+  l.until = Math.max(l.until, now + LIP_AHEAD_S);
+  if (!l.on.length) return null;
+  const cam = viewCamera();
+  const heard = [];
+  l.on = l.on.filter(hit => {
+    const distM = Math.hypot(cam.eyeX - hit.x, cam.eyeY - hit.y, cam.eyeZ) / p.ppm;
+    if (now < hit.t + distM / SOUND_MS - lipBoom(hit.h, distM, 0, hit.part).leadS) return true;
+    heard.push({ h: hit.h, distM, part: hit.part, shut: lipShut(p, hit, cam.eyeX, cam.eyeY, cam.eyeZ / p.ppm) });
+    return false;
+  });
+  return heard.length ? heard : null;
+}
+
+// A recorded lap has no trigger, so its motor is worked out from the speed:
+// more while it gains, off while it drops.
+let replayMotorKmh = 0;
+let replayGain = 0;
+function replayMotor(dt, kmh) {
+  if (dt > 0) {
+    const gain = (kmh - replayMotorKmh) / dt;
+    if (Math.abs(gain) < 60) replayGain += (gain - replayGain) * (1 - Math.exp(-dt / 0.3));
+    replayMotorKmh = kmh;
+  }
+  const top = activeRider.maxSpeed * speedConversion;
+  return { throttle: isGhostPreviewPlaying() ? Math.max(0, Math.min(1, kmh / top + replayGain * 0.06)) : 0, wet: 1 };
 }
 
 // --- Audio Manager ---
@@ -1104,16 +1596,30 @@ const AudioManager = {
 
     step(dt, active) {
         const replay = ghostReplay && !lapActive ? ghostReplaySample : null;
+        const surf = active ? surfSound() : NO_SURF;
         const mix = stepRideSound(dt, active ? {
-            kmh: replay?.speedKmh ?? speed * speedConversion,
+            kmh: replay?.speedKmh ?? rideKmh(),
             maxKmh: activeRider.maxSpeed * speedConversion,
             lift: (replay?.liftM ?? shownBoardLiftM) / BOARD_LIFT_M,
-            heightM: audioHeightM()
+            heightM: audioHeightM(),
+            distanceM: replay ? audioDistanceM(replay.x, replay.y) : audioDistanceM(pos.x, pos.y),
+            // How hard the low rail is in the water, as its spray has it.
+            rail: (replay?.liftM ?? shownBoardLiftM) >= BOARD_LIFT_M * 0.98
+                ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
+            splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
+            spray: spraySoundLevel(),
+            surf: surf.level,
+            surfDull: surf.dull,
+            surfBig: sea.surf ? (sea.surf.place.heightM - 3) / 27 : 0,
+            ocean: oceanSound(surf),
+            booms: lipBooms(),
+            motor: replay ? replayMotor(dt, replay.speedKmh || 0)
+                : { throttle: ridePowerPct() / 100, wet: propBreachS > 0 ? 0.12 : 1 }
         } : null);
         const { wind } = this.sounds;
         const music = this.sounds[this.musicId];
         if (!testingPlayer(wind)) {
-            setStreamLevel(wind, mix.wind);
+            setStreamLevel(wind, mix.wind * WIND_LEVEL);
             if (mix.wind > 0 && !isSoundMuted()) this.ensureWindPlaying();
             else this.pauseWind();
         }
@@ -1169,7 +1675,7 @@ onSoundMuted(muted => {
   if (btn) {
     btn.classList.toggle('off', muted);
     btn.setAttribute('aria-pressed', String(!muted));
-    btn.textContent = muted ? 'M Sound off' : 'M Sound';
+    btn.textContent = keyLabel(muted ? 'M Sound off' : 'M Sound');
   }
 });
 
@@ -1300,6 +1806,8 @@ let railDrag = createRailDrag();
 function clearRailMotion() {
   railState = createRailTurn();
   railDrag = createRailDrag();
+  leanAimDeg = 0;
+  leanVelDps = 0;
 }
 
 function resetRideForNewTrack() {
@@ -2120,9 +2628,9 @@ function riderLatLng() {
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
 function chaseEndMpp(select) {
-  const f = focalLength(canvas.height || 1);
+  const f = focalLength(canvas.height || 1, canvas.width);
   if (!select) {
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     return currentChasePose().distance / (f * ppm);
   }
   // A new course starts at rest with the board on the water.
@@ -2200,8 +2708,8 @@ function startLift() {
   const look = riderLatLng();
   if (!look) return false;
   const h = canvas.height || 1;
-  const f = focalLength(h);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const f = focalLength(h, canvas.width);
+  const ppm = pixelsPerMeter();
   const cam = viewCamera();
   const seam = seamMpp();
   const world = globeMpp({ lat: look.lat, zoom: farthestZoom(look.lat, h) });
@@ -2245,8 +2753,8 @@ function stepRideFlight() {
   const h = canvas.height;
   if (!fl || !w || !h) return;
   const { u, m } = flightAt(fl, performance.now());
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
-  const f = focalLength(h);
+  const ppm = pixelsPerMeter();
+  const f = focalLength(h, canvas.width);
   let D = m * f * ppm;
   let pitch;
   let bearing;
@@ -3205,7 +3713,7 @@ async function readTrackLibraryFile(file) {
   atlasPublish.entries = good;
   const now = globalTrackPresets().length;
   const newIds = new Set(good.map(e => e.id));
-  const dropped = globalTrackPresets().filter(p => !newIds.has(p.id)).length;
+  const dropped = globalTrackPresets().filter(p => !newIds.has(p.id) && !p.id.startsWith('surf-')).length;
   let msg = `Publish ${good.length} course${good.length === 1 ? '' : 's'} from ${file.name} for everyone?`;
   msg += `\nThis replaces the ${now} shared course${now === 1 ? '' : 's'} on the World Map`;
   msg += dropped ? `, and ${dropped} of them will be gone.` : '.';
@@ -3494,7 +4002,7 @@ function renderGhostMenu() {
     host.append(b);
   });
   const shown = list.find(c => c.id === active);
-  btn.textContent = `G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`;
+  btn.textContent = keyLabel(`G Next lap: ${shown ? shown.label : 'no ghost'} \u25BE`);
   btn.title = 'Choose who the pink board is on your next lap (G)';
 }
 
@@ -3512,7 +4020,7 @@ function updatePathButtonState() {
   if (row) row.hidden = !hasPath;
   if (!button) return;
   const shown = pathIsShown(currentTrack);
-  button.textContent = shown ? 'P Hide Path' : 'P Show Path';
+  button.textContent = keyLabel(shown ? 'P Hide Path' : 'P Show Path');
   button.title = shown ? 'Hide racing line (P)' : 'Show racing line (P)';
 }
 
@@ -3716,29 +4224,22 @@ function updateFullscreenButtonState() {
   const button = document.getElementById('fullscreenBtn');
   if (!button) return;
   const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
-  button.textContent = on ? 'F Exit Fullscreen' : 'F Fullscreen';
+  button.textContent = keyLabel(on ? 'F Exit Fullscreen' : 'F Fullscreen');
   button.title = on ? 'Exit fullscreen (F or Esc)' : 'Enter fullscreen (F)';
 }
 
 // --- Game Physics and Control Variables ---
 const speedConversion = 0.6; // HUD km/h = internal speed × this
-// Legacy pixel-speed tuning (built-ins at ~4 px/m). Kept only as the reference
-// for meter-based collision thresholds that were authored in canvas pixels.
-const SPEED_CALIBRATION_PX_PER_M = 4;
 // Flat marker buoys have no hull. The drawn mark is about a metre across;
 // this disc is tested against the board, in place of the old 3 m circle
 // around the mast.
 const MARKER_BUOY_RADIUS_M = 1.25;
 
-// Current meters→pixels ratio for the active track layout (collisions, etc.).
+/** World pixels to a metre. Only a sketch without a place on the map may differ. */
 function pixelsPerMeter() {
-  if (geoCanvasTransform &&
-      Number.isFinite(currentTrack._geoPxPerMeter) &&
-      currentTrack._geoPxPerMeter > 0) {
-    return currentTrack._geoPxPerMeter;
-  }
+  if (geoCanvasTransform) return WORLD_PX_PER_M;
   const s = currentTrack && currentTrack.scale;
-  return (Number.isFinite(s) && s > 0) ? s : SPEED_CALIBRATION_PX_PER_M;
+  return (Number.isFinite(s) && s > 0) ? s : WORLD_PX_PER_M;
 }
 
 // Advance the rider in TRACK METERS using HUD km/h, then project to canvas.
@@ -3766,6 +4267,22 @@ function advancePositionBySpeed(speedKmh, dt) {
 
 const BANK_ANGLE_MAX = RIDER_BANK_MAX;
 let bankAngleDeg     = 0;
+// The keys and the stick move an aim, and the board rolls after it like a
+// weight on a damped spring: it leaves, crosses upright and settles into a
+// full lean without a corner in the motion. About a tenth of a second behind.
+let leanAimDeg = 0;
+let leanVelDps = 0;
+const LEAN_FOLLOW_HZ = 18;   // radians a second
+
+function followLean(dt) {
+  if (!(dt > 0)) return;
+  const keep = Math.exp(-LEAN_FOLLOW_HZ * dt);
+  const off = bankAngleDeg - leanAimDeg;
+  const pull = (leanVelDps + LEAN_FOLLOW_HZ * off) * dt;
+  bankAngleDeg = leanAimDeg + (off + pull) * keep;
+  leanVelDps = (leanVelDps - LEAN_FOLLOW_HZ * pull) * keep;
+  if (leanAimDeg === 0 && Math.abs(bankAngleDeg) < 0.05 && Math.abs(leanVelDps) < 1) bankAngleDeg = leanVelDps = 0;
+}
 // Foil height shown in chase. Above 15 km/h HUD speed the board lifts to
 // 50 cm, easing in and out over BOARD_TAKEOFF_S; below it settles back onto
 // the water over BOARD_TOUCHDOWN_S.
@@ -3783,22 +4300,209 @@ const rideHeight = createRideHeight((Math.random() * 4294967296) >>> 0);
 let rideHeightM = RIDE_NOMINAL_M;
 let rideSpeedScale = 1;
 let propBreachS = 0;
-let rideTouchS = 0;
-let rideBounce = 0;
+// Just out of a rail turn the board is high because the rail carried it there,
+// not because it breached.
+let railedS = 0;
+const RAILED_S = 1;
+// The board slapping the water after a dip, for each board on the course.
+const riderSplash = createSplash();
+const ghostSplash = createSplash();
+const SPLASH_WAVE_S = 0.3;
+const SPLASH_WAVE_PRESS = 24;
+const SPLASH_WAVE_FOAM = 3;
 const RIDE_BREACH_HOLD_S = 0.6;
 const RIDE_BREACH_SINK_MS2 = 1.6;
-const RIDE_TOUCH_HOLD_S = 0.35;
+// Speed scrubbed a second with the board RIDE_TOUCH_FULL_M deep in the water.
 const RIDE_TOUCH_DECEL_KMHS = 26;
-const RIDE_TOUCH_BOUNCE_MS = 0.9;
+const RIDE_TOUCH_FULL_M = 0.1;
+
+// At a surf spot. `cam` is how much the camera has moved in for the wave,
+// `side` which way along the crest it is peeling from the board.
+const surfRide = { cam: 0, deep: 0, over: 0, near: 1, side: 1, cover: 0, foam: 0, tubeS: 0, outS: 99, hiddenS: 0 };
+const SURF_CAM_TAU = 0.5;
+
+// Catch a wave and the camera keeps looking the way it looks at that moment,
+// so the rider can carve up and down the face under it (Antti, 23 December
+// 2026). The right stick turns it from there. Away from the break it swings
+// back behind the board. Straight behind the board is often behind the crest, so
+// unless the stick has turned the camera it first settles along the wave
+// (`to`), onto the open face. `wave` is on while it rides one, `k` is how much the hold counts, `off` how long the
+// board has been off the wave. The pad's own pose from before is kept.
+const surfHold = { on: false, wave: false, k: 0, dir: 0, to: 0, orbit: 0, pad: false, off: 0 };
+const SURF_LET_GO_S = 1.2;
+const SURF_SWING_BACK_S = 0.9;
+const SURF_SETTLE_S = 0.7;
+// With a gamepad it holds this near a break too, not just on a wave, and lets
+// go a little further out. Without one nothing could turn the camera, and the
+// rider would soon be steering toward it.
+const SURF_AREA_M = [250, 280];
+
+/** Metres from the board to where waves break: the peak, and in from it. */
+function surfBreakM() {
+  const p = sea.surf.place;
+  const x = (pos.x - p.x) / p.ppm;
+  const y = (pos.y - p.y) / p.ppm;
+  const along = Math.max(0, Math.min(p.runM, x * p.dx + y * p.dy));
+  return Math.hypot(x - p.dx * along, y - p.dy * along);
+}
+
+/**
+ * `hd` turned most of the way to straight along the crest. On a high wave a
+ * little past it: behind the board there is a wall there, so the eye keeps
+ * out in front of it.
+ */
+function alongWave(hd) {
+  const p = sea.surf.place;
+  const k = 0.85 + 0.35 * smooth01(5, 14, p.heightM);
+  return hd + angleDelta(hd, Math.atan2(p.dx * surfRide.side, -p.dy * surfRide.side)) * k;
+}
+
+function stepSurfHold(dt, w, caught) {
+  const h = surfHold;
+  if (camFlight || !isChaseZoom()) { h.wave = false; dropSurfHold(); return; }
+  const turned = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit;
+  if (h.wave) {
+    const still = w && speed * speedConversion > 7 && w.T > -10 && w.T < 5 && w.u > -2.2 * w.waveM && w.u < 7 * w.waveM;
+    h.off = still ? 0 : h.off + dt;
+    if (h.off > SURF_LET_GO_S) h.wave = false;
+  } else if (caught > 0.5) {
+    h.wave = true;
+    h.off = 0;
+    if (h.on && !turned) h.to = alongWave(heading);
+  }
+  const near = padConnected && surfBreakM() < SURF_AREA_M[h.on ? 1 : 0] * sea.surf.place.wide;
+  if (!h.on) {
+    h.k *= Math.exp(-dt / SURF_SWING_BACK_S);
+    if (h.k < 0.002) h.k = 0;
+    if (h.wave || near) {
+      const to = h.wave && !turned ? alongWave(heading) : heading + chaseOrbit();
+      Object.assign(h, { on: true, k: 1, dir: viewBearing, to, orbit: chaseOrbit(), pad: !!padChase });
+    }
+    return;
+  }
+  h.dir += angleDelta(h.dir, h.to) * (1 - Math.exp(-dt / SURF_SETTLE_S));
+  if (!h.wave && !near) dropSurfHold(true);
+}
+
+/** Let the camera go: at once, or `gently` back to behind the board. */
+function dropSurfHold(gently = false) {
+  const h = surfHold;
+  if (h.on) {
+    h.dir += angleDelta(h.orbit, chaseOrbit());
+    // What the stick did on the wave stays on the wave.
+    if (!h.pad) padChase = null;
+    else if (padChase) padChase.orbit = h.orbit;
+  }
+  h.on = false;
+  if (!gently) h.k = 0;
+}
+
+// A held camera can end up behind the crest, with the wave between it and the
+// board. Then it rises, looking down over the crest, until the board shows.
+const SURF_OVER_M = 3;   // more from further back
+const SURF_NEAR_M = 3.3;
+
+function stepSurfOver(dt, w) {
+  let want = 0;
+  let near = 1;
+  if (surfHold.on && !(w && w.cover >= 0.3)) {
+    const cam = viewCamera();
+    const { place: p, waves } = sea.surf;
+    const base = (padChase || padChaseFromBlend()).heightM;
+    const water = w ? w.h : 0;
+    // As far back as it is when nothing brings it in.
+    const far = 1 / surfRide.near;
+    const backM = Math.hypot(cam.eyeX - pos.x, cam.eyeY - pos.y) / p.ppm * far;
+    const deck = water + 0.4;
+    for (let i = 2; i <= 12; i++) {
+      const t = i / 12;
+      const hit = surfAt(p, waves, pos.x + (cam.eyeX - pos.x) * far * t, pos.y + (cam.eyeY - pos.y) * far * t, surfHit, true);
+      if (!hit) continue;
+      want = Math.max(want, deck + (hit.h + 0.35 - deck) / t - water - base);
+      // A wall too high to look over: come in on this side of it.
+      if (hit.h - deck > Math.max(2, backM * t)) near = Math.min(near, Math.max(SURF_NEAR_M / backM, t - 1 / 12));
+    }
+    // Off the wave, one that comes between brings the camera in, as on it.
+    if (!w && want > 0.3) surfRide.hiddenS = 2.5;
+    // Never steeper than 45 degrees down.
+    want = Math.max(0, Math.min(want, Math.max(SURF_OVER_M, backM * 0.65), backM - base));
+  }
+  surfRide.over += (want - surfRide.over) * (1 - Math.exp(-dt / (want > surfRide.over ? 0.4 : 1.1)));
+  if (surfRide.over < 0.002) surfRide.over = 0;
+  near = Math.min(1, near);
+  surfRide.near += (near - surfRide.near) * (1 - Math.exp(-dt / (near < surfRide.near ? 0.3 : 1.2)));
+  if (surfRide.near > 0.998) surfRide.near = 1;
+}
+
+/** The way the chase camera should look, for a board heading `hd`. */
+function chaseBearing(hd) {
+  const free = hd + chaseOrbit();
+  const h = surfHold;
+  if (!(h.k > 0) || ghostReplaySample) return free;
+  const held = h.on ? h.dir + angleDelta(h.orbit, chaseOrbit()) : h.dir;
+  return free + angleDelta(free, held) * h.k;
+}
+
+function stepSurfRide(dt) {
+  if (!sea.surf) {
+    surfHold.wave = false;
+    dropSurfHold();
+    surfRide.cam = surfRide.cover = surfRide.foam = surfRide.over = 0;
+    surfRide.near = 1;
+    return null;
+  }
+  const p = sea.surf.place;
+  const w = surfUnder(pos.x, pos.y);
+  const slope = seaSlope(pos.x, pos.y, heading);
+  // Along the water, not straight down: a wall pushes no harder than 45°.
+  const at = waveRide.state.at;
+  const push = at ? -9.81 * at.f[2] : -9.81 * slope / (1 + slope * slope);
+  surfRide.side = (pos.y - p.y) * p.dx - (pos.x - p.x) * p.dy >= 0 ? 1 : -1;
+  const line = (Math.sin(heading) * p.dx - Math.cos(heading) * p.dy) * surfRide.side;
+  const riding = w && speed * speedConversion > 12 && line > 0.1 && w.u > -1
+    ? smooth01(-8, -5, w.T) * (1 - smooth01(3.2, 5, w.T)) * smooth01(1, 1.8, w.waveM) * (1 - smooth01(3.2, 5, w.u / w.waveM)) : 0;
+  // A wave between the eye and the board also brings the camera in.
+  // It stays in for a while, or it would go in and out by turns.
+  surfRide.hiddenS = w && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
+  const hidden = surfRide.hiddenS > 0 ? 1 : 0;
+  stepSurfOver(dt, w);
+  stepSurfHold(dt, w, riding * smooth01(0.35, 0.6, line));
+  const ease = 1 - Math.exp(-dt / SURF_CAM_TAU);
+  surfRide.cam += (Math.max(riding, hidden, surfHold.wave ? 1 : 0) - surfRide.cam) * ease;
+  // Far back in the tube the walls close in, and the camera with them.
+  surfRide.deep += ((w && w.cover > 0.3 ? smooth01(0.7, 1.6, w.T) : 0) - surfRide.deep) * ease;
+  surfRide.cover = w ? w.cover : 0;
+  // Seconds in the tube, on this wave. The next one starts from nothing.
+  // A peak has no tube: there it counts the ride down the face.
+  const counts = p.spill ? riding > 0.3 && w.u < 2.6 * w.waveM : surfRide.cover > 0.3;
+  if (counts && speed * speedConversion > 10) {
+    if (surfRide.outS > 6) surfRide.tubeS = 0;
+    surfRide.outS = 0;
+    surfRide.tubeS += dt;
+  } else surfRide.outS += dt;
+  surfRide.foam = w && w.T > 0 ? w.foam : 0;
+  return { push, foam: surfRide.foam, w };
+}
+
+// With steady power, a push of 1 km/h a second ends up as this many km/h.
+const SWELL_HOLD_S = 3.5;
 
 // The board pitches with the wing's flight path (rideHeight.js boardPitchDeg).
 const boardPitch = createPitch();
 let boardPitchRad = 0;
 
+// Where the hull is in the water, nose first in a dive (hullDip).
+let riderHull = { dipM: 0, aheadM: 0 };
+
 function stepBoardPitch(dt) {
   const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180, rideHeightM);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  boardPitchRad = boardPitch.step(dt, stance.wingZM, speed * speedConversion, foil) * Math.PI / 180;
+  const flying = foil >= 0.98 && Math.abs(bankAngleDeg) <= BANK_ANGLE_MAX;
+  const deg = boardPitch.step(dt, stance.wingZM, speed * speedConversion, foil, flying
+    ? { deckM: stance.deckM, leanDeg: bankAngleDeg, halfBeamM: BOARD_HALF_BEAM_REAL_M }
+    : null);
+  boardPitchRad = deg * Math.PI / 180;
+  riderHull = boardHullDip(stance, bankAngleDeg, shownBoardLiftM, deg);
 }
 
 // A recorded board's pitch from its wing a moment either side of `t`, so a
@@ -3809,6 +4513,9 @@ function ghostPitchRad(t, ghost) {
     const w = ghostFrameWorld(getGhostPosition(s, ghost));
     return w ? { w, z: foilStance(w.liftM, w.roll, w.rideM).wingZM } : null;
   };
+  // New laps carry the pitch itself, with the water's push on the nose in it.
+  const now = getGhostPosition(t, ghost)?.pitchDeg;
+  if (now != null && Number.isFinite(Number(now))) return Number(now) * Math.PI / 180;
   const h = GHOST_PITCH_SPAN_S;
   const a = at(Math.max(0, t - h));
   const b = at(t);
@@ -3821,14 +4528,20 @@ function ghostPitchRad(t, ghost) {
 }
 
 function resetRideHeight() {
+  waveRide.reset();
+  jumpPump.reset();
+  craftPose.on = false;
+  airSplash.t = Infinity;
   rideHeight.reset();
   boardPitch.reset();
   boardPitchRad = 0;
+  riderHull = { dipM: 0, aheadM: 0 };
   rideHeightM = RIDE_NOMINAL_M;
   rideSpeedScale = 1;
   propBreachS = 0;
-  rideTouchS = 0;
-  rideBounce = 0;
+  railedS = 0;
+  riderSplash.reset();
+  ghostSplash.reset();
 }
 
 function stepRideHeight(dt) {
@@ -3836,30 +4549,27 @@ function stepRideHeight(dt) {
   const absBank = Math.abs(bankAngleDeg);
   const carveDeg = Math.min(absBank, BANK_ANGLE_MAX);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  let push = rideBounce;
-  rideBounce = 0;
+  let push = 0;
   if (propBreachS > 0) push -= RIDE_BREACH_SINK_MS2 * dt;
+  // The water under the nose, and the wing it turned up, carry the board out.
+  push += boardPitch.state.climbMs2 * dt;
   const st = rideHeight.step(dt, {
     throttle: ridePowerPct() / 100,
     leanDeg: Math.sign(bankAngleDeg) * carveDeg,
     kmh: speed * speedConversion,
     liftKmh: BOARD_LIFT_KMH,
     foil,
-    floorM: railFloorM(carveDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M),
+    floorM: leanFloorM(absBank),
+    clearM: railClearanceM(absBank, RAIL_CLEARANCE_REAL_M),
+    pin: railPivot(absBank),
     push
   });
   rideHeightM = st.heightM;
   propBreachS = Math.max(0, propBreachS - dt);
-  rideTouchS = Math.max(0, rideTouchS - dt);
-  // Past the full lean the rail is the pivot, so neither extreme applies.
-  const carving = absBank <= BANK_ANGLE_MAX;
-  if (carving && st.breach && propBreachS <= 0) propBreachS = RIDE_BREACH_HOLD_S;
-  if (carving && st.touch && rideTouchS <= 0) {
-    rideTouchS = RIDE_TOUCH_HOLD_S;
-    rideBounce = RIDE_TOUCH_BOUNCE_MS;
-  }
+  railedS = absBank > BANK_ANGLE_MAX + 0.5 ? RAILED_S : Math.max(0, railedS - dt);
+  if (!railedS && st.breach && propBreachS <= 0) propBreachS = RIDE_BREACH_HOLD_S;
   rideSpeedScale = foil > 0.98
-    ? speedScaleAt(mastEquivalentM(rideHeightM, carveDeg, MAST_REAL_M))
+    ? speedScaleAt(mastEquivalentM(absBank > BANK_ANGLE_MAX ? Math.min(rideHeightM, leanFloorM(BANK_ANGLE_MAX)) : rideHeightM, carveDeg, MAST_REAL_M))
     : 1;
 }
 
@@ -3879,24 +4589,24 @@ const UNLEAN_MAX_DPS = BANK_ANGLE_MAX / 0.5;
 // side) the way a released key does, no faster than UNLEAN_MAX_DPS.
 function unleanToward(dt, target) {
   const decayPow = Math.pow(bankDecay, 60 * dt);
-  let next = target + (bankAngleDeg - target) * decayPow;
+  let next = target + (leanAimDeg - target) * decayPow;
   const maxStep = UNLEAN_MAX_DPS * dt;
-  if (Math.abs(next - bankAngleDeg) > maxStep) {
-    next = bankAngleDeg + Math.sign(next - bankAngleDeg) * maxStep;
+  if (Math.abs(next - leanAimDeg) > maxStep) {
+    next = leanAimDeg + Math.sign(next - leanAimDeg) * maxStep;
   }
-  bankAngleDeg = next;
+  leanAimDeg = next;
 }
 
 // Leaning across to the other side: come up through flat at the unlean
 // rate, and only start the new lean once past it. Returns the time left
 // over after reaching flat, or -1 while still coming up.
 function swingThroughFlat(dt) {
-  const need = Math.abs(bankAngleDeg) / UNLEAN_MAX_DPS;
+  const need = Math.abs(leanAimDeg) / UNLEAN_MAX_DPS;
   if (need > dt) {
-    bankAngleDeg -= Math.sign(bankAngleDeg) * UNLEAN_MAX_DPS * dt;
+    leanAimDeg -= Math.sign(leanAimDeg) * UNLEAN_MAX_DPS * dt;
     return -1;
   }
-  bankAngleDeg = 0;
+  leanAimDeg = 0;
   leanCarryDps = UNLEAN_MAX_DPS;
   return dt - need;
 }
@@ -3939,6 +4649,8 @@ function padButtonDown(button) {
   return !!(button && (button.pressed || button.value > 0.5));
 }
 
+const touchDrive = createTouchDrive();
+
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   let steer = 0;
@@ -3957,6 +4669,10 @@ function racingPad() {
     throttle = Math.max(throttle, padTrigger(pad.buttons[6]), padTrigger(pad.buttons[7]));
     // The click under the left stick, same as Shift.
     rail = rail || padButtonDown(pad.buttons[10]);
+  }
+  // Two thumbs on the glass are the same stick and trigger.
+  if (!connected && ridingByTouch()) {
+    return { steer: touchDrive.steer, steerOn: touchDrive.steer !== 0, throttle: touchDrive.throttle, rail, connected: true };
   }
   return { steer, steerOn, throttle, rail, connected };
 }
@@ -4084,6 +4800,9 @@ let padViewZoom = 1;
 
 function resetPadChase() {
   padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  // Where the camera is held: back to the view along the wave, or off one to
+  // straight behind the board as it heads now. Then held there.
+  if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: true });
   padCamVel.orbit = 0;
   padCamVel.climb = 0;
   padCamVel.zoom = 0;
@@ -4102,12 +4821,13 @@ function chaseOrbit() {
 
 // The pose the speed blend has right now, so the pad takes over without a jump.
 function padChaseFromBlend() {
-  const kmh = speed * speedConversion;
+  const kmh = rideKmh();
   const t = chaseSpeedBlend(kmh, chaseSettings);
   const mix = (a, b) => a + (b - a) * t;
+  const surf = (a, b) => a + (b - a) * surfRide.cam;
   return {
-    behindM: mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM),
-    heightM: mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM),
+    behindM: surf(mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM), SURF_CAM.behindM),
+    heightM: surf(mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM), SURF_CAM.heightM),
     orbit: 0
   };
 }
@@ -4174,8 +4894,10 @@ function stepPadCamera(dt, list) {
 // tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
 // at any height.
 function padChaseSettings() {
-  const { behindM, heightM } = padChase;
-  const toBoard = Math.atan2(heightM, Math.max(0.1, behindM)) * 180 / Math.PI;
+  const behindM = padChase.behindM * surfRide.near;
+  const heightM = padChase.heightM + surfRide.over;
+  // The water under the eye may have pushed it higher still (stepSea).
+  const toBoard = Math.atan2(heightM + sea.pushedM, Math.max(0.1, behindM)) * 180 / Math.PI;
   const [lo, hi] = CHASE_LIMITS.lookDownDeg;
   const look = Math.max(lo, Math.min(hi, toBoard - PAD_BOARD_BELOW_DEG));
   return {
@@ -4190,20 +4912,20 @@ function padChaseSettings() {
 // lean rate; easing off decays toward the target the way a released key does.
 function approachBank(dt, target) {
   const capped = Math.max(-BANK_ANGLE_MAX, Math.min(BANK_ANGLE_MAX, target));
-  if (capped !== 0 && bankAngleDeg !== 0 && Math.sign(capped) !== Math.sign(bankAngleDeg)) {
+  if (capped !== 0 && leanAimDeg !== 0 && Math.sign(capped) !== Math.sign(leanAimDeg)) {
     dt = swingThroughFlat(dt);
     if (dt <= 0) return;
   }
-  const gap = capped - bankAngleDeg;
-  const increasing = Math.abs(capped) > Math.abs(bankAngleDeg) + 0.05;
+  const gap = capped - leanAimDeg;
+  const increasing = Math.abs(capped) > Math.abs(leanAimDeg) + 0.05;
   if (increasing && gap !== 0) {
-    const rate = leanRateNow(Math.abs(bankAngleDeg), dt);
-    bankAngleDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
+    const rate = leanRateNow(Math.abs(leanAimDeg), dt);
+    leanAimDeg += Math.sign(gap) * Math.min(Math.abs(gap), rate * dt);
   } else {
     unleanToward(dt, capped);
-    if (Math.abs(bankAngleDeg - capped) < 0.05) bankAngleDeg = capped;
+    if (Math.abs(leanAimDeg - capped) < 0.05) leanAimDeg = capped;
   }
-  if (Math.abs(bankAngleDeg) < 0.05 && Math.abs(capped) < 0.05) bankAngleDeg = 0;
+  if (Math.abs(leanAimDeg) < 0.05 && Math.abs(capped) < 0.05) leanAimDeg = 0;
 }
 
 // What the rider is asking the lean to do. The last bit of stick travel
@@ -4233,16 +4955,16 @@ function updateBankAngle(dt, stick, railDown) {
     // commitment for the next turn, even if it went down on the old side.
     noteRailSideChange(railState);
     leanCarryDps = 0;
-    if (Math.abs(bankAngleDeg) < 0.5) {
-      bankAngleDeg = 0;
+    if (Math.abs(leanAimDeg) < 0.5) {
+      leanAimDeg = 0;
     } else {
       unleanToward(dt, 0);
-      if (Math.abs(bankAngleDeg) < 0.05) bankAngleDeg = 0;
+      if (Math.abs(leanAimDeg) < 0.05) leanAimDeg = 0;
     }
     return;
   }
 
-  if (bankAngleDeg !== 0 && Math.sign(bankAngleDeg) !== cmd.sign) {
+  if (leanAimDeg !== 0 && Math.sign(leanAimDeg) !== cmd.sign) {
     // A press before the board crosses 0° is already the next rail turn.
     noteRailSideChange(railState);
     dt = swingThroughFlat(dt);
@@ -4253,11 +4975,11 @@ function updateBankAngle(dt, stick, railDown) {
   const owned = stepRailTurn(railState, dt, {
     button,
     full: cmd.full,
-    bankMag: Math.abs(bankAngleDeg),
+    bankMag: Math.abs(leanAimDeg),
     duration: Number.isFinite(duration) ? duration : 1.5
   });
   if (owned != null) {
-    bankAngleDeg = cmd.sign * owned;
+    leanAimDeg = cmd.sign * owned;
     return;
   }
 
@@ -4266,7 +4988,7 @@ function updateBankAngle(dt, stick, railDown) {
     return;
   }
 
-  let currentMag = Math.abs(bankAngleDeg);
+  let currentMag = Math.abs(leanAimDeg);
   if (currentMag > BANK_ANGLE_MAX) {
     unleanToward(dt, cmd.sign * BANK_ANGLE_MAX);
     return;
@@ -4274,7 +4996,7 @@ function updateBankAngle(dt, stick, railDown) {
   const rate = leanRateNow(currentMag, dt);
   currentMag += rate * dt;
   if (currentMag > BANK_ANGLE_MAX) currentMag = BANK_ANGLE_MAX;
-  bankAngleDeg = cmd.sign * currentMag;
+  leanAimDeg = cmd.sign * currentMag;
 }
 
 // --- Turn Radius Interpolation ---
@@ -4344,6 +5066,18 @@ let oldPos  = { x: 0, y: 0 };
 
 let lapActive      = false;
 let lapStartTime   = 0;
+
+// One moment for the whole frame. The board moves by this clock, so laps are
+// timed and recorded on it, and the replay's camera, board and wake all read
+// it. performance.now() runs on while a frame is drawn, and by a different
+// amount each frame, which made a replayed board jump back and forth.
+let frameClockMs = 0;
+function rideNowMs() {
+  const now = performance.now();
+  // No frame for a while (a hidden tab): the last one is no longer "now".
+  return frameClockMs && now - frameClockMs < 250 ? frameClockMs : now;
+}
+
 let currentLapTime = 0;
 let validCrossing  = false;
 let lastCrossingTime = 0;
@@ -4394,6 +5128,7 @@ function clearTipWake() {
   hullWake = [];
   railRipple = [];
   rideOdoLast = null;
+  clearTrail(riderTrail);
   clearSpray();
   clearGhostSpray();
 }
@@ -4444,6 +5179,7 @@ function clearGhostTrails() {
   ghostRailOn = false;
   ghostOdoM = 0;
   ghostOdoLast = null;
+  clearTrail(ghostTrail);
   clearGhostSpray();
 }
 let ghostDeltaSearchIdx = 0;
@@ -4504,8 +5240,13 @@ function placePlayerAtStart() {
   const sp = currentTrack.startPosition;
   if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
     const p = trackMetersToPixel(sp.x, sp.y);
-    pos.x = p.x;
-    pos.y = p.y;
+    // Bigger waves break further out, and the rider waits for them there.
+    const at = currentTrack.geo?.origin;
+    const spot = at ? surfSpotNear(at.lat, at.lng) : null;
+    const out = spot && SWELL_WISH.heightM !== 0 ? surfOut(spot, surfWishM(spot)) : { east: 0, south: 0 };
+    const ppm = pixelsPerMeter();
+    pos.x = p.x + out.east * ppm;
+    pos.y = p.y + out.south * ppm;
     // headingDeg: 0 = +x in track meters, 90 = +y (north on track grid).
     // For geo tracks, convert to screen-space so heading matches the map rotation.
     const deg = sp.headingDeg ?? 90;
@@ -4516,8 +5257,9 @@ function placePlayerAtStart() {
     );
     heading = Math.atan2(ahead.y - p.y, ahead.x - p.x);
   } else {
-    pos.x = (canvas.width / 2) - 4;
-    pos.y = canvas.height - 150;
+    // A course on the map without a start: below its middle.
+    pos.x = geoCanvasTransform ? 0 : (canvas.width / 2) - 4;
+    pos.y = geoCanvasTransform ? 40 * WORLD_PX_PER_M : canvas.height - 150;
     heading = -Math.PI / 2; // Point upward (-90 degrees)
   }
   prevPos.x = pos.x;
@@ -4567,7 +5309,7 @@ function overviewMeters() {
 }
 
 function followTargetScale() {
-  const meters = overviewMeters();
+  const meters = overviewMeters() || (isChaseZoom() ? 0 : RACE_VIEW_METERS);
   const ppm = pixelsPerMeter();
   if (!meters || !ppm || !canvas.width || !canvas.height) return padViewZoom;
   const view = Math.min(canvas.width, canvas.height);
@@ -4590,13 +5332,14 @@ function nextZoomHint() {
 }
 
 const CHASE_CAMERA_KEY = 'efoil_chase_camera';
+const CHASE_START = ON_PHONE ? CHASE_PHONE : CHASE_DEFAULTS;
 let chaseSettings = loadChaseSettings();
 
 function loadChaseSettings() {
   try {
-    return clampChaseSettings(JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null'));
+    return clampChaseSettings(JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null'), CHASE_START);
   } catch {
-    return clampChaseSettings(null);
+    return clampChaseSettings(null, CHASE_START);
   }
 }
 
@@ -4607,7 +5350,7 @@ function setChaseSettings(next) {
   if ('fastKmh' in next && !('slowKmh' in next) && merged.fastKmh < merged.slowKmh + 1) {
     merged.slowKmh = Math.max(CHASE_LIMITS.kmh[0], merged.fastKmh - 1);
   }
-  chaseSettings = clampChaseSettings(merged);
+  chaseSettings = clampChaseSettings(merged, CHASE_START);
   // Editing the camera panel hands chase back to those settings.
   padChase = null;
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
@@ -4615,11 +5358,11 @@ function setChaseSettings(next) {
 
 function currentChasePose() {
   const replay = ghostReplaySample;
-  const kmh = replay ? replay.speedKmh : speed * speedConversion;
+  const kmh = replay ? replay.speedKmh : rideKmh();
   const liftM = replay ? replay.liftM : shownBoardLiftM;
   return chaseFraming(
     kmh,
-    pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M,
+    pixelsPerMeter(),
     padChase ? padChaseSettings() : chaseSettings,
     liftM
   );
@@ -4636,12 +5379,38 @@ function syncCameraPanel() {
       button, row, panel,
       get: () => chaseSettings,
       set: setChaseSettings,
-      defaults: CHASE_DEFAULTS,
+      defaults: CHASE_START,
       firstPerson: CHASE_FIRST_PERSON,
       limits: CHASE_LIMITS
     });
   }
   cameraPanel.setVisible(isChaseZoom() && !atlas.open && !document.body.classList.contains('pro-open'));
+}
+
+// On a breaking wave the camera comes in low behind the board and looks
+// down the line, so it fits in the tube.
+const SURF_CAM = Object.freeze({ heightM: 1.35, behindM: 5.2, lookDownDeg: 8 });
+const SURF_CAM_DEEP_M = 3.3;
+function surfPose(pose) {
+  const k = padChase || ghostReplaySample ? 0 : surfRide.cam;
+  if (!(k > 0.001)) return pose;
+  const c = { ...SURF_CAM, behindM: SURF_CAM.behindM + (SURF_CAM_DEEP_M - SURF_CAM.behindM) * surfRide.deep };
+  c.behindM *= surfRide.near;
+  if (surfRide.over + sea.pushedM > 0) {
+    // Tilted down as much as the board drops in the view.
+    const down = h => Math.atan2(h, c.behindM) * 180 / Math.PI;
+    c.lookDownDeg += down(c.heightM + surfRide.over + sea.pushedM) - down(c.heightM);
+    c.heightM += surfRide.over;
+  }
+  const near = chaseFraming(0, pixelsPerMeter(), {
+    slowKmh: 10, fastKmh: 45, slowHeightM: c.heightM, slowBehindM: c.behindM, slowLookDownDeg: c.lookDownDeg,
+    fastHeightM: c.heightM, fastBehindM: c.behindM, fastLookDownDeg: c.lookDownDeg
+  }, shownBoardLiftM);
+  const mix = (a, b) => a + (b - a) * k;
+  return {
+    ...pose, pitch: mix(pose.pitch, near.pitch), distance: mix(pose.distance, near.distance),
+    ahead: mix(pose.ahead, near.ahead), behindM: mix(pose.behindM, near.behindM)
+  };
 }
 
 // 0 with the eye on the board, 1 once it is 15 m or more behind. A close
@@ -4699,8 +5468,9 @@ function resetFollowCamera() {
     followCam.ty = pos.y * (1 - s);
   }
   viewPitch = isChaseZoom() ? pose.pitch : 0;
-  viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1) / Math.max(s, 1e-4);
+  viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1, canvas.width) / Math.max(s, 1e-4);
   viewBearing = isChaseZoom() ? heading : FLAT_BEARING;
+  dropSurfHold();
   resetHeadTilt();
 }
 
@@ -4734,21 +5504,23 @@ function updateFollowCamera(dt) {
   let tx;
   let ty;
   let tau = isOverviewZoom() ? OVERVIEW_CENTER_TAU : FOLLOW_TAU;
-  const pose = currentChasePose();
+  const pose = surfPose(currentChasePose());
   const chasing = isChaseZoom();
   const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
-  const flatD = focalLength(h) / Math.max(s, 1e-4);
+  const flatD = focalLength(h, canvas.width) / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
   if (!(viewDistance > 1)) viewDistance = targetDist;
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
   const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
-  const orbitHd = hd + (focus ? 0 : chaseOrbit());
+  const orbitHd = focus ? hd : chaseBearing(hd);
+  // How far round from straight behind the board the camera sits.
+  const round = surfHold.k > 0 && !replay ? angleDelta(hd, viewBearing) : chaseOrbit();
   viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
   // The horizon tilts with the lean from behind. Swung round to the side
   // or the front it fades out, since the lean is no longer across the view.
-  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(chaseOrbit())) : 0;
+  const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(round)) : 0;
   stepHeadTilt(dt, tiltShare, replay ? replay.leanDeg : bankAngleDeg);
   if (isChaseZoom()) {
     const dir = focus ? hd : chaseLookDir(pose, orbitHd);
@@ -4756,7 +5528,7 @@ function updateFollowCamera(dt) {
     // stays the chosen distance behind the board while a speed change eases
     // in. Aiming at the target pushed a first-person eye metres ahead of
     // the board until the tilt caught up.
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     const ahead = focus
       ? pose.ahead
       : Math.max(0, viewDistance * Math.sin(viewPitch) - pose.behindM * ppm);
@@ -4768,7 +5540,7 @@ function updateFollowCamera(dt) {
     // The follow lag trails the camera behind the board. Swung round to the
     // side or the front that trail would slide the board off the screen, so
     // the camera holds on tighter the further it is from straight behind.
-    const fromBehind = Math.max(0.04, Math.cos(chaseOrbit()));
+    const fromBehind = Math.max(0.04, Math.cos(round));
     tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose)) * fromBehind;
     if (focus) introCamReturning = true;
   } else if (focus) {
@@ -4814,33 +5586,76 @@ function updateFollowCamera(dt) {
 
 }
 
+// Lines drawn in world pixels keep their width on screen from race zoom out.
+// Chase, and zooming in past race zoom, let them grow.
 function worldMarkerScale() {
-  const s = followCam.scale || 1;
-  return s < 0.995 ? 1 / s : 1;
+  const race = Math.min(canvas.width, canvas.height) / (RACE_VIEW_METERS * pixelsPerMeter());
+  return 1 / Math.min(followCam.scale || 1, Math.max(1, race || 1));
 }
 
+const cameraKey = { cam: null };
 function viewCamera(overrides) {
   const s = overrides?.scale ?? followCam.scale ?? 1;
   const tx = overrides?.tx ?? followCam.tx;
   const ty = overrides?.ty ?? followCam.ty;
   const w = canvas.width || 1;
   const h = canvas.height || 1;
-  const pitch = overrides?.pitch ?? viewPitch;
-  const bearing = overrides?.bearing ?? viewBearing;
+  let pitch = overrides?.pitch ?? viewPitch;
+  let bearing = overrides?.bearing ?? viewBearing;
+  const turn = !overrides && pitch >= 0.6 && (gazeRad || gazeSideRad || eyePushM);
   const pitched = !isFlatView(pitch, bearing);
   let distance = overrides?.distance;
   if (!(distance > 0) && pitched && viewDistance > 1) distance = viewDistance;
-  return makeCamera({
-    lx: (w / 2 - tx) / s,
-    ly: (h / 2 - ty) / s,
+  const roll = overrides?.roll ?? (pitched ? headTilt.deg * Math.PI / 180 : 0);
+  // Every projected point asks for the camera, thousands of times a frame,
+  // and it moves once. Nobody may write to the camera they get.
+  const lift = sea.up > 0 ? sea.liftPx : 0;
+  // Turned about the eye itself, so only the look changes, not the place.
+  let slideX = 0;
+  let slideY = 0;
+  if (turn && distance > 1) {
+    const high = distance * Math.cos(pitch);
+    const to = Math.max(0.3, Math.min(Math.max(pitch, GAZE_MOST_PITCH), pitch - gazeRad));
+    const was = high * Math.tan(pitch);
+    const now = high * Math.tan(to);
+    const b = bearing + gazeSideRad;
+    const push = sea.surf ? eyePushM * sea.ppm : 0;
+    slideX = Math.cos(b) * now - Math.cos(bearing) * was + (push ? sea.surf.place.dx * push : 0);
+    slideY = Math.sin(b) * now - Math.sin(bearing) * was + (push ? sea.surf.place.dy * push : 0);
+    distance = high / Math.cos(to);
+    pitch = to;
+    bearing = b;
+  }
+  const up = sea.swell ? sea.up : 0;
+  const surf = sea.surf;
+  const k = cameraKey;
+  if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
+    k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll &&
+    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
+  Object.assign(k, { slideX, slideY, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, up, swell: sea.swell, surf });
+  k.cam = makeCamera({
+    lx: (w / 2 - tx) / s + slideX,
+    ly: (h / 2 - ty) / s + slideY,
     scale: s,
     pitch,
     bearing,
     viewW: w,
     viewH: h,
     distance,
-    roll: overrides?.roll ?? (pitched ? headTilt.deg * Math.PI / 180 : 0)
+    roll,
+    lift
   });
+  if (up > 0) {
+    // The height the ground shader draws there (swellLift).
+    const { eyeX, eyeY } = k.cam;
+    const { swell, ppm } = sea;
+    k.cam.sea = (x, y) => {
+      const h = swell.heightAt(x, y, sea.time);
+      const hit = surf ? surfAt(surf.place, surf.waves, x, y, surfHit) : null;
+      return (h ? h * up * ppm * reachFade(Math.hypot(x - eyeX, y - eyeY) / ppm) : 0) + (hit ? hit.h * ppm : 0);
+    };
+  }
+  return k.cam;
 }
 
 /** 1 on a top-down view, 0 once the chase tilt has arrived. */
@@ -4940,7 +5755,7 @@ function drawZoomHint() {
   if (now < zoomHintUntil) {
     ctx.globalAlpha *= Math.min(1, (zoomHintUntil - now) / 400);
     ctx.fillStyle = '#fff';
-    ctx.fillText(`${zoomStopTitle(zoomStopIndex)}  (Z)`, canvas.width / 2, 196);
+    ctx.fillText(zoomStopTitle(zoomStopIndex) + (ON_PHONE ? '' : '  (Z)'), canvas.width / 2, 196);
   }
   ctx.restore();
 }
@@ -4973,6 +5788,7 @@ function recordGhostData(timeSec) {
     leanDeg: Math.round(bankAngleDeg * 10) / 10,
     liftM: Math.round(shownBoardLiftM * 1000) / 1000,
     rideM: Math.round(rideHeightM * 1000) / 1000,
+    pitchDeg: Math.round(boardPitchRad * 1800 / Math.PI) / 10,
     power: ridePowerPct()
   });
 }
@@ -5073,6 +5889,7 @@ function getGhostPosition(t, ghostData) {
         leanDeg: lerpRecorded(prev.leanDeg, next.leanDeg, ratio),
         liftM: lerpRecorded(prev.liftM, next.liftM, ratio),
         rideM: lerpRecorded(prev.rideM, next.rideM, ratio),
+        pitchDeg: lerpRecorded(prev.pitchDeg, next.pitchDeg, ratio),
         power: lerpRecorded(prev.power, next.power, ratio)
       };
     }
@@ -5232,7 +6049,7 @@ function toggleGhostReplay() {
 }
 
 function ghostNowMs() {
-  return (rideSimPaused && rideSimPauseAt) ? rideSimPauseAt : performance.now();
+  return (rideSimPaused && rideSimPauseAt) ? rideSimPauseAt : rideNowMs();
 }
 
 function ghostDurationSec() {
@@ -5287,7 +6104,7 @@ function seekGhostTo(sec, { play } = {}) {
   if (lapActive && lapStartTime) {
     ghostRaceOffsetSec = t - (now - lapStartTime) / 1000;
   } else {
-    ghostPreviewStart = now || performance.now();
+    ghostPreviewStart = now;
     if (play != null) ghostPlaying = !!play;
   }
 }
@@ -5304,7 +6121,7 @@ function startGhostPreview() {
   ghostScrubbing = false;
   ghostScrubPointerId = null;
   ghostPlaying = true;
-  ghostPreviewStart = performance.now();
+  ghostPreviewStart = rideNowMs();
   clearGhostTrails();
   syncGhostTimelineUi();
 }
@@ -5347,7 +6164,7 @@ function drawGhostFrame() {
     if (!tracing) return;
     const ghostStance = foilStance(ghostLift, ghostRoll, world.rideM);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     if (ghostOdoLast) ghostOdoM += Math.hypot(ghostX - ghostOdoLast.x, ghostY - ghostOdoLast.y) / ppm;
     ghostOdoLast = { x: ghostX, y: ghostY };
     ghostWakeTrail.push(ghostCut);
@@ -5407,9 +6224,10 @@ function ghostFrameWorld(frame) {
     heading: ghostFrameHeadingToScreen(frame),
     speedKmh: Number.isFinite(speedKmh) ? speedKmh : 0,
     liftM,
-    rideM: Number.isFinite(rideM) && frame.rideM != null ? rideM : RIDE_NOMINAL_M,
+    rideM: Number.isFinite(rideM) && frame.rideM != null ? rideM : assumedRideM(leanDeg || 0),
     leanDeg: Number.isFinite(leanDeg) ? leanDeg : 0,
     roll: Number.isFinite(leanDeg) ? leanDeg * Math.PI / 180 : 0,
+    pitchDeg: frame.pitchDeg != null && Number.isFinite(Number(frame.pitchDeg)) ? Number(frame.pitchDeg) : undefined,
     power: Number.isFinite(power) ? power : undefined
   };
 }
@@ -5539,7 +6357,7 @@ function startLap(){
   const playhead = (ghostPreviewStart || ghostUserSeeked)
     ? ghostPlaybackTimeSec()
     : 0;
-  lapStartTime = performance.now();
+  lapStartTime = rideNowMs();
   currentLapTime = 0;
   lapActive = true;
   ghostRaceOffsetSec = 0;
@@ -5607,7 +6425,7 @@ function calculateAvgSpeed(distance, time) {
 
 function completeLap() {
     // Calculate the final lap time based on the current time
-    const rawSec = (performance.now() - lapStartTime) / 1000;
+    const rawSec = (rideNowMs() - lapStartTime) / 1000;
     currentLapTime = rawSec;
     
     if (collidedThisLap) {
@@ -5661,7 +6479,7 @@ function completeLap() {
       ghostClockOrigin = Math.max(0, ghostRaceOffsetSec);
       ghostSeekSec = ghostClockOrigin;
       ghostPlaying = false;
-      ghostPreviewStart = performance.now();
+      ghostPreviewStart = rideNowMs();
     } else {
       resetGhostTimeline();
     }
@@ -6014,7 +6832,7 @@ const BOARD_HIT_ALONG = 7;
 const BOARD_HIT_ACROSS = 3;
 
 function boardHitsBuoy(b) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const reachM = b.turnIndex != null ? 4.5 : MARKER_BUOY_RADIUS_M + 3;
   if (Math.hypot(b.x - pos.x, b.y - pos.y) > reachM * ppm) return false;
   const stance = foilStance(shownBoardLiftM, bankAngleDeg * Math.PI / 180, rideHeightM);
@@ -6085,12 +6903,12 @@ function updateThrottleQueue(st, dt) {
 // --- APEX DETECTION ---
 function apexZonePx(buoy) {
   const ppm = pixelsPerMeter();
-  // Designer values (~20–40) are leftover canvas pixels at the 4 px/m scale.
+  // Designer values (~20–40) are canvas pixels at 4 to a metre.
   // Larger numbers are treated as meters. Floor is APEX_ZONE_M either way.
   let radiusM = APEX_ZONE_M;
   if (typeof buoy.apexRadius === "number" && buoy.apexRadius > 0) {
     const authoredM = buoy.apexRadius > 15
-      ? buoy.apexRadius / SPEED_CALIBRATION_PX_PER_M
+      ? buoy.apexRadius / WORLD_PX_PER_M
       : buoy.apexRadius;
     radiusM = Math.max(APEX_ZONE_M, authoredM);
   }
@@ -6108,7 +6926,7 @@ function checkBuoyApexes(dt) {
     const zonePx = apexZonePx(b);
 
     if (dist > zonePx) {
-      st.previousDistance = null;
+      st.enteredAt = null;
       st.approached = false;
       st.minDistance = Infinity;
       st.throttleQueue = [];
@@ -6119,19 +6937,10 @@ function checkBuoyApexes(dt) {
     if (dist < st.minDistance) st.minDistance = dist;
     updateThrottleQueue(st, dt);
 
-    if (st.previousDistance == null) {
-      st.previousDistance = dist;
-      return;
-    }
-
-    if (dist + APEX_RECEDING_EPS_PX < st.previousDistance) {
-      st.approached = true;
-    }
-
-    const receding = dist > st.previousDistance + APEX_RECEDING_EPS_PX;
-    st.previousDistance = dist;
-
-    if (!st.approached || !receding) return;
+    if (st.enteredAt == null) st.enteredAt = dist;
+    const stepPx = APEX_STEP_M * ppm;
+    if (dist < st.enteredAt - stepPx) st.approached = true;
+    if (!st.approached || dist < st.minDistance + stepPx) return;
 
     st.apexReached = true;
     st.apexSpeed = speed * speedConversion;
@@ -6163,6 +6972,19 @@ function handleApexCommentary(buoy, st, ppm) {
 
 // --- Update Function ---
 function update(dt){
+  updateRide(dt);
+  stepCraftPose(dt);
+}
+
+// The motor holds the speed its trigger asks for, and eases in and out of its
+// work around it: all or nothing would shove the board over every crest.
+const SURF_MOTOR_BAND_KMH = 5.4;
+function surfThrust(want, drag) {
+  const off = (want - speed) * speedConversion / SURF_MOTOR_BAND_KMH;
+  return off > 0 ? drag + activeRider.accelRate * Math.min(1, off) : drag * Math.max(0, 1 + off);
+}
+
+function updateRide(dt) {
   // Replay watches the loaded lap. The rider's board stays where it is
   // so turning Replay off puts the camera back on it.
   if (ghostReplay && !lapActive) {
@@ -6188,27 +7010,55 @@ function update(dt){
   // prop gives no thrust, and a touchdown scrubs speed.
   const top = activeRider.maxSpeed * rideSpeedScale;
   const thrust = propBreachS <= 0;
-  if (pad.connected && !keys['ArrowUp'] && !keys['ArrowDown']) {
-    const target = pad.throttle * top;
-    if (speed < target) { if (thrust) speed = Math.min(target, speed + activeRider.accelRate * dt); }
-    else if (speed > target) speed = Math.max(target, speed - activeRider.decelRate * dt);
+  // Down the face of a wave the board gains speed, up the back it loses it.
+  // Not in a timed lap, or the leaderboard would depend on the waves.
+  const swellPush = lapActive || speed * speedConversion < 1 ? 0
+    : slopePush(seaSlope(pos.x, pos.y, heading)) / speedConversion;
+  const surf = lapActive ? null : stepSurfRide(dt);
+  const flying = waveRide.busy();
+  if (flying) {
+    // Nothing the motor does counts until it is back on the water.
+  } else if (surf) {
+    // The motor works up to the speed its trigger asks for. Everything else
+    // is the slope of the wave and the drag, so a wave carries the board
+    // with the motor off.
+    const power = keys['ArrowUp'] ? 1 : pad.connected ? pad.throttle : 0;
+    const ms = speed * speedConversion / 3.6;
+    const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+    const drag = (1 - foil) * (0.35 + 0.09 * ms * ms) + foil * (0.32 + 0.0058 * ms * ms)
+      + surf.foam * 2.2 + Math.max(0, ms - 15 * Math.max(1, sea.surf.place.slow)) * 0.6;
+    speed += (surf.push - Math.min(drag, ms * 4)) * 3.6 / speedConversion * dt;
+    if (power > 0 && thrust) speed += surfThrust(power * top, drag * 3.6 / speedConversion) * dt;
+    if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
+  } else if (pad.connected && !keys['ArrowUp'] && !keys['ArrowDown']) {
+    // Holding the trigger holds the power, so a slope moves the speed it holds.
+    const target = pad.throttle > 0 ? Math.max(0, pad.throttle * top + swellPush * SWELL_HOLD_S) : 0;
+    if (speed < target) { if (thrust) speed = Math.min(target, speed + Math.max(0, activeRider.accelRate + swellPush) * dt); }
+    else if (speed > target) speed = Math.max(target, speed - Math.max(0, activeRider.decelRate - swellPush) * dt);
   } else {
     if (keys['ArrowUp'] && thrust) speed += activeRider.accelRate * dt;
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
+    speed += swellPush * dt;
   }
-  if (!thrust) speed -= activeRider.decelRate * 0.5 * dt;
-  if (rideTouchS > 0) speed -= RIDE_TOUCH_DECEL_KMHS / speedConversion * dt;
+  if (!thrust && !flying) speed -= activeRider.decelRate * 0.5 * dt;
+  if (riderHull.dipM > 0.004) {
+    speed -= RIDE_TOUCH_DECEL_KMHS * Math.min(1, riderHull.dipM / RIDE_TOUCH_FULL_M) / speedConversion * dt;
+  }
   // Over the top speed (it fell as the board dropped) eases back down.
-  if (speed > top) speed = Math.max(top, speed - activeRider.decelRate * dt);
+  const most = surf ? Infinity : top + Math.max(0, swellPush) * SWELL_HOLD_S;
+  if (speed > most && !flying) speed = Math.max(most, speed - activeRider.decelRate * dt);
   speed = Math.max(0, speed);
-  stepBoardLift(dt);
+  if (!flying) stepBoardLift(dt);
 
   updateBankAngle(dt, pad.steerOn ? pad.steer : null, pad.rail || !!keys.Shift);
-  stepRideHeight(dt);
-  stepBoardPitch(dt);
-  speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+  followLean(dt);
+  if (!flying) {
+    stepRideHeight(dt);
+    stepBoardPitch(dt);
+    speed = stepRailDrag(railDrag, dt, Math.abs(bankAngleDeg), speed);
+  }
 
-  const speedKmh = speed * speedConversion;
+  let speedKmh = speed * speedConversion;
   // The turn table already saturates at 50°. Extra lean past 55° scales the
   // whole yaw, so a full rail is a 20% tighter path and still follows speed.
   const absBank = Math.abs(bankAngleDeg);
@@ -6217,9 +7067,15 @@ function update(dt){
   const steerRad = steerDeg * Math.PI / 180;
   const railScale = railRadiusScale(absBank);
   const turnFactor = Math.sign(bankAngleDeg) * (steerRad * turnGain) * ((1 / radius) + lowFactor) / railScale;
-  heading += turnFactor * dt;
-
-  advancePositionBySpeed(speedKmh, dt);
+  if (flying) {
+    flyBoard(dt);
+  } else {
+    heading += turnFactor * dt;
+    if (!stepOnWater(dt)) {
+      advancePositionBySpeed(speedKmh, dt);
+    }
+  }
+  speedKmh = speed * speedConversion;
   updateFollowCamera(dt);
 
   updateRideMeter(speedKmh);
@@ -6259,7 +7115,7 @@ function update(dt){
     checkBuoyCollisions();
     checkBuoyApexes(dt);
 
-    const rawSec = (performance.now() - lapStartTime) / 1000;
+    const rawSec = (rideNowMs() - lapStartTime) / 1000;
     // Update currentLapTime continuously during active lap
     currentLapTime = rawSec;
     recordGhostData(rawSec);
@@ -6409,7 +7265,8 @@ function drawWake(){
   }
   // Flying, the mast leaves a slim line; down on the water the hull leaves
   // a broader, softer wash.
-  if (wakeTrail.length >= 2) {
+  // The mast's V is on the water itself (chaseTrail.js), so no line there.
+  if (wakeTrail.length >= 2 && !simWaves) {
     const origin = wakeOrigin();
     const wash = (p, alpha) => {
       // With the sim the foam is the wash, so only the flying hairline stays.
@@ -6437,7 +7294,7 @@ function drawWake(){
   drawSprayMarks(spray, '255,255,255');
 
   // Draw ghost wake during active laps or free preview
-  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2) {
+  if ((lapActive || ghostPreviewStart) && ghostWakeTrail.length >= 2 && !(ghostReplay && simWaves)) {
     for (let i = 1; i < ghostWakeTrail.length; i++){
       const t = i / ghostWakeTrail.length;
       const alpha = WAKE_LINE_ALPHA * t;
@@ -6475,21 +7332,55 @@ function drawWake(){
 }
 
 // A mast droplet lands as a small ring on the water. It fades out over
-// SPLASH_LIFE_S.
+// SPLASH_LIFE_S. In a hard carve thousands are alive at once, so the ground
+// renderer draws them as GPU points (chaseRings.js). ?rings=2d strokes them
+// on the canvas as before, for comparison, and so does a browser without
+// the renderer.
+const RINGS_2D = new URLSearchParams(location.search).get('rings') === '2d';
+
+function sprayRings() {
+  if (RINGS_2D || SKIP_WAKE) return null;
+  // The rings come and go with the rider they belong to.
+  const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
+  if (!(alpha > 0.001)) return null;
+  return {
+    sets: [{ marks: spray.marks, ghost: false }, { marks: ghostSpray.marks, ghost: !ghostReplay }],
+    ppm: pixelsPerMeter(),
+    lifeS: SPLASH_LIFE_S,
+    alpha,
+    ghostRgb: [1, 136 / 255, 1]
+  };
+}
+
+// The long V behind the board and the ghost (chaseTrail.js).
+const riderTrail = createTrail();
+const ghostTrail = createTrail();
+
+function foilWakes() {
+  if (SKIP_WAKE) return null;
+  const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
+  if (!(alpha > 0.001)) return null;
+  const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
+  return {
+    list: ghostShown ? [riderTrail, ghostTrail] : [riderTrail],
+    ppm: pixelsPerMeter(),
+    alpha
+  };
+}
+
 function drawSprayMarks(cloud, rgb) {
+  if (groundRenderer && !RINGS_2D) return;
   const marks = cloud?.marks;
   if (!marks || !marks.length) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const own = !wakeBatching;
   if (own) beginWakeBatch();
-  for (let i = 0; i < marks.length; i++) {
-    const m = marks[i];
+  for (const m of marks) {
     const fade = 1 - m.age / SPLASH_LIFE_S;
     if (fade <= 0) continue;
     const p = projectWorld(m.x, m.y);
     if (!p) continue;
-    const metres = 0.07 + 0.2 * m.age;
-    const rad = metres * ppm * perspectiveFactor(p.depth) * 0.45;
+    const rad = (0.07 + 0.2 * m.age) * ppm * perspectiveFactor(p.depth) * 0.45;
     if (rad < 0.7) continue;
     setWakeInk(rgb, 0.5 * fade);
     strokeWakeRing(p.x, p.y, rad);
@@ -6550,8 +7441,9 @@ function drawBuoyDot(x, y, isTurn, passSide) {
   const paint = isTurn
     ? turnBuoyPaint(currentTrack.buoyColorScheme, passSide)
     : { fill: MARKER_BUOY_FILL, stroke: '#fff' };
-  const r = isTurn ? 8 : 4;
-  const ring = isTurn ? 2 : 1.5;
+  const ppm = pixelsPerMeter();
+  const r = (isTurn ? 1.25 : 0.75) * ppm;
+  const ring = (isTurn ? 0.4 : 0.3) * ppm;
   // The buoy is a disc in the ground plane, so it grows and flattens with
   // the same perspective as the surface. Far out it holds a few pixels so
   // the course stays readable. The number above it stays a screen marker.
@@ -6596,7 +7488,7 @@ function drawBuoyMark(x, y, isTurn, passSide) {
 
 function drawBuoyNumber(b) {
   const label = buoyLabel(b);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const p = projectHeight(viewCamera(), b.x, b.y, (1.5 + 0.35) * ppm);
   if (!p) return;
   ctx.save();
@@ -6629,7 +7521,7 @@ function drawChaseBuoyLayer(items) {
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
-  drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter());
 }
 
 function drawOneBuoy(b) {
@@ -6697,7 +7589,7 @@ function drawTrack(intro) {
 
   drawChaseBuoyLayer(buoys.map(b => ({ b, alpha: 1 })));
   orderedBuoys(buoys).forEach(b => drawOneBuoy(b));
-  drawTimingLines();
+  if (!sea.surf) drawTimingLines();
 }
 
 // The lap list is DOM now (renderLapList). This keeps the per-frame ghost
@@ -6761,27 +7653,37 @@ const BOARD_HALF_BEAM_REAL_M = 0.30;
 const RAIL_CLEARANCE_REAL_M = 0.07;
 const MAST_M = MAST_REAL_M;
 
-function smoothMin(a, b, k) {
-  const h = Math.max(k - Math.abs(a - b), 0) / k;
-  return Math.min(a, b) - h * h * k / 4;
+// The deck height that keeps the low rail clear at a lean, and in a rail turn
+// the height with the rail riding on the water.
+function leanFloorM(absDeg) {
+  return absDeg > BANK_ANGLE_MAX
+    ? MAST_REAL_M - railWingDepthM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M)
+    : railFloorM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
 }
 
-// How deep the wing rides, in real metres, at a lean. Flying level the deck
-// is BOARD_LIFT_M above the water. Leaning tips the low rail towards the
-// water, so past about 43° the rider brings the board higher on the mast,
-// keeping the rail RAIL_CLEARANCE_REAL_M clear. The wing and the motor pod,
-// 10 cm above it, stay under; only at the full 55° does the high wing tip
-// just break the surface. A rail turn past that eases the clearance to
-// nothing at 60°. From there the rail is the pivot and the wing rises.
+// How much the rail, not the wing, sets the height: 0 at 55°, 1 from 60°.
+function railPivot(absDeg) {
+  return smoothstep01((absDeg - BANK_ANGLE_MAX) / (RAIL_TOUCH_DEG - BANK_ANGLE_MAX));
+}
+
+// A lap or a log with no recorded height flies the nominal, eased up where
+// the lean needs it.
+function assumedRideM(leanDeg) {
+  const floor = leanFloorM(Math.min(Math.abs(leanDeg), BANK_ANGLE_MAX));
+  const k = 0.1;
+  const h = Math.max(k - Math.abs(RIDE_NOMINAL_M - floor), 0) / k;
+  return Math.max(RIDE_NOMINAL_M, floor) + h * h * k / 4;
+}
+
+// How deep the wing rides, in real metres, at a lean. The ride height
+// (rideHeight.js) already keeps the low rail clear, softly, and lets it dip
+// into the water after a hard switch. Past 55° the rail is the pivot: its
+// clearance eases to nothing at 60°, and from there the wing rises.
 function wingDepthRealM(rollRad, rideM = BOARD_LIFT_M) {
-  const a = Math.abs(rollRad);
-  const deg = a * 180 / Math.PI;
-  if (deg > BANK_ANGLE_MAX) {
-    return railWingDepthM(deg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M, RAIL_CLEARANCE_REAL_M);
-  }
+  const deg = Math.abs(rollRad) * 180 / Math.PI;
   const level = MAST_REAL_M - rideM;
-  const rail = MAST_REAL_M * Math.cos(a) - BOARD_HALF_BEAM_REAL_M * Math.sin(a) - RAIL_CLEARANCE_REAL_M;
-  return smoothMin(level, rail, 0.04);
+  const u = railPivot(deg);
+  return u > 0 ? level + (MAST_REAL_M - leanFloorM(deg) - level) * u : level;
 }
 
 // The wing is the pivot and `pos` is where it runs. A lean swings the deck to
@@ -6827,7 +7729,7 @@ function boardMiddle(x, y, worldHeading) {
 }
 
 function offsetRight(x, y, worldHeading, meters, aheadM = 0) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   return { x: x + (fx * aheadM - fy * meters) * ppm, y: y + (fy * aheadM + fx * meters) * ppm };
@@ -6853,10 +7755,44 @@ function breachSpray(cut, stance) {
   return { x: cut.x, y: cut.y, side: Math.sign(stance.tipSideM) || 1, strength: 1 };
 }
 
-// The hull touching down at speed: a full sheet off the middle of the board.
-function touchSpray(x, y, worldHeading, leanDeg) {
-  const mid = boardMiddle(x, y, worldHeading);
-  return { x: mid.x, y: mid.y, side: Math.sign(leanDeg) || 1, gain: 1.75, spanM: RAIL_SPRAY_SPAN_M };
+// How deep a board's hull is in the water in a dip, and how far ahead of the
+// mast. A rail turn is not one.
+function boardHullDip(stance, leanDeg, liftM, pitchDeg = 0) {
+  if (!(liftM >= BOARD_LIFT_M * 0.98) || Math.abs(leanDeg) > BANK_ANGLE_MAX) return { dipM: 0, aheadM: 0 };
+  return hullDip(stance.deckM, leanDeg, pitchDeg, BOARD_HALF_BEAM_REAL_M);
+}
+
+// Follow a board's dips. The splash stays where the hull first touched.
+function stepSplash(splash, dt, hull, stance, x, y, worldHeading) {
+  splash.step(dt, hull.dipM, () => ({
+    ...offsetRight(x, y, worldHeading, stance.railSideM, hull.aheadM),
+    heading: worldHeading,
+    side: Math.sign(stance.railSideM) || 1
+  }));
+}
+
+// The sheet it throws sideways, for as long as the slap lasts.
+function splashSpray(splash) {
+  if (!splash.wet || splash.t > 0.35) return null;
+  return { x: splash.x, y: splash.y, side: splash.side, strength: splash.strength, spanM: RAIL_SPRAY_SPAN_M };
+}
+
+// Landing from the air throws it up all round.
+function landingSpray() {
+  if (airSplash.t > 0.3) return null;
+  const side = Math.floor(airSplash.t * 60) % 2 ? 1 : -1;
+  return { x: riderSplash.x, y: riderSplash.y, side, strength: airSplash.strength, spanM: RAIL_SPRAY_SPAN_M };
+}
+
+// And the wave: one hard push on the water at that spot.
+function pushSplashWave(out, splash) {
+  if (!(splash.t < SPLASH_WAVE_S)) return;
+  const k = splash.strength * Math.sin(Math.PI * Math.min(1, (splash.t + 0.05) / (SPLASH_WAVE_S + 0.05)));
+  out.push({
+    x: splash.x, y: splash.y, heading: splash.heading,
+    halfLenM: 0.8, halfBeamM: 0.35,
+    press: SPLASH_WAVE_PRESS * k, foam: SPLASH_WAVE_FOAM * k
+  });
 }
 
 // A recorded board past either extreme shows it the same way, so a chasing
@@ -6866,7 +7802,6 @@ function recordedRideSpray(world, cut, stance) {
   const h = world.rideM;
   if (!flying || !Number.isFinite(h) || Math.abs(world.leanDeg || 0) > BANK_ANGLE_MAX) return {};
   if (h > RIDE_TUNING.breachM) return { tip: breachSpray(cut, stance) };
-  if (h < RIDE_TUNING.touchM) return { rail: touchSpray(world.x, world.y, world.heading, world.leanDeg || 0) };
   return {};
 }
 
@@ -6887,17 +7822,41 @@ function wakeOrigin() {
   return offsetRight(pos.x, pos.y, heading, stance.waterSideM);
 }
 
+// What the spray has to know of a breaking wave: how high the water at the board
+// is, so drops in the air stay where they are as it climbs, and on the face how
+// that water leans, bends and runs. Null on the plain sea.
+function sprayOnWave() {
+  const s = waveRide.state;
+  if (s.mode === 'off' || !sea.surf) return null;
+  const here = seaHeight(pos.x, pos.y);
+  const at = s.mode === 'face' ? s.at : null;
+  if (!at) return { level: here, lift: 0 };
+  const p = sea.surf.place;
+  const level = at.z + swellOnlyAt(at.x, at.y);
+  const ax = boardAxes(at.f, at.n);
+  return {
+    level, lift: level - here,
+    wave: {
+      f: ax.f, r: ax.r, n: ax.u, up: at.up, bend: at.bend, x: pos.x, y: pos.y,
+      flowMs: [p.dx * p.speed + at.up[0] * at.flow, p.dy * p.speed + at.up[1] * at.flow, at.up[2] * at.flow]
+    }
+  };
+}
+
 // Lay spray where the high wing tip is out of the water, and drop it once
 // the rider has gone TIP_WAKE_FADE_M past it.
 function stepWakes(dt) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   if (rideOdoLast) rideOdoM += Math.hypot(pos.x - rideOdoLast.x, pos.y - rideOdoLast.y) / ppm;
   rideOdoLast = { x: pos.x, y: pos.y };
   rideClockS += dt;
   const rollRad = bankAngleDeg * Math.PI / 180;
   const stance = foilStance(shownBoardLiftM, rollRad, rideHeightM);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-  const speedMs = speed * speedConversion / 3.6;
+  airSplash.t += dt;
+  const quiet = offTheFlat();
+  const speedMs = quiet ? 0 : speed * speedConversion / 3.6;
+  if (quiet) stance.tipBreachM = 0;
   stepTipWake(stance, ppm);
   stepRailWake(stance, ppm);
   stepRailRipple(stance, speedMs);
@@ -6914,14 +7873,23 @@ function stepWakes(dt) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
-  // A breached prop throws water off the mast; a touchdown slaps the hull.
+  stepSplash(riderSplash, dt, riderHull, stance, pos.x, pos.y, heading);
+  // A breached prop throws water off the mast.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
+  const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
+  layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
+  const wave = sprayOnWave();
+  // The mast throws its plume on a wall too, however steep.
+  const wall = !!(wave && wave.wave);
   stepSpray(dt, {
-    x: cut.x, y: cut.y, heading, speedMs, foil, rollRad, ppm,
+    x: cut.x, y: cut.y, heading, rollRad, ppm,
+    speedMs: wall ? speed * speedConversion / 3.6 : speedMs,
+    foil: quiet && !wall ? 0 : foil,
+    ...wave,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
-    rail: railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading)
-      || (rideTouchS > 0 ? touchSpray(pos.x, pos.y, heading, bankAngleDeg) : null),
+    rail,
+    splash: landingSpray() || splashSpray(riderSplash),
     tip
   });
 }
@@ -6931,11 +7899,12 @@ function stepWakes(dt) {
 function stepReplaySpray(dt) {
   const replay = refreshGhostReplaySample();
   if (!replay) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const stance = foilStance(replay.liftM, replay.roll, replay.rideM);
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
   const extreme = recordedRideSpray(replay, cut, stance);
+  stepSplash(riderSplash, dt, boardHullDip(stance, replay.leanDeg || 0, replay.liftM, replay.pitchDeg), stance, replay.x, replay.y, replay.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(replay.x, replay.y, replay.heading, stance.tipSideM);
@@ -6945,6 +7914,11 @@ function stepReplaySpray(dt) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
+  layTrail(riderTrail, dt, {
+    x: cut.x, y: cut.y, heading: replay.heading, speedMs, ppm,
+    foil: replay.liftM / BOARD_LIFT_M,
+    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
+  });
   stepSpray(dt, {
     x: cut.x, y: cut.y,
     heading: replay.heading,
@@ -6955,7 +7929,8 @@ function stepReplaySpray(dt) {
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
-      || extreme.rail || null,
+      || null,
+    splash: splashSpray(riderSplash),
     tip: extreme.tip || tip
   });
 }
@@ -6972,11 +7947,12 @@ function stepGhostSpray(dt) {
   const frame = getGhostPosition(ghostPlaybackTimeSec(), currentGhost);
   const world = ghostFrameWorld(frame);
   if (!world) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const stance = foilStance(world.liftM, world.roll, world.rideM);
   const speedMs = (world.speedKmh || 0) / 3.6;
   const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
   const extreme = recordedRideSpray(world, cut, stance);
+  stepSplash(ghostSplash, dt, boardHullDip(stance, world.leanDeg || 0, world.liftM, world.pitchDeg), stance, world.x, world.y, world.heading);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
@@ -6987,6 +7963,11 @@ function stepGhostSpray(dt) {
     };
   }
   const tracing = lapActive || isGhostPreviewPlaying();
+  layTrail(ghostTrail, tracing ? dt : 0, {
+    x: cut.x, y: cut.y, heading: world.heading, speedMs, ppm,
+    foil: world.liftM / BOARD_LIFT_M,
+    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
+  });
   stepGhostSprayCloud(tracing ? dt : 0, {
     x: cut.x, y: cut.y,
     heading: world.heading,
@@ -6997,7 +7978,8 @@ function stepGhostSpray(dt) {
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
     rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
-      || extreme.rail || null,
+      || null,
+    splash: splashSpray(ghostSplash),
     tip: extreme.tip || tip
   });
 }
@@ -7115,7 +8097,7 @@ const KELVIN_TAN = Math.tan(19.47 * Math.PI / 180);
 const CREST_TURN = 55 * Math.PI / 180;
 function drawDisplacementWake(samples, originM, sidesOf, transverse, fadeOf = hullWakeFade) {
   if (!samples.length) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   let lastCrossing = null;
   for (const s of samples) {
     const fade = fadeOf(s);
@@ -7170,7 +8152,7 @@ function drawRailRipple() {
 // Two crossed strips (chord and thickness) give it body from any side.
 function drawMast(x, y, worldHeading, stance, color) {
   if (!(stance.deckM > 0.01)) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -7222,51 +8204,149 @@ function paintGhostBoard() {
 // a locator, not a second board: the mesh is still drawn under it.
 const LOCATOR_FROM_PX = 14;
 const LOCATOR_FULL_PX = 6;
-function drawBoardLocator(x, y, ghost) {
+// From 1 km up the board and its real wake are both thinner than a pixel. The
+// last stretch of the ridden line stands in for them, no ring (Antti, 23
+// December 2026).
+const FAR_WAKE_PX = 26;
+function drawFarWake(x, y) {
+  const cam = viewCamera();
+  const head = project(cam, x, y);
+  if (!head) return;
+  const ppm = pixelsPerMeter();
+  const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, head.depth);
+  const a = smoothUnit((3.5 - lengthPx) / 1.5);
+  if (a <= 0.01) return;
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = '#fff';
+  ctx.lineCap = 'round';
+  const alpha = ctx.globalAlpha * a;
+  let last = head;
+  let run = 0;
+  const pts = riderTrail.points;
+  for (let i = pts.length - 1; i >= 0 && run < FAR_WAKE_PX; i--) {
+    const p = project(cam, pts[i].x, pts[i].y);
+    if (!p) break;
+    const d = Math.hypot(p.x - last.x, p.y - last.y);
+    if (d < 3 && i > 0) continue;
+    const left = 1 - run / FAR_WAKE_PX;
+    ctx.globalAlpha = alpha * 0.85 * left;
+    ctx.lineWidth = 0.8 + 1.2 * left;
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    run += d;
+    last = p;
+  }
+  ctx.globalAlpha = alpha;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+// The pink ghost keeps a small ring from far off.
+function drawGhostLocator(x, y) {
   const cam = viewCamera();
   const p = project(cam, x, y);
   if (!p) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const lengthPx = BOARD_LENGTH_M * ppm * cam.f / Math.max(1, p.depth);
   const a = smoothUnit((LOCATOR_FROM_PX - lengthPx) / (LOCATOR_FROM_PX - LOCATOR_FULL_PX));
   if (a <= 0.01) return;
   ctx.save();
-  ctx.globalAlpha *= a * (ghost ? 0.7 : 1);
+  ctx.globalAlpha *= a * 0.7;
   ctx.beginPath();
   ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
   ctx.lineWidth = 2;
-  ctx.strokeStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.strokeStyle = '#ff88ff';
   ctx.stroke();
   ctx.beginPath();
   ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = ghost ? '#ff88ff' : '#fff';
+  ctx.fillStyle = '#ff88ff';
   ctx.fill();
   ctx.restore();
 }
 
 // The scanned efoil, at real size, in every view. The flat outline is only
 // the stand-in while the model loads.
+// The water's slope under a board, along world x and y. Never over 45°: on a
+// wall steeper than that the surface bends away within the board's length.
+function waterTilt(x, y, heading) {
+  if (!(sea.up > 0)) return null;
+  const a = seaSlope(x, y, heading);
+  const b = seaSlope(x, y, heading + Math.PI / 2);
+  const c = Math.cos(heading);
+  const n = Math.sin(heading);
+  const k = 1 / Math.max(1, Math.hypot(a, b));
+  return { x: (a * c - b * n) * k, y: (a * n + b * c) * k };
+}
+
+/**
+ * The rider's board as it lies in space: its axes, where its wing is, and the
+ * plane of the water it stands in, which on a wall is anything but level.
+ */
+function ownCraft(stance, x, y) {
+  const c = craftPose;
+  const off = wingOffWater(x, y);
+  // In the air and in a crash the mast hangs from the board, whatever the
+  // rider leans; on the water a board off its foil lies on its low side.
+  const thrown = waveRide.busy();
+  const low = 1 - Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
+  const wing = craftWing(c.ax, c.hang,
+    stance.wingZM - (thrown ? MAST_M * (1 - Math.cos(stance.rollRad)) * low : 0),
+    thrown ? 0 : stance.deckSideM - MAST_M * Math.sin(stance.rollRad));
+  wing[2] += off;
+  const gap = waveRide.state.at ? Math.min(waveRide.state.gap, 9) : 0;
+  const wall = !waveRide.busy() && waveRide.state.at;
+  return {
+    axes: c.ax, wingAt: wing,
+    ...(wall ? { water: { n: c.n, at: c.n.map((v, i) => -v * gap + (i === 2 ? off : 0)) } } : null),
+    // Straight down through level water is the only way it is seen through.
+    ...(wall && c.n[2] < 0.75 ? { clear: 0 } : null)
+  };
+}
+
 function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   const stance = foilStance(liftM, rollRad, rideM);
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const cos = Math.cos(stance.rollRad);
   const sin = Math.sin(stance.rollRad);
+  // The mast stands square to the water, so on a wave face the board leans
+  // out from it. Behind the lip it shows faintly through the water.
+  const wave = surfUnder(x, y);
+  const own = !ghost && craftPose.on && (!lapActive || waveRide.busy()) && !ghostReplaySample;
+  const off = own ? wingOffWater(x, y) : 0;
+  let waveRoll = 0;
+  let through = 1;
+  if (wave) {
+    const p = sea.surf.place;
+    const c = Math.cos(heading);
+    const n = Math.sin(heading);
+    waveRoll = own ? 0 : -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
+    through = surfHides(x, y, wave) ? 0.3 : 1;
+  }
   const mesh = drawChaseBoards(ctx, viewCamera(), [{
     x,
     y,
     heading,
-    roll: stance.rollRad,
-    pitch: pitchRad,
+    roll: stance.rollRad + waveRoll,
+    // A foil flies along the face of a wave, so the board tilts with it.
+    pitch: pitchRad + (own ? Math.atan(wingSea.ahead) : sea.up > 0 ? Math.atan(seaSlope(x, y, heading)) : 0),
     wingSideM: stance.deckSideM - MAST_M * sin,
-    wingZM: stance.deckM - MAST_M * cos,
-    alpha: ghost ? 0.72 : 1,
+    wingZM: stance.deckM - MAST_M * cos + off,
+    alpha: (ghost ? 0.72 : 1) * through,
+    tilt: waterTilt(x, y, heading),
+    ...(own ? ownCraft(stance, x, y) : null),
+    // Only over the reef is the water clear enough to see the wing.
+    clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
     spray: showSpray == null ? !ghost : !!showSpray
   }], ppm);
   if (mesh) {
     if (!ghost) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      drawBoardShadow(deck.x, deck.y, heading, stance.deckM);
+      if (!own || shadeUnder()) drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
     }
   } else {
     drawBoardOnWater(
@@ -7277,7 +8357,24 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
       rideM
     );
   }
-  drawBoardLocator(x, y, ghost);
+  if (ghost) drawGhostLocator(x, y);
+  else drawFarWake(x, y);
+}
+
+/** True when the wave stands between the eye and a board. */
+function surfHides(x, y, wave) {
+  const cam = viewCamera();
+  const { place: p, waves } = sea.surf;
+  const z0 = wave.h + 0.4;
+  const eyeM = cam.eyeZ / p.ppm;
+  const behind = (cam.eyeX - x) * p.dx + (cam.eyeY - y) * p.dy;
+  if (wave.cover > 0.5 && behind > wave.waveM * p.ppm) return true;
+  for (let i = 1; i < 12; i++) {
+    const t = i / 12;
+    const hit = surfAt(p, waves, x + (cam.eyeX - x) * t, y + (cam.eyeY - y) * t, surfHit);
+    if (hit && hit.h > z0 + (eyeM - z0) * t + 0.25) return true;
+  }
+  return false;
 }
 
 function drawRacer() {
@@ -7341,7 +8438,7 @@ const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2;
 // strokes the current path in screen space and gets the projected nose,
 // tail and beam.
 function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const len = BOARD_NOSE - BOARD_TAIL;
   const along = (BOARD_LENGTH_M / len) * ppm;
   const across = (BOARD_BEAM_M / (BOARD_HALF_BEAM * 2)) * ppm;
@@ -7379,7 +8476,7 @@ function drawBoardOnGround(x, y, worldHeading, paint, liftM = 0, rollRad = 0) {
 
 function drawBoardShadow(x, y, worldHeading, liftM) {
   if (!(liftM > 0.04)) return;
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const fx = Math.cos(worldHeading);
   const fy = Math.sin(worldHeading);
   const rx = -fy;
@@ -7568,7 +8665,7 @@ function introLineCameraFocus(intro) {
   if (!(total > 1)) return null;
   const at = total * intro.lineProg;
   const p = polylinePointAt(pts, at);
-  const reach = INTRO_LINE_AIM_M * (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+  const reach = INTRO_LINE_AIM_M * pixelsPerMeter();
   const back = polylinePointAt(pts, Math.max(0, at - reach));
   const ahead = polylinePointAt(pts, Math.min(total, at + reach));
   if (Math.hypot(ahead.x - back.x, ahead.y - back.y) > 1) {
@@ -7637,7 +8734,7 @@ function strokeWorldLineBuckets(buckets, base) {
 function drawRacingLineArrowhead(x, y, angle, size) {
   // A triangle on the water, so perspective lays it flat and the tip
   // follows the line. Far out it holds `size` pixels from tip to tail.
-  const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+  const ppm = pixelsPerMeter();
   const g = Math.max(1, groundFloorPx(x, y, size * 1.6) / (3.7 * ppm));
   const tip = 2.4 * ppm * g;
   const back = 1.3 * ppm * g;
@@ -7748,6 +8845,8 @@ const PERF_ARGS = new URLSearchParams(location.search);
 const PERF_ON = PERF_ARGS.has('perf');
 const SKIP_WAKE = PERF_ARGS.get('wake') === '0';
 const SKIP_SHORE = PERF_ARGS.get('shore') === '0';
+// The satellite photo instead of real water and far hills, for comparison.
+const SKIP_WATER = PERF_ARGS.get('water') === '0';
 // shore=copy copies the city into the game canvas as before, for A/B.
 const SHORE_COPY = PERF_ARGS.get('shore') === 'copy';
 let shoreLayerShown = false;
@@ -7777,12 +8876,12 @@ function perfShow() {
   if (!perf.el) {
     perf.el = document.createElement('div');
     perf.el.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99999;pointer-events:none;' +
-      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre';
+      'font:11px/1.35 ui-monospace,Menlo,monospace;color:#9ff;background:rgba(0,0,0,0.6);padding:4px 6px;border-radius:4px;white-space:pre-wrap;max-width:calc(100vw - 24px)';
     document.body.appendChild(perf.el);
   }
   const n = Math.max(1, perf.frames);
   const parts = Object.entries(perf.sec).map(([k, v]) => `${k} ${(v / n).toFixed(1)}`).join('  ');
-  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0'].filter(Boolean).join(' ');
+  const flags = [WAKE_BATCHING ? '' : 'batch=0', SKIP_WAKE ? 'wake=0' : '', SKIP_SHORE ? 'shore=0' : '', SHORE_COPY ? 'shore=copy' : '', DECODE_TILES ? '' : 'decode=0', RINGS_2D ? 'rings=2d' : '', READ_WAVES ? 'readback' : ''].filter(Boolean).join(' ');
   // refl: the share of frames whose board reflection rippled with the waves.
   const refl = `  refl ${Math.round(100 * (perf.refl || 0) / n)}%`;
   perf.el.textContent = `${(n * 1000 / span).toFixed(0)} fps  worst ${perf.worst.toFixed(0)} ms  ${canvas.width}x${canvas.height}${flags ? '  ' + flags : ''}${refl}\nms/frame: ${parts}`;
@@ -7794,6 +8893,7 @@ function perfShow() {
 }
 
 function gameLoop(timestamp) {
+  frameClockMs = timestamp;
   perfFrameStart();
   promoteFreshTiles();
   // The ride step that hides the menu does not run while paused or on the
@@ -7837,6 +8937,7 @@ function gameLoop(timestamp) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     stepAtlas(timestamp);
+    syncTouchControls();
     if (atlas.open) {
       AudioManager.step(dt, false);
       const mapDrawn = drawAtlas();
@@ -7853,8 +8954,12 @@ function gameLoop(timestamp) {
   if (rideIntroFrame) setRideHudOpacity(rideIntroFrame.hud);
 
   if (!settleReveal && !rideSimPaused) {
-    if (ghostReplay && !lapActive) {
-      stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+    const replaying = ghostReplay && !lapActive;
+    if (replaying) stepReplaySpray(isGhostPreviewPlaying() ? dt : 0);
+    update(dt);
+    // After the board has moved, or the water it throws starts a frame's ride
+    // behind the mast.
+    if (replaying) {
       stepGhostSpray(dt);
     } else {
       wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
@@ -7865,11 +8970,11 @@ function gameLoop(timestamp) {
         wakeTrail.shift();
       }
     }
-    update(dt);
   } else if (rideIntroFrame || camFlight) {
     // Leaving a lap pauses the simulation, but the camera must still rise.
     updateFollowCamera(dt);
   }
+  stepSea(dt);
   AudioManager.step(dt, !atlas.open && !rideSimPaused);
   syncCameraPanel();
   perfMark('sim');
@@ -7888,7 +8993,10 @@ function gameLoop(timestamp) {
   shoreLayerShown = false;
   const intro = rideIntroFrame;
   const reveal = rideOverlay;
-  const overlay = 0.32 + 0.10 * (intro ? intro.gates : reveal);
+  // The wash is light in the ride, and the globe's own from high up.
+  const wash = intro ? intro.gates : reveal;
+  const near = geoCanvasTransform ? rideSceneAmount() : 0;
+  const overlay = (0.32 + 0.10 * wash) * (1 - near) + (0.06 + 0.06 * wash) * near;
   // On a real-world track the tilted view gets a sky, and the ground
   // shader lays the wash itself, under the haze.
   // One camera for every view: chase, race zoom and the overviews are only
@@ -7896,6 +9004,7 @@ function gameLoop(timestamp) {
   setGroundVisible(true);
   const air = drawChaseGround(geoCanvasTransform ? overlay : null);
   perfMark('ground');
+  syncTouchControls();
   if (geoCanvasTransform) {
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
@@ -7921,9 +9030,10 @@ function gameLoop(timestamp) {
     // Above a couple of km it is only coarse tiles that cut the water badly,
     // and the globe the camera climbs into has no mesh at all, so it fades
     // out between SHORE_FADE_FROM_M and SHORE_FADE_TO_M of eye height.
-    const eyeM = camNow.D * camNow.cp / (pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M);
+    const eyeM = camNow.D * camNow.cp / pixelsPerMeter();
     const shoreA = 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
-    if (shoreA > 0.01 && !SKIP_SHORE) {
+    // The city is a layer over the ground, so it would show through a wave.
+    if (shoreA > 0.01 && !SKIP_SHORE && !sea.surf) {
       ctx.save();
       ctx.globalAlpha *= shoreA;
       shoreFrame.layer = !SHORE_COPY;
@@ -7949,7 +9059,6 @@ function gameLoop(timestamp) {
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     withDrawAlpha(intro.hud, () => {
-      drawTouchZones();
       drawTelemetry();
       drawZoomHint();
     });
@@ -7969,7 +9078,6 @@ function gameLoop(timestamp) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.save();
     ctx.globalAlpha *= reveal;
-    drawTouchZones();
     drawTelemetry();
     drawZoomHint();
     ctx.restore();
@@ -8193,9 +9301,9 @@ function syncReplayUi() {
     btn.disabled = !!lapActive;
     btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
     const own = isOwnLapGhost(target) || replaySwapped;
-    const text = ghostReplay
+    const text = keyLabel(ghostReplay
       ? 'R Back to riding'
-      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`;
+      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`);
     setTextIfChanged(btn, text);
   }
   const badge = document.getElementById('replayBadge');
@@ -8260,13 +9368,14 @@ function updateZoomButton() {
   const name = next.id === 'race' ? 'Race zoom'
     : next.id === 'chase' ? 'Chase view'
       : next.meters >= 1000 ? `${next.meters / 1000} km overview` : next.title;
-  setTextIfChanged(btn, `Z ${name}`);
+  setTextIfChanged(btn, keyLabel(`Z ${name}`));
 }
 
 // Riding hides everything but the meter. The menu comes back when the mouse
 // moves, a menu or panel is open, or the board slows to a stop. Touches on
 // the course steer, so on a phone stopping is what brings it back.
-const HUD_IDLE_MS = 4500;
+// A phone has less room, so there it goes sooner.
+const HUD_IDLE_MS = ON_PHONE ? 1500 : 4500;
 const HUD_RIDING_KMH = 4;
 let hudWakeAt = performance.now();
 let hudPointerX = null;
@@ -8290,10 +9399,32 @@ window.addEventListener('pointerdown', e => {
   wakeHud();
 }, { capture: true, passive: true });
 
+// On a phone the top-right links wait behind one Menu button.
+const viewChromeEl = document.getElementById('viewChrome');
+function chromeMenuOpen() {
+  return ON_PHONE && viewChromeEl.classList.contains('menu-open');
+}
+function setChromeMenuOpen(on) {
+  viewChromeEl.classList.toggle('menu-open', !!on);
+  document.getElementById('menuBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+if (ON_PHONE) {
+  bindChromeTap(document.getElementById('menuBtn'), () => setChromeMenuOpen(!chromeMenuOpen()));
+  bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
+  // Picking something closes the menu, after the tap has done its work.
+  // The camera panel opens inside it and stays until Menu is tapped again.
+  viewChromeEl.addEventListener('pointerup', e => {
+    const hit = e.target.closest?.('a, button');
+    if (!hit || hit.closest('#cameraPanel') || hit.id === 'menuBtn' || hit.id === 'cameraBtn') return;
+    setTimeout(() => setChromeMenuOpen(false), 80);
+  }, true);
+  canvas.addEventListener('pointerdown', () => setChromeMenuOpen(false));
+}
+
 function hudIsBusy() {
   const body = document.body;
   return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
-    !!camFlight || body.classList.contains('pro-open') ||
+    !!camFlight || body.classList.contains('pro-open') || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
     document.getElementById('cameraPanel')?.hidden === false;
 }
@@ -8606,12 +9737,6 @@ ghostControlsDiv.addEventListener('drop', async (e) => {
 
 // Add near other initialization code
 const touchControls = {
-    activeZones: {
-        leftUpper: false,  // Lean left
-        leftLower: false,  // Lean right
-        rightUpper: false, // Accelerate
-        rightLower: false  // Decelerate
-    },
     pinchStartDist: 0,
     pinchFired: false,
     // Latched until every finger is up. Two-thumb racing must not become a
@@ -8684,44 +9809,11 @@ const touchControls = {
         return true;
     },
 
-    clearRacingKeys() {
-        Object.keys(this.activeZones).forEach(zone => {
-            this.activeZones[zone] = false;
-        });
-        keys['ArrowLeft'] = false;
-        keys['ArrowRight'] = false;
-        keys['ArrowUp'] = false;
-        keys['ArrowDown'] = false;
-    },
-
     applyRacingTouches(touches) {
-        Object.keys(this.activeZones).forEach(zone => {
-            this.activeZones[zone] = false;
-        });
-        for (let i = 0; i < touches.length; i++) {
-            const touch = touches[i];
-            this.activeZones[this.getZone(touch.clientX, touch.clientY)] = true;
-        }
-        if (this.activeZones.leftUpper) {
-            keys['ArrowLeft'] = true;
-            keys['ArrowRight'] = false;
-        } else if (this.activeZones.leftLower) {
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = true;
-        } else {
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = false;
-        }
-        if (this.activeZones.rightUpper) {
-            keys['ArrowUp'] = true;
-            keys['ArrowDown'] = false;
-        } else if (this.activeZones.rightLower) {
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = true;
-        } else {
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = false;
-        }
+        touchDrive.update(
+            Array.from(touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY })),
+            window.innerWidth, window.innerHeight
+        );
     },
 
     // Touch events drive the globe only in a browser without pointer
@@ -8769,24 +9861,6 @@ const touchControls = {
         atlas.tap = null;
     },
 
-    getZone(x, y) {
-        const width = window.innerWidth;
-        const height = window.innerHeight;
-        const midX = width / 2;
-        
-        if (x < midX) {
-            const slope = height / midX;
-            const touchY = height - y;
-            const lineY = slope * x;
-            return touchY > lineY ? 'leftUpper' : 'leftLower';
-        } else {
-            const slope = height / midX;
-            const touchY = y;
-            const lineY = slope * (x - midX);
-            return touchY < lineY ? 'rightUpper' : 'rightLower';
-        }
-    },
-
     handleTouch(e) {
         if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasConfirm, #ghostCustomize')) {
             return;
@@ -8801,7 +9875,7 @@ const touchControls = {
         this.latchGesture(e.touches);
 
         if (this.gestureMode === 'pinch') {
-            this.clearRacingKeys();
+            touchDrive.release();
             if (e.touches.length === 2) this.handlePinch(e);
             return;
         }
@@ -8822,13 +9896,7 @@ const touchControls = {
             this.gestureMode = null;
             this.raceLocked = false;
             this.resetPinch();
-            Object.keys(this.activeZones).forEach(zone => {
-                this.activeZones[zone] = false;
-            });
-            keys['ArrowLeft'] = false;
-            keys['ArrowRight'] = false;
-            keys['ArrowUp'] = false;
-            keys['ArrowDown'] = false;
+            touchDrive.release();
         } else {
             this.handleTouch(e);
         }
@@ -8879,38 +9947,47 @@ if (atlasEls.hud && typeof PointerEvent === 'undefined') {
     }, opts);
 }
 
-// The split is for thumbs only: a phone or tablet, whose main pointer is a
-// finger, and not while a gamepad steers. `ontouchstart` alone also matches
-// desktop browsers.
-const fingerPointer = matchMedia('(pointer: coarse)');
+// Thumbs ride on a phone or tablet, whose main pointer is a finger, and not
+// while a gamepad steers. `ontouchstart` alone also matches desktop browsers.
 function ridingByTouch() {
     return navigator.maxTouchPoints > 0 && fingerPointer.matches && !padConnected;
 }
 
-function drawTouchZones() {
-    if (atlas.open) return;
-    if (!ridingByTouch()) return;
+const touchEls = {
+    host: document.getElementById('touchControls'),
+    steer: document.getElementById('touchSteer'),
+    gas: document.getElementById('touchGas')
+};
+let touchShown = null;
 
-    const width = canvas.width;
-    const height = canvas.height;
-    const midX = width / 2;
-
-    // One dashed split: left thumb crosses it for left/right, right thumb for faster/slower.
-    ctx.save();
-    ctx.strokeStyle = 'rgba(127, 212, 255, 0.55)';
-    ctx.lineWidth = 1.25;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.setLineDash([8, 7]);
-    ctx.beginPath();
-    ctx.moveTo(0, height);
-    ctx.lineTo(midX, 0);
-    ctx.lineTo(width, height);
-    ctx.stroke();
-    ctx.restore();
+// The stick and the trigger wait faintly in the bottom corners, and move
+// under the thumb that lands (touchDrive.js).
+function syncTouchControls() {
+    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
+        !document.body.classList.contains('pro-open');
+    if (show !== touchShown) {
+        touchEls.host.classList.toggle('on', show);
+        touchShown = show;
+    }
+    if (!show) return;
+    const place = (el, at, knobX, knobY) => {
+        el.classList.toggle('held', !!at);
+        el.style.left = at ? `${at.x}px` : '';
+        el.style.top = at ? `${at.y}px` : '';
+        el.style.bottom = at ? 'auto' : '';
+        el.style.right = at ? 'auto' : '';
+        el.firstElementChild.style.transform = `translate(${knobX}px, ${knobY}px)`;
+    };
+    const stick = touchDrive.stickAt;
+    const gas = touchDrive.gasAt;
+    place(touchEls.steer, stick, stick ? stick.dx : 0, 0);
+    place(touchEls.gas, gas, 0, gas ? (1 - gas.power) * gas.reach : 0);
+    touchEls.gas.style.setProperty('--reach', `${gas ? gas.reach : GAS_REACH_PX}px`);
 }
 
 function handleLapTiming() {
+    // A surf spot has no course.
+    if (sea.surf) return;
     const crossing = checkGateCrossing(prevPos, pos);
     
     if (!crossing) {
@@ -9063,11 +10140,12 @@ function formatLapClock(sec) {
 
 function updateRideMeter(speedKmh) {
     const replay = ghostReplay ? ghostReplaySample : null;
-    const shownKmh = replay ? replay.speedKmh : speedKmh;
+    const shownKmh = replay ? replay.speedKmh : rideKmh();
     const shownBank = replay ? replay.leanDeg : bankAngleDeg;
     const label = document.getElementById('lapTimeLabel');
-    if (label && label.textContent !== (replay ? 'Replay' : 'Laptime:')) {
-      label.textContent = replay ? 'Replay' : 'Laptime:';
+    const clockName = replay ? 'Replay' : sea.surf ? (sea.surf.place.spill ? 'Ride time:' : 'Tube time:') : 'Laptime:';
+    if (label && label.textContent !== clockName) {
+      label.textContent = clockName;
     }
     const bankEl = document.getElementById('bankAngleDisplay');
     if (bankEl) {
@@ -9082,7 +10160,7 @@ function updateRideMeter(speedKmh) {
       const maxKmh = activeRider.maxSpeed * speedConversion || 1;
       const pct = replay
         ? shownKmh / maxKmh
-        : speed / activeRider.maxSpeed;
+        : shownKmh / maxKmh;
       fill.style.width = `${Math.max(0, Math.min(1, pct)) * 100}%`;
       fill.style.backgroundSize = `${bar.clientWidth}px 100%`;
     }
@@ -9103,7 +10181,8 @@ function updateRideHeightGauge(replay) {
   const gauge = document.getElementById('rideHeightGauge');
   if (!gauge) return;
   const lift = replay ? replay.liftM : shownBoardLiftM;
-  const height = replay ? replay.rideM : rideHeightM;
+  // In the air it is the real height over the water.
+  const height = replay ? replay.rideM : rideHeightM + (waveRide.state.mode === 'air' ? Math.max(0, wingOffWater(pos.x, pos.y)) : 0);
   const show = (lift || 0) >= BOARD_LIFT_M * 0.98 && Number.isFinite(height);
   if (show !== rideGaugeShown) {
     gauge.classList.toggle('on', show);
@@ -9116,17 +10195,17 @@ function updateRideHeightGauge(replay) {
   if (mark) mark.style.bottom = pct(height);
   if (value) {
     value.style.bottom = pct(height);
-    const cm = `${Math.round(height * 100)} cm`;
+    const cm = height > 1 ? `${height.toFixed(1)} m` : `${Math.round(height * 100)} cm`;
     if (value.textContent !== cm) value.textContent = cm;
   }
   gauge.classList.toggle('breach', !replay && propBreachS > 0);
-  gauge.classList.toggle('touch', !replay && rideTouchS > 0);
+  gauge.classList.toggle('touch', !replay && riderHull.dipM > 0.004);
   const tick = document.getElementById('rhGhost');
   if (!tick) return;
   let ghostH = null;
   if (!replay && lapActive && showGhost && currentGhost?.frames?.length) {
     const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
-    const ppm = pixelsPerMeter() || SPEED_CALIBRATION_PX_PER_M;
+    const ppm = pixelsPerMeter();
     if (g && (g.liftM || 0) >= BOARD_LIFT_M * 0.98
       && Math.hypot(g.x - pos.x, g.y - pos.y) / ppm < RIDE_GAUGE_GHOST_M) ghostH = g.rideM;
   }
@@ -9138,7 +10217,9 @@ function updateLapTimeDisplay() {
     const replay = ghostReplay ? ghostReplaySample : null;
     const lapEl = document.getElementById('lapTimeDisplay');
     if (lapEl) {
-      lapEl.textContent = formatLapClock(replay ? replay.time : currentLapTime);
+      // At a surf spot the clock counts the seconds in the tube, or on the face.
+      const surfing = !!sea.surf && !replay;
+      lapEl.textContent = formatLapClock(replay ? replay.time : surfing ? surfRide.tubeS : currentLapTime);
       lapEl.classList.toggle('invalid', !replay && !!collidedThisLap);
     }
     const penEl = document.getElementById('lapTimePenalty');

@@ -595,7 +595,7 @@ export class HighScoreManager {
     places.hidden = true;
     titles.append(places);
     head.append(titles);
-    const close = el('button', 'lb-close', 'Esc');
+    const close = el('button', 'lb-close', document.body.classList.contains('phone') ? 'Close' : 'Esc');
     close.type = 'button';
     close.setAttribute('aria-label', 'Close leaderboard');
     head.append(close);
@@ -1180,6 +1180,7 @@ export class HighScoreManager {
         leanDeg: frame.leanDeg,
         liftM: frame.liftM,
         rideM: frame.rideM,
+        pitchDeg: frame.pitchDeg,
         power: frame.power,
         finalLapTime: lap.time
       })).sort((a, b) => a.time - b.time);
