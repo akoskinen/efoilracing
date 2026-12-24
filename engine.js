@@ -10162,7 +10162,7 @@ const touchEls = {
 let touchShown = null;
 
 // The stick and the trigger wait faintly in the bottom corners, and move
-// under the thumb that lands (touchDrive.js).
+// under the thumb that lands. The trigger then stays there (touchDrive.js).
 function syncTouchControls() {
     const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
         !document.body.classList.contains('pro-open');
@@ -10182,8 +10182,10 @@ function syncTouchControls() {
     const stick = touchDrive.stickAt;
     const gas = touchDrive.gasAt;
     place(touchEls.steer, stick, stick ? stick.dx : 0, 0);
-    place(touchEls.gas, gas, 0, gas ? (1 - gas.power) * gas.reach : 0);
-    touchEls.gas.style.setProperty('--reach', `${gas ? gas.reach : GAS_REACH_PX}px`);
+    // With no thumb on it there is no power, so the knob waits at the bottom.
+    const reach = gas ? gas.reach : GAS_REACH_PX;
+    place(touchEls.gas, gas, 0, (1 - touchDrive.throttle) * reach);
+    touchEls.gas.style.setProperty('--reach', `${reach}px`);
 }
 
 function handleLapTiming() {

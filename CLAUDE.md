@@ -161,7 +161,7 @@ Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: t
 - Speed: the droplet rings are GPU points in the ground renderer (`chaseRings.js`), not canvas arcs. Shader variables are looked up once (`glLocations.js`); do not call `gl.getUniformLocation` in a frame. Touch devices do not read the wave sim back; the board's reflection gets plain ripples there (`setReflectionRipple`). `viewCamera()` returns one shared camera a frame, so never write to it.
 - Lens: `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
 - Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
-- Controls on every touch screen: the left thumb is a stick that starts where it lands, the right thumb a trigger, full on landing and less sliding down (`touchDrive.js`). They feed `racingPad()` as a gamepad would.
+- Controls on every touch screen: the left thumb is a stick that starts where it lands, the right thumb a trigger, full on landing and less sliding down (`touchDrive.js`). The trigger never follows the thumb past its ends, and its knob rests at the bottom, at no power. They feed `racingPad()` as a gamepad would.
 
 ## Just landed: Menton as a real town (waiting for Antti's check in Safari and on the iPhone)
 

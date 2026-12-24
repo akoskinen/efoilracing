@@ -2,7 +2,8 @@
 // touchDrive.js — two thumbs as a gamepad.
 // A finger on the left half is a stick that starts where it lands and steers
 // sideways. A finger on the right half is a trigger: full power as it lands,
-// less as it slides down, none once it lifts.
+// less as it slides down, none once it lifts. The trigger stays where it
+// landed, so a place on the glass is one power for as long as the thumb is down.
 ////////////////////////////////////////////////////////////
 
 /** Sideways slide for a full lean, and downward slide from full to no power. */
@@ -29,8 +30,7 @@ export function createTouchDrive() {
         steer.x += over;
         steer.dx -= over;
       } else if (t.id === gas?.id) {
-        gas.y = clamp(gas.y, t.y - gas.reach, t.y);
-        gas.power = 1 - (t.y - gas.y) / gas.reach;
+        gas.power = 1 - clamp((t.y - gas.y) / gas.reach, 0, 1);
       } else if (t.x < viewW / 2) {
         if (!steer) steer = { id: t.id, x: t.x, y: t.y, dx: 0 };
       } else if (!gas) {

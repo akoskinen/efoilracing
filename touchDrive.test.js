@@ -35,8 +35,19 @@ test('the right thumb is a trigger: full on landing, less sliding down', () => {
   near(d.throttle, 0.5);
   d.update([{ id: 7, x: 340, y: 660 }], W, H);
   near(d.throttle, 0);
-  d.update([{ id: 7, x: 340, y: 660 - GAS_REACH_PX }], W, H);
-  near(d.throttle, 1);
+  d.update([], W, H);
+  assert.equal(d.throttle, 0);
+});
+
+test('the trigger stays where it landed when the thumb slides past an end', () => {
+  const d = createTouchDrive();
+  d.update([{ id: 7, x: 340, y: 400 }], W, H);
+  const landed = d.gasAt;
+  for (const [y, power] of [[660, 0], [400 + GAS_REACH_PX / 2, 0.5], [300, 1], [400 + GAS_REACH_PX / 4, 0.75]]) {
+    d.update([{ id: 7, x: 310, y }], W, H);
+    near(d.throttle, power);
+    assert.deepEqual({ ...d.gasAt, power: 1 }, landed);
+  }
 });
 
 test('a finger low on the screen can still slide to no power', () => {
