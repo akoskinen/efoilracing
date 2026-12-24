@@ -31,24 +31,24 @@ import { FOAM_GLSL, FOAM_N, foamTile } from './foam.js';
  * `shape` is its section (SHAPES). `inM` is how much further in than its peak a
  * low wave may break, as a share of `runM`; `shiftM` how far to the side the peak
  * wanders from wave to wave; `sideM` where the crest begins to drop on both
- * sides and where it is gone; `reef` whether the bottom shows.
+ * sides and where it is gone; `reef` whether the bottom shows. `heightM` is the
+ * size those numbers are for, `usualM` the size the sim runs it at, if another.
  */
 export const SURF_SPOTS = [{
   name: 'Supertubos', lat: 39.3435, lng: -9.366,
   peak: { east: 29, south: 92 }, fromDeg: 246,
-  heightM: 3.2, everyS: 14, runM: 175, swell: { heightM: 0.5, periodS: 7, fromDeg: 246 },
+  heightM: 3.2, usualM: 4, everyS: 14, runM: 175, swell: { heightM: 0.5, periodS: 7, fromDeg: 246 },
   shape: 'tube', inM: 0, shiftM: 0, sideM: [150, 290], reef: true, waitSide: 1, waitLookDeg: 32
 }, {
   // Off the beach north of the lighthouse. The canyon turns part of the swell
   // in from the south-west, and where it crosses the rest a peak stands up.
   name: 'Praia do Norte', lat: 39.6065, lng: -9.0895,
   peak: { east: -258, south: -168 }, fromDeg: 285,
-  // The numbers here are for 15 m; the sim runs it at 30 (Antti, 24 December 2026).
-  heightM: 15, usualM: 30, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
+  heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
   shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false, waitSide: -1, waitLookDeg: 42
 }];
 
-/** How high a spot's waves are unless the address asks for another height. */
+/** How high a spot's biggest waves are unless the player asks for another height. */
 export const surfUsualM = spot => spot.usualM || spot.heightM;
 
 /**
@@ -334,6 +334,49 @@ export function surfLineup(p) {
   };
 }
 
+// How high the crest stands in a table's row, in wave heights.
+const crests = {};
+function crestOf(shape, T) {
+  const table = surfTable(shape);
+  crests[shape] ??= Float32Array.from({ length: SURF_T }, (_, k) => {
+    let z = 0;
+    for (let q = 0; q < SURF_Q; q++) z = Math.max(z, at(table, k, q, 1));
+    return z;
+  });
+  const k = Math.max(0, Math.min(SURF_T - 1.001, (T - T0) / T_STEP));
+  const f = k % 1;
+  return crests[shape][Math.floor(k)] * (1 - f) + crests[shape][Math.floor(k) + 1] * f;
+}
+
+/**
+ * How high a wave stands now, metres, at the highest place along its crest. It
+ * grows on the way in, is whole where the lip throws, and shrinks as the white
+ * water spreads and the wave lies down.
+ */
+export function surfHeight(p, w) {
+  let most = 0;
+  const end = p.side[1] * p.wide;
+  for (let k = 0; k <= 120; k++) {
+    const s = end * k / 120;
+    const T = (w.t - crestS(s, ROUND_M * p.wide) / p.peel) / p.slow;
+    most = Math.max(most, w.h * (1 - smooth(p.side[0], p.side[1], s / p.wide)) * crestOf(p.shape, T));
+  }
+  return most;
+}
+
+/**
+ * The next wave to reach a point in world px: which one, and how high it will
+ * stand where it breaks. It may be too far out to have risen yet.
+ */
+export function surfNext(p, time, x, y) {
+  const here = onBreak(p, x, y);
+  for (let i = Math.floor((time - here.along / p.speed) / p.everyS) - 3; ; i++) {
+    const side = Math.abs(here.across - surfShift(p, i));
+    const crest = p.speed * (time - surfStart(p, i)) - side * side / (2 * BEND_M * p.wide);
+    if (crest < here.along) return { i, full: p.heightM * surfShare(i) };
+  }
+}
+
 const noise = v => { const n = Math.sin(v * 127.1) * 43758.5453; return n - Math.floor(n); };
 
 /**
@@ -348,6 +391,25 @@ export function surfStart(p, i) {
 /** How far to the side of the usual one a wave's peak stands, metres along the crest. */
 export const surfShift = (p, i) => p.shiftM * (2 * noise(i * 5.77 + 2.3) - 1);
 
+/**
+ * Waves come in sets: the first is the smallest, the third and fourth are the
+ * biggest (Antti, 24 December 2026). The shares are what such sets average in
+ * simulated ocean swell (random waves with a swell's spectrum): 57, 75, 90, 90
+ * and 71% of the biggest, and about 40% between the sets. The real sea waits some
+ * ten waves for the next set; here one low wave is the lull.
+ */
+const SET = [0.57, 0.75, 0.92, 1, 0.71, 0.4];
+export const SURF_SET = SET.length;
+
+/** How big wave `i` is, as a share of the biggest of its set. */
+export function surfShare(i) {
+  const set = Math.floor(i / SET.length);
+  let k = i - set * SET.length;
+  // The third is the biggest as often as the fourth.
+  if ((k === 2 || k === 3) && noise(set * 4.13 + 1.7) < 0.5) k = 5 - k;
+  return SET[k] === 1 ? 1 : SET[k] * (1 + 0.05 * (2 * noise(i * 2.71 + 0.9) - 1));
+}
+
 /** The waves on the water now: seconds since each one broke, its height, and where its peak is. */
 export function surfWaves(p, time) {
   const out = [];
@@ -357,8 +419,7 @@ export function surfWaves(p, time) {
   for (let i = Math.ceil((time - last) / p.everyS) - 1; (i - 1) * p.everyS - time < p.comeS; i++) {
     const t = time - surfStart(p, i);
     if (t > last || t <= -p.comeS) continue;
-    // Sets: no two waves quite the same.
-    const full = p.heightM * (0.9 + 0.1 * Math.sin(i * 2.4));
+    const full = p.heightM * surfShare(i);
     const h = full * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
     if (h > 0.05) out.push({ i, t, h, full, off: surfShift(p, i) });
   }
@@ -401,7 +462,7 @@ export function lipSections(p, i) {
     return { way, land, wide };
   });
   // 0 for a 1 m wave, 1 from 8 m.
-  const big = Math.max(0, Math.min(1, Math.log(p.heightM) / Math.log(8)));
+  const big = Math.max(0, Math.min(1, Math.log(p.heightM * surfShare(i)) / Math.log(8)));
   const until = Math.min(p.runM / p.speed, 18 * Math.sqrt(p.slow));
   const from = first + 1.2 * Math.sqrt(p.slow);
   const mean = (until - from) / (1 + 4.5 * big);
@@ -655,6 +716,7 @@ export function surfAt(p, waves, x, y, out = {}, deep = false) {
     out.T = T;
     out.u = u * h;
     out.waveM = h;
+    out.i = w.i;
     const flung = Math.max(0, Math.min(1, T / FALL_S));
     out.cover = !p.spill && r.front && T > 0 && T < SHUT_S[1] && u < p.reach * flung ? Math.min(1, flung * 1.4) * (1 - smooth(SHUT_S[0], SHUT_S[1], T)) : 0;
     return out;

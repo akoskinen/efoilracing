@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSwell, openSea, placeSwell, reachFade, slopePush, swellAt, swellWaves, sweep, travelDir, SWELL_REACH_M, swellPeriod } from './swell.js';
+import { buildSwell, openSea, placeSwell, reachFade, slopePush, swellAt, swellWaves, sweep, travelDir, SWELL_REACH_M, swellPeriod, shoreShare } from './swell.js';
 import { cameraAt, makeCamera, project, projectHeight } from './chaseCam.js';
 
 const N = 128;
@@ -96,4 +96,18 @@ test('a higher swell is longer, not steeper', () => {
   const steep = h => h / (9.81 * swellPeriod(h) ** 2 / (2 * Math.PI));
   assert.ok(swellPeriod(12) > 15);
   assert.ok(Math.abs(steep(12) - steep(1.2)) < 1e-3);
+});
+
+test('near the shore a higher swell is never the lower one, and it lies down at the edge', () => {
+  for (const d of [5, 15, 40, 90, 200, 500]) {
+    let last = 0;
+    for (let h = 0.5; h <= 30; h += 0.5) {
+      const here = h * shoreShare(h, d);
+      assert.ok(here >= last - 1e-9, `${h} m, ${d} m out`);
+      assert.ok(here <= d / 6, `${here} m high ${d} m from the shore`);
+      last = here;
+    }
+  }
+  assert.equal(shoreShare(30, 2), 0);
+  assert.equal(shoreShare(1.2, 60), 1);
 });

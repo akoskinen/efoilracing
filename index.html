@@ -32,6 +32,25 @@
 	  z-index: 1;
 	  background: transparent;
 	}
+	#waveNow {
+	  position: absolute;
+	  top: 146px;
+	  left: 50%;
+	  transform: translateX(-50%);
+	  z-index: 8;
+	  color: #fff;
+	  font-size: 15px;
+	  white-space: nowrap;
+	  text-shadow: 0 1px 3px rgba(0,0,0,0.8);
+	  transition: transform 0.6s ease;
+	  pointer-events: none;
+	  user-select: none;
+	  -webkit-user-select: none;
+	}
+	#waveNow b {
+	  font-weight: 700;
+	  font-variant-numeric: tabular-nums;
+	}
 	#brandMark {
 	  position: absolute;
 	  top: 40px;
@@ -923,6 +942,8 @@
 	body.hud-riding #brandMark {
 	  transform: translateX(-50%) scale(0.65);
 	}
+	/* The wave's height keeps close under it. */
+	body.hud-riding #waveNow { transform: translate(-50%, -35px); }
 	body.hud-riding #rideChrome,
 	body.hud-riding #viewChrome,
 	body.hud-riding #ghostTimeline {
@@ -994,8 +1015,8 @@
 	}
 	#pathChromeRow[hidden],
 	#cameraChromeRow[hidden],
-	#cameraPanel[hidden] { display: none; }
-	#cameraPanel {
+	:is(#cameraPanel, #swellPanel)[hidden] { display: none; }
+	:is(#cameraPanel, #swellPanel) {
 	  width: 248px;
 	  max-height: calc(100vh - 150px);
 	  overflow-y: auto;
@@ -1013,48 +1034,59 @@
 	  pointer-events: auto;
 	  touch-action: pan-y;
 	}
-	#cameraPanel .camTitle {
+	:is(#cameraPanel, #swellPanel) .camTitle {
 	  font-size: 14px;
 	  font-weight: 600;
 	  margin-bottom: 4px;
 	}
-	#cameraPanel .camGroup {
+	:is(#cameraPanel, #swellPanel) .camGroup {
 	  margin: 8px 0 0;
 	  font-size: 11px;
 	  letter-spacing: 0.08em;
 	  text-transform: uppercase;
 	  color: rgba(255,255,255,0.6);
 	}
-	#cameraPanel .camSlider { display: block; }
-	#cameraPanel .camSliderHead {
+	:is(#cameraPanel, #swellPanel) .camSlider { display: block; }
+	:is(#cameraPanel, #swellPanel) .camSliderHead {
 	  display: flex;
 	  justify-content: space-between;
 	  gap: 12px;
 	  font-size: 13px;
 	}
-	#cameraPanel .camSliderHead b {
+	:is(#cameraPanel, #swellPanel) .camSliderHead b {
 	  font-weight: 500;
 	  font-variant-numeric: tabular-nums;
 	  color: #7fd4ff;
 	}
-	#cameraPanel input[type=range] {
+	:is(#cameraPanel, #swellPanel) input[type=range] {
 	  width: 100%;
 	  height: 26px;
 	  margin: 0;
 	  accent-color: #7fd4ff;
 	  touch-action: none;
 	}
-	#cameraPanel .camActions {
+	:is(#cameraPanel, #swellPanel) .camActions {
 	  display: flex;
 	  justify-content: space-between;
 	  margin-top: 4px;
 	}
-	#viewChrome #cameraPanel button {
+	#viewChrome :is(#cameraPanel, #swellPanel) button {
 	  padding: 12px 0;
 	  font-family: ui-sans-serif, system-ui, sans-serif;
 	  font-size: 13px;
 	}
-	#viewChrome #cameraPanel button::after { display: none; }
+	#viewChrome :is(#cameraPanel, #swellPanel) button::after { display: none; }
+	#swellBtn[hidden],
+	#swellBtn[hidden] + .viewChromeSep { display: none; }
+	#swellPanel .camNote {
+	  margin: 4px 0 0;
+	  font-size: 12px;
+	  line-height: 1.35;
+	  color: rgba(255,255,255,0.7);
+	}
+	#swellPanel .camNote:empty { display: none; }
+	#swellPanel.noSwell .camSlider,
+	#swellPanel.noSwell .camActions { display: none; }
 	#viewChrome a:hover,
 	#viewChrome button:hover { text-decoration: underline; }
 	#viewChrome .viewChromeSep {
@@ -1087,6 +1119,8 @@
 	body.atlas-open #ghostTimeline,
 	body.atlas-open #replayBadge,
 	body.atlas-open #zoomBtn,
+	body.atlas-open #waveNow,
+	body.pro-open #waveNow,
 	body.atlas-open #brandMark {
 	  display: none;
 	}
@@ -1364,6 +1398,9 @@
 	  transition: transform 0.6s ease, opacity 0.6s ease;
 	}
 	body.phone.hud-riding #brandMark { opacity: 0 !important; }
+	/* Riding, the Pegasus is gone and the wave's height takes its place. */
+	body.phone #waveNow { top: calc(var(--top) + 96px); font-size: 14px; }
+	body.phone.hud-riding #waveNow { transform: translate(-50%, -90px); }
 	body.phone #rideChrome { left: var(--left); top: calc(var(--top) + 56px); }
 	body.phone #rideChrome #ghostHud .hudLink { padding: 9px 0; font-size: 14px; }
 	body.phone #ghostChoices .ghostChoice { padding: 9px 0; font-size: 14px; }
@@ -1392,6 +1429,7 @@
 	  pointer-events: auto;
 	  touch-action: pan-y;
 	}
+	body.phone #viewChrome.menu-open > * { flex: none; }
 	body.phone #viewChrome.menu-open > .viewChromeRow {
 	  display: flex;
 	  flex-direction: column;
@@ -1447,6 +1485,8 @@
   <canvas id="groundCanvas"></canvas>
   <canvas id="gameCanvas"></canvas>
   <img id="brandMark" src="img/efoil-racing-mark.gif" alt="eFoil Racing" width="650" height="488">
+  <!-- The wave the rider is on, or the next one, at a surf spot -->
+  <div id="waveNow" hidden><span></span> <b></b></div>
   <!-- Bottom-center speedometer + laptime -->
   <div id="rideMeter">
 	<div id="bankAngleDisplay">0°</div>
@@ -1552,6 +1592,8 @@
 	    <button type="button" id="cameraBtn" aria-expanded="false" aria-controls="cameraPanel">V Camera</button>
 	    <span class="viewChromeSep" aria-hidden="true">&bull;</span>
 	  </span>
+	  <button type="button" id="swellBtn" aria-expanded="false" aria-controls="swellPanel" hidden>S Swell</button>
+	  <span class="viewChromeSep" aria-hidden="true">&bull;</span>
 	  <button type="button" id="zoomBtn">Z Race zoom</button>
 	</div>
 	<div class="viewChromeRow" id="trackLinks">
@@ -1560,6 +1602,7 @@
 	  <a id="editTrackLink" href="designer.html">Edit track</a>
 	</div>
 	<div id="cameraPanel" hidden></div>
+	<div id="swellPanel" hidden></div>
   </div>
   <div id="atlasHud">
 	<div id="atlasCard"></div>

@@ -350,6 +350,10 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
       v = add(v, at.f, o.ms);
       v = add(v, at.up, at.flow);
       v = add(v, [p.dx, p.dy, 0], p.speed);
+      // It was coming away from the water too. Only the level part of that is
+      // kept: without it the speed drops as it leaves, with all of it every jump
+      // goes higher.
+      if (s.gap < Infinity) v = add(v, [at.n[0], at.n[1], 0], s.gapV);
       const e = cross(at.n, at.up);
       leave(v, e.map(c => c * clamp(go * at.bend * tune.spinShare, -tune.spinMost, tune.spinMost)), s.z, 'wave');
       return place;

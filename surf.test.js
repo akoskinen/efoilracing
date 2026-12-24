@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfLineup, surfOut, surfSea, surfSpotNear, surfStart, surfUsualM, surfWaves } from './surf.js';
+import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfHeight, surfLandings, surfNext, surfShare, SURF_SET, surfLineup, surfOut, surfSea, surfSpotNear, surfStart, surfUsualM, surfWaves } from './surf.js';
 import { CHASE_DEFAULTS, CHASE_SURF, surfChase } from './chaseCam.js';
 import { validateTrack } from './trackSchema.js';
 
@@ -142,6 +142,8 @@ test('the water runs out level behind a wave and ahead of the next, however high
       for (let a = -900; a < p.runM; a += 0.5) {
         const hit = surfAt(p, waves, p.x + (p.dx * a - p.dy * 60) * PPM, p.y + (p.dy * a + p.dx * 60) * PPM, {}, true);
         // Where one wave's water ends and the open sea or the next one begins.
+        // A wave only just rising, a hand high, is shorter than these steps.
+        if (hit && hit.waveM < 0.2 || last?.hit && last.hit.waveM < 0.2) { last = { hit }; continue; }
         if (last && !(hit && last.hit && Math.abs(hit.u - last.hit.u) < 5)) {
           assert.ok(Math.abs((hit ? hit.h : 0) - (last.hit ? last.hit.h : 0)) < 0.02, `a step at ${h} m`);
         }
@@ -203,11 +205,12 @@ test('the crashes have no beat, and a small wave has few and fading ones', () =>
 test('the roar starts when the lip lands, surges, and fizzles out at the beach', () => {
   for (const h of [3, 30]) {
     const p = place(h);
-    const w0 = surfStart(p, 40);
+    const big = [38, 39].find(i => surfShare(i) === 1);
+    const w0 = surfStart(p, big);
     // An ear that stays 3 heights in front of the wave, off to one side.
     const at = t => {
       const a = p.speed * t + 3 * h;
-      return surfHeard(p, surfWaves(p, w0 + t).filter(w => w.i === 40), p.x + (p.dx * a - p.dy * 20) * PPM, p.y + (p.dy * a + p.dx * 20) * PPM, 3).level;
+      return surfHeard(p, surfWaves(p, w0 + t).filter(w => w.i === big), p.x + (p.dx * a - p.dy * 20) * PPM, p.y + (p.dy * a + p.dx * 20) * PPM, 3).level;
     };
     assert.equal(at(0.8 * p.slow), 0);
     const mid = Array.from({ length: 120 }, (_, k) => at(3 * p.slow + k * 0.1));
@@ -335,9 +338,9 @@ test('a ride starts behind the break: no wave of any size reaches it breaking', 
   }
 });
 
-test("the map dives to the start at each spot's usual height, 30 m at Nazaré", () => {
+test("the map dives to the start at each spot's usual height: 4 m at Peniche, 15 m at Nazaré", () => {
   const { tracks } = JSON.parse(readFileSync(new URL('surf-spots.json', import.meta.url), 'utf8'));
-  assert.deepEqual(SURF_SPOTS.map(surfUsualM), [3.2, 30]);
+  assert.deepEqual(SURF_SPOTS.map(surfUsualM), [4, 15]);
   for (const { place, track } of tracks) {
     const spot = surfSpotNear(place.lat, place.lng);
     const at = surfLineup(placeSurf(spot, { x: 0, y: 0 }, 1, surfUsualM(spot)));
@@ -353,4 +356,54 @@ test('the camera waits low at a surf spot, unless the rider set their own', () =
   assert.equal(at.fastHeightM, CHASE_DEFAULTS.fastHeightM);
   const own = { ...CHASE_DEFAULTS, slowHeightM: 40 };
   assert.equal(surfChase(own), own);
+});
+
+test('waves come in sets: the first is the smallest, the third and fourth the biggest', () => {
+  let thirds = 0;
+  for (let set = -5; set < 45; set++) {
+    const h = Array.from({ length: SURF_SET }, (_, k) => surfShare(set * SURF_SET + k));
+    const wave = h.slice(0, 5);
+    assert.equal(Math.min(...wave), wave[0]);
+    assert.equal(Math.max(...wave), 1);
+    assert.deepEqual([...wave].sort((a, b) => b - a).slice(0, 2).sort(), [wave[2], wave[3]].sort());
+    assert.ok(h[5] < wave[0], 'and a lull after it');
+    if (wave[2] === 1) thirds++;
+  }
+  assert.ok(thirds > 12 && thirds < 38);
+});
+
+test('the height shown grows as a wave comes in and shrinks as it runs out', () => {
+  for (const spot of SURF_SPOTS) for (const m of [1, surfUsualM(spot), 30]) {
+    const p = placeSurf(spot, { x: 0, y: 0 }, PPM, m);
+    // The biggest wave of a set.
+    const i = [2, 3].find(k => surfShare(k) === 1);
+    const h = [];
+    for (let t = -p.comeS + 0.5; t < p.runM / p.speed + p.layS; t += 0.25) {
+      const w = surfWaves(p, surfStart(p, i) + t).find(v => v.i === i);
+      if (w) h.push(surfHeight(p, w));
+    }
+    const top = h.indexOf(Math.max(...h));
+    assert.ok(Math.abs(h[top] - m) < 0.06 * m, `${spot.name}: ${h[top]} of ${m} m`);
+    assert.ok(h[0] < 0.2 * m && h.at(-1) < 0.2 * m);
+    for (let k = 1; k < h.length; k++) {
+      assert.ok(Math.abs(h[k] - h[k - 1]) < 0.12 * m, 'no jumps');
+      if (k < top) assert.ok(h[k] >= h[k - 1] - 0.01 * m);
+    }
+  }
+});
+
+test('from the lineup there is always a next wave to announce', () => {
+  for (const spot of SURF_SPOTS) for (const m of [1, surfUsualM(spot), 30]) {
+    const p = placeSurf(spot, { x: 0, y: 0 }, PPM, m);
+    const at = surfLineup(p);
+    let last = -Infinity;
+    for (let t = 0; t < 600; t += 0.5) {
+      const w = surfNext(p, t, at.x, at.y);
+      assert.ok(w.i === last || w.i === last + 1 || last === -Infinity, `${spot.name} ${m} m at ${t} s`);
+      // Nothing already on the water is nearer.
+      const hit = surfAt(p, surfWaves(p, t), at.x, at.y, {}, true);
+      if (hit && hit.u > 0) assert.equal(hit.i, w.i);
+      last = w.i;
+    }
+  }
 });

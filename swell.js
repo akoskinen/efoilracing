@@ -42,7 +42,7 @@ const SPREAD = [-45, -36, -27, -18, -9, 0, 9, 18, 27, 36, 45];
 const SHORE_FROM_M = 3;
 const SHORE_TO_M = 38;
 // A high swell needs longer for it, this many of its heights.
-const SHORE_TO_HEIGHTS = 10;
+const SHORE_TO_HEIGHTS = 14;
 const GRID_N = 512;
 // The lifted water reaches this far from the eye, flat again by the end.
 export const SWELL_REACH_M = 650;
@@ -61,6 +61,18 @@ export function travelDir(fromDeg) {
   const a = fromDeg * Math.PI / 180;
   return { x: -Math.sin(a), y: Math.cos(a) };
 }
+
+/**
+ * How much of a swell is left this far from the shore. The nearer, the lower it
+ * can be, but a higher swell is never the lower one at the same spot.
+ */
+export function shoreShare(heightM, shoreM) {
+  const t = clamp01(shoreM / (SHORE_TO_HEIGHTS * heightM));
+  return smooth(SHORE_FROM_M, SHORE_TO_M, shoreM) * t * (2 - t);
+}
+
+/** The swell on a usual day, by how wide the sea is open. A narrow opening lets less in. */
+export const usualSwell = openDeg => SWELL_DEFAULT.heightM * Math.min(1, 0.4 + openDeg / 150);
 
 /** The period of a wind sea this high: it grows with the root of the height, so a high one is long, not steep. */
 export const swellPeriod = heightM => SWELL_DEFAULT.periodS * Math.sqrt(Math.max(1, heightM / SWELL_DEFAULT.heightM));
@@ -202,8 +214,7 @@ export async function buildSwell(nearMap, farMap, wish = {}, pause = async () =>
   const sea = openSea(far);
   if (!sea || (sea.openDeg < 30 && wish.fromDeg == null)) return null;
   const fromDeg = wish.fromDeg ?? sea.fromDeg;
-  // A narrow opening lets less in.
-  const heightM = (wish.heightM ?? SWELL_DEFAULT.heightM) * (wish.heightM ? 1 : Math.min(1, 0.4 + sea.openDeg / 150));
+  const heightM = wish.heightM ?? usualSwell(sea.openDeg);
   if (!(heightM > 0)) return null;
   const grids = [far, near];
   for (const g of grids) {
@@ -237,8 +248,8 @@ export async function buildSwell(nearMap, farMap, wish = {}, pause = async () =>
     win: g.win,
     bytes: Uint8Array.from(g.sum, (v, i) => {
       // Energy adds up, so height is its square root.
-      const share = Math.sqrt(v / all) * smooth(SHORE_FROM_M, Math.max(SHORE_TO_M, SHORE_TO_HEIGHTS * heightM), g.shore[i]);
-      return share < 0.03 ? 0 : Math.round(share * 255);
+      const share = Math.sqrt(v / all) * shoreShare(heightM, g.shore[i]);
+      return share * heightM < 0.036 ? 0 : Math.round(share * 255);
     })
   });
   return { fromDeg, heightM, openDeg: sea.openDeg, waves: swellWaves({ fromDeg, heightM, periodS: wish.periodS }), near: finish(near), far: finish(far) };
