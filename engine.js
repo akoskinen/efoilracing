@@ -40,7 +40,7 @@ import {
 } from "./globe.js";
 import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './mapPad.js';
 import { mountCameraPanel } from "./cameraPanel.js";
-import { SWELL_RANGE_M, metres, mountSwellPanel } from "./swellPanel.js";
+import { SWELL_RANGE_M, mountSwellPanel } from "./swellPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
@@ -5501,11 +5501,14 @@ function stepWaveNow() {
     if (here && here.u > ON_WAVE_H[0] * here.waveM && here.u < ON_WAVE_H[1] * here.waveM) on = surf.waves.find(w => w.i === here.i);
     if (!on) next = surfNext(surf.place, surf.time, pos.x, pos.y);
   }
-  const hidden = !on && !next;
+  const hidden = !on && next == null;
   if (waveNow.hidden !== hidden) waveNow.hidden = hidden;
   if (hidden) return;
   const name = on ? 'This wave' : 'Incoming';
-  const text = metres(on ? surfHeight(surf.place, on) : next.full);
+  // Both are how high the wave stands now, so the rider can read from where it
+  // is and how fast it grows how big it will be. Far out it has yet to rise.
+  const wave = on || surf.waves.find(w => w.i === next);
+  const text = `${(wave ? surfHeight(surf.place, wave) : 0).toFixed(1)} m`;
   if (waveNowName.textContent !== name) waveNowName.textContent = name;
   if (waveNowM.textContent !== text) waveNowM.textContent = text;
 }

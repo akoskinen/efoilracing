@@ -270,7 +270,7 @@ Branch `cursor/swell-sets`, 24 December 2026. Details are in the roadmap under "
 
 - **S Swell** in the menu is a slider from 1 to 30 m (`swellPanel.js`). Each place remembers its own height (`efoil_swell` in localStorage). Usual heights: Peniche 4 m, Nazaré 15 m, courses about 1 m. In a spot's `SURF_SPOTS` entry `usualM` is that height; `heightM` is the size its other numbers are written for, so never change `heightM` to make waves bigger.
 - At a surf spot the number is the biggest wave of a set. The six waves of `SET` in `surf.js` go 57, 75, 92, 100, 71 and 40%, the third and fourth swapping places at random.
-- Under the Pegasus: "This wave" is the live height of the wave under the board, "Incoming" how high the next one will get (`stepWaveNow` in `engine.js`). Surf spots only.
+- Under the Pegasus: "This wave" is the live height of the wave under the board, "Incoming" the live height of the next one as it builds, never how big it is going to get: the rider reads that from the wave (Antti, 24 December 2026). `stepWaveNow` in `engine.js`. Surf spots only.
 - A new height settles the water first, then swaps it, and puts the rider back behind the break.
 - More swell must never mean lower water anywhere: `shoreShare` in `swell.js`.
 

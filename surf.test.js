@@ -398,12 +398,12 @@ test('from the lineup there is always a next wave to announce', () => {
     const at = surfLineup(p);
     let last = -Infinity;
     for (let t = 0; t < 600; t += 0.5) {
-      const w = surfNext(p, t, at.x, at.y);
-      assert.ok(w.i === last || w.i === last + 1 || last === -Infinity, `${spot.name} ${m} m at ${t} s`);
+      const i = surfNext(p, t, at.x, at.y);
+      assert.ok(i === last || i === last + 1 || last === -Infinity, `${spot.name} ${m} m at ${t} s`);
       // Nothing already on the water is nearer.
       const hit = surfAt(p, surfWaves(p, t), at.x, at.y, {}, true);
-      if (hit && hit.u > 0) assert.equal(hit.i, w.i);
-      last = w.i;
+      if (hit && hit.u > 0) assert.equal(hit.i, i);
+      last = i;
     }
   }
 });

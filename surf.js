@@ -365,15 +365,15 @@ export function surfHeight(p, w) {
 }
 
 /**
- * The next wave to reach a point in world px: which one, and how high it will
- * stand where it breaks. It may be too far out to have risen yet.
+ * Which wave is the next to reach a point in world px. It may be too far out to
+ * have risen yet, and so not be among surfWaves.
  */
 export function surfNext(p, time, x, y) {
   const here = onBreak(p, x, y);
   for (let i = Math.floor((time - here.along / p.speed) / p.everyS) - 3; ; i++) {
     const side = Math.abs(here.across - surfShift(p, i));
     const crest = p.speed * (time - surfStart(p, i)) - side * side / (2 * BEND_M * p.wide);
-    if (crest < here.along) return { i, full: p.heightM * surfShare(i) };
+    if (crest < here.along) return i;
   }
 }
 
