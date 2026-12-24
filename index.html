@@ -1281,6 +1281,7 @@
 	}
 	#touchSteer.held, #touchGas.held { opacity: 0.9; }
 	#touchSteer {
+	  --reach: var(--travel);
 	  left: calc(max(20px, env(safe-area-inset-left, 0px)) + var(--travel) + var(--knob) / 2);
 	  bottom: calc(max(34px, env(safe-area-inset-bottom, 0px)) + var(--knob) / 2);
 	}
@@ -1299,9 +1300,9 @@
 	  background: rgba(6, 14, 20, 0.16);
 	}
 	#touchSteer::before {
-	  left: calc(var(--travel) * -1 - var(--knob) / 2);
+	  left: calc(var(--reach) * -1 - var(--knob) / 2);
 	  top: calc(var(--knob) / -2);
-	  width: calc(var(--travel) * 2 + var(--knob));
+	  width: calc(var(--reach) * 2 + var(--knob));
 	  height: var(--knob);
 	}
 	#touchGas::before {
@@ -1319,7 +1320,8 @@
 	  border-radius: 50%;
 	  background: rgba(255, 255, 255, 0.85);
 	}
-	#touchGas.held i { background: #7fd4ff; }
+	#touchGas.held i, #touchSteer.rail i { background: #7fd4ff; }
+	#touchSteer i { transition: background 0.1s linear; }
 
 	#rideGuide .thumbs { display: none; }
 	@media (pointer: coarse) {
@@ -1651,7 +1653,7 @@
 	<div class="controls">
 	  <h2>Ride controls</h2>
 	  <div class="thumbs">
-		<p><strong>Left thumb</strong> Slide sideways to steer</p>
+		<p><strong>Left thumb</strong> Slide sideways to steer, past the end for a rail turn</p>
 		<p><strong>Right thumb</strong> Hold for full power, slide down for less</p>
 	  </div>
 	  <div class="bindings">

@@ -23,7 +23,8 @@ import {
   CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
-import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
+import { createTouchDrive, GAS_REACH_PX, STEER_REACH_PX } from "./touchDrive.js";
+import { buzz } from "./haptics.js";
 import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
@@ -4731,7 +4732,7 @@ function racingPad() {
   }
   // Two thumbs on the glass are the same stick and trigger.
   if (!connected && ridingByTouch()) {
-    return { steer: touchDrive.steer, steerOn: touchDrive.steer !== 0, throttle: touchDrive.throttle, rail, connected: true };
+    return { steer: touchDrive.steer, steerOn: touchDrive.steer !== 0, throttle: touchDrive.throttle, rail: rail || touchDrive.rail, connected: true };
   }
   return { steer, steerOn, throttle, rail, connected };
 }
@@ -10011,10 +10012,12 @@ const touchControls = {
     },
 
     applyRacingTouches(touches) {
+        const rail = touchDrive.rail;
         touchDrive.update(
             Array.from(touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY })),
             window.innerWidth, window.innerHeight
         );
+        if (touchDrive.rail && !rail && ridingByTouch()) buzz();
     },
 
     // Touch events drive the globe only in a browser without pointer
@@ -10162,7 +10165,7 @@ const touchEls = {
 let touchShown = null;
 
 // The stick and the trigger wait faintly in the bottom corners, and move
-// under the thumb that lands. The trigger then stays there (touchDrive.js).
+// under the thumb that lands. They stay there until it lifts (touchDrive.js).
 function syncTouchControls() {
     const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
         !document.body.classList.contains('pro-open');
@@ -10181,7 +10184,10 @@ function syncTouchControls() {
     };
     const stick = touchDrive.stickAt;
     const gas = touchDrive.gasAt;
+    // Past a full lean the knob stands out of its track, in blue: a rail turn.
     place(touchEls.steer, stick, stick ? stick.dx : 0, 0);
+    touchEls.steer.classList.toggle('rail', !!stick && stick.rail);
+    touchEls.steer.style.setProperty('--reach', `${stick ? stick.reach : STEER_REACH_PX}px`);
     // With no thumb on it there is no power, so the knob waits at the bottom.
     const reach = gas ? gas.reach : GAS_REACH_PX;
     place(touchEls.gas, gas, 0, (1 - touchDrive.throttle) * reach);

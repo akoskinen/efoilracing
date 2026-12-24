@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTouchDrive, STEER_REACH_PX, GAS_REACH_PX } from './touchDrive.js';
+import { createTouchDrive, STEER_REACH_PX, GAS_REACH_PX, RAIL_ON_PX } from './touchDrive.js';
 
 const W = 400;
 const H = 700;
@@ -16,15 +16,39 @@ test('landing on the left steers nothing until the thumb slides', () => {
   assert.equal(d.steer, 0);
 });
 
-test('turning back from far past the end answers at once', () => {
+test('the stick stays where it landed when the thumb slides past the end', () => {
   const d = createTouchDrive();
-  d.update([{ id: 1, x: 60, y: 500 }], W, H);
-  d.update([{ id: 1, x: 190, y: 500 }], W, H);
+  d.update([{ id: 1, x: 90, y: 500 }], W, H);
+  for (const [x, steer] of [[260, 1], [90, 0], [2, -1], [90 + STEER_REACH_PX, 1]]) {
+    d.update([{ id: 1, x, y: 520 }], W, H);
+    near(d.steer, steer);
+    assert.equal(d.stickAt.x, 90);
+    assert.equal(d.stickAt.y, 500);
+  }
+});
+
+test('past a full lean is the rail turn, and it ends a little further back', () => {
+  const d = createTouchDrive();
+  const at = dx => { d.update([{ id: 1, x: 95 + dx, y: 500 }], W, H); return d.rail; };
+  assert.equal(at(0), false);
+  assert.equal(at(STEER_REACH_PX), false, 'a full lean alone is no rail turn');
+  assert.equal(at(RAIL_ON_PX - 1), false);
+  assert.equal(at(RAIL_ON_PX), true);
+  assert.equal(at(RAIL_ON_PX - 6), true, 'a trembling thumb keeps it');
+  assert.equal(at(STEER_REACH_PX), false);
   near(d.steer, 1);
-  d.update([{ id: 1, x: 170, y: 500 }], W, H);
-  assert.ok(d.steer < 0.7, d.steer);
-  d.update([{ id: 1, x: 190 - 2 * STEER_REACH_PX, y: 500 }], W, H);
+  assert.equal(at(-RAIL_ON_PX - 10), true);
   near(d.steer, -1);
+  d.update([], W, H);
+  assert.equal(d.rail, false);
+});
+
+test('a thumb near the edge can still reach a full lean and the rail turn', () => {
+  const d = createTouchDrive();
+  d.update([{ id: 1, x: 45, y: 500 }], W, H);
+  d.update([{ id: 1, x: 5, y: 500 }], W, H);
+  near(d.steer, -1);
+  assert.equal(d.rail, true);
 });
 
 test('the right thumb is a trigger: full on landing, less sliding down', () => {
