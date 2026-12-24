@@ -12,7 +12,7 @@
 
 import * as THREE from './lib/three/three.module.min.js';
 import { airUniforms, CITY_AIR_FRAG, SUN_DIR } from './chaseAir.js';
-import { FAR_GRID, NEAR_GRID, FLAT, TOWER, readTown, spanOf } from './townFile.js';
+import { FAR_GRID, NEAR_GRID, FLAT, FORT, LIGHTHOUSE, TOWER, WHITEWASH, readTown, spanOf } from './townFile.js';
 import { latLngToMeters } from './trackSchema.js';
 
 const RETRY_MS = 60000;
@@ -25,6 +25,10 @@ const WALLS = [
 ];
 // Newer blocks with flat roofs are paler.
 const BLOCKS = [[0.92, 0.89, 0.82], [0.90, 0.84, 0.74], [0.94, 0.92, 0.88], [0.88, 0.80, 0.70]];
+// Nazaré: whitewash, here and there a house in a soft colour.
+const WHITES = [[0.97, 0.96, 0.93], [0.95, 0.95, 0.94], [0.98, 0.97, 0.95], [0.94, 0.91, 0.84], [0.97, 0.96, 0.94], [0.93, 0.86, 0.68], [0.96, 0.95, 0.92], [0.86, 0.80, 0.76]];
+const FORT_STONE = [0.99, 0.91, 0.76];
+const LAMP_RED = [0.86, 0.13, 0.08];
 const FLOOR_M = 3.1;
 const BAY_M = 3.4;
 
@@ -65,11 +69,12 @@ export function groundMesh(town) {
       }
     }
   };
-  const k = NEAR_GRID.cell * NEAR_GRID.n / FAR_GRID.cell;
-  const i0 = (NEAR_GRID.x - FAR_GRID.x) / FAR_GRID.cell;
-  const j0 = (NEAR_GRID.y - FAR_GRID.y) / FAR_GRID.cell;
+  const fine = town.nearGrid || NEAR_GRID;
+  const k = fine.cell * fine.n / FAR_GRID.cell;
+  const i0 = (fine.x - FAR_GRID.x) / FAR_GRID.cell;
+  const j0 = (fine.y - FAR_GRID.y) / FAR_GRID.cell;
   add(FAR_GRID, town.far, (i, j) => i >= i0 && i < i0 + k && j >= j0 && j < j0 + k);
-  add(NEAR_GRID, town.near, null);
+  add(fine, town.near, null);
   return { pos, index };
 }
 
@@ -107,16 +112,17 @@ export function longAxis(ring) {
 const ringArea = r => r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
 
 /** Adds walls to `walls` and roofs to `roofs` (the ground's own format). */
-export function addBuilding(b, walls, roofs, triangulate) {
-  if (b.kind === TOWER) return addTower(b, walls);
+export function addBuilding(b, walls, roofs, triangulate, style = 0) {
+  if (b.kind === TOWER) return addTower(b, walls, style);
+  if (b.kind === LIGHTHOUSE) return addLighthouse(b, walls);
   const { ring, base, ridge, seed } = b;
   const n = ring.length;
   const axis = ridge > b.eave + 0.3 ? longAxis(ring) : null;
   // Tiles here lie at 25° or so. The scan reads the lowest roof edge too low
   // (it mixes in the street), and a small house would get a witch's hat.
   const eave = axis ? Math.max(b.eave, ridge - 0.45 * axis.across) : b.eave;
-  const palette = b.kind === FLAT ? BLOCKS : WALLS;
-  const paint = palette[seed % palette.length];
+  const palette = style === WHITEWASH ? WHITES : b.kind === FLAT ? BLOCKS : WALLS;
+  const paint = b.kind === FORT ? FORT_STONE : palette[seed % palette.length];
   const tone = 0.94 + (seed % 13) / 100;
   const floors = Math.max(1, Math.round((eave - base) / FLOOR_M));
   for (let i = 0; i < n; i++) {
@@ -125,13 +131,14 @@ export function addBuilding(b, walls, roofs, triangulate) {
     const len = Math.hypot(bx - ax, by - ay);
     if (len < 0.2) continue;
     const lit = tone * light((by - ay) / len, -(bx - ax) / len, 0);
-    const bays = len < 1.8 ? 0 : Math.max(1, Math.round(len / BAY_M));
+    const bays = len < 1.8 || b.kind === FORT ? 0 : Math.max(1, Math.round(len / BAY_M));
     const at = walls.pos.length / 3;
     walls.pos.push(ax, ay, base, bx, by, base, bx, by, eave, ax, ay, eave);
     // Bays along the wall, floors counted down from the eave.
     walls.at.push(0, floors, bays, floors, bays, 0, 0, 0);
     for (let k = 0; k < 4; k++) walls.col.push(...paint.map(c => Math.min(255, Math.round(255 * c * lit * 0.8))), seed);
     walls.index.push(at, at + 1, at + 2, at, at + 2, at + 3);
+    if (b.kind === FORT) addFortWall(b, ring[i], ring[(i + 1) % n], len, lit, walls);
   }
   const put = (x, y, z, l) => { roofs.pos.push(x, y, z, l); return roofs.pos.length / 4 - 1; };
   // A hipped roof needs an outline close to its box. The rest stay flat.
@@ -166,7 +173,7 @@ export function addBuilding(b, walls, roofs, triangulate) {
 }
 
 /** A bell tower: a plain shaft, two belfry storeys with openings, a cap. */
-function addTower({ ring, base, eave, ridge, seed }, walls) {
+function addTower({ ring, base, eave, ridge, seed }, walls, style) {
   const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
   const cy = ring.reduce((s, p) => s + p[1], 0) / ring.length;
   const tall = ridge - base;
@@ -185,8 +192,60 @@ function addTower({ ring, base, eave, ridge, seed }, walls) {
       const k = walls.pos.length / 3;
       walls.pos.push(...at(a, w0, lo), ...at(b, w0, lo), ...at(b, w1, hi), ...at(a, w1, hi));
       walls.at.push(0, 1, bays, 1, bays, 0, 0, 0);
-      const paint = w1 < 0.1 ? [0.62, 0.52, 0.42] : WALLS[4];
+      const paint = w1 < 0.1 ? [0.62, 0.52, 0.42] : style === WHITEWASH ? WHITES[0] : WALLS[4];
       for (let c = 0; c < 4; c++) walls.col.push(...paint.map(v => Math.min(255, Math.round(255 * v * lit * 0.8))), seed);
+      walls.index.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    }
+  }
+}
+
+/** What an old fort's wall shows: a stone rope below the parapet and a few small dark windows. */
+function addFortWall({ base, eave }, [ax, ay], [bx, by], len, lit, walls) {
+  const [ox, oy] = [(by - ay) / len, -(bx - ax) / len];
+  const plate = (u0, u1, z0, z1, off, paint) => {
+    const k = walls.pos.length / 3;
+    for (const [u, z] of [[u0, z0], [u1, z0], [u1, z1], [u0, z1]]) {
+      walls.pos.push(ax + (bx - ax) * u / len + ox * off, ay + (by - ay) * u / len + oy * off, z);
+      walls.at.push(0, 0.5);
+      walls.col.push(...paint.map(c => Math.min(255, Math.round(255 * c * lit * 0.8))), 0);
+    }
+    walls.index.push(k, k + 1, k + 2, k, k + 2, k + 3);
+  };
+  plate(0, len, eave - 1.25, eave - 0.95, 0.18, [0.80, 0.70, 0.55]);
+  if (eave - base < 12 || len < 8) return;
+  const many = Math.floor(len / 6.5);
+  for (let i = 0; i < many; i++) {
+    const u = (i + 0.5) / many * len;
+    plate(u - 0.45, u + 0.45, eave - 3.6, eave - 2.3, 0.06, [0.16, 0.14, 0.12]);
+  }
+}
+
+/** A round red lantern tower: shaft, gallery, glass and cap. */
+function addLighthouse({ ring, base, ridge }, walls) {
+  const cx = (ring[0][0] + ring[2][0]) / 2;
+  const cy = (ring[0][1] + ring[2][1]) / 2;
+  const r = (ring[2][0] - ring[0][0]) / 2;
+  const tall = ridge - base;
+  const n = 14;
+  const glass = [0.30, 0.38, 0.42];
+  // [from, to, width there, width there, paint]
+  const tiers = [
+    [0, 0.6, 1, 0.94, LAMP_RED], [0.6, 0.63, 0.94, 1.35, LAMP_RED], [0.63, 0.7, 1.35, 1.35, LAMP_RED], [0.7, 0.7, 1.35, 0.7, LAMP_RED],
+    [0.7, 0.88, 0.7, 0.7, glass], [0.88, 0.9, 0.7, 0.86, LAMP_RED], [0.9, 1, 0.86, 0.06, LAMP_RED]
+  ];
+  for (const [lo, hi, w0, w1, paint] of tiers) {
+    for (let i = 0; i < n; i++) {
+      const a = i / n * 2 * Math.PI;
+      const b = (i + 1) / n * 2 * Math.PI;
+      const up = hi > lo ? Math.max(-0.7, Math.min(0.9, (w0 - w1) * r / ((hi - lo) * tall))) : 1;
+      const flat = Math.sqrt(1 - up * up);
+      const lit = light(Math.cos((a + b) / 2) * flat, Math.sin((a + b) / 2) * flat, up);
+      const k = walls.pos.length / 3;
+      for (const [t, w, z] of [[a, w0, lo], [b, w0, lo], [b, w1, hi], [a, w1, hi]]) {
+        walls.pos.push(cx + Math.cos(t) * w * r, cy + Math.sin(t) * w * r, base + z * tall);
+        walls.at.push(0, 0.5);
+        walls.col.push(...paint.map(v => Math.min(255, Math.round(255 * v * lit * 0.8))), 0);
+      }
       walls.index.push(k, k + 1, k + 2, k, k + 2, k + 3);
     }
   }
@@ -228,20 +287,48 @@ void main() {
 }
 `;
 
+const box = g => [g.x, g.y, spanOf(g), spanOf(g)];
 const rect = g => `vec4(${g.x.toFixed(1)}, ${g.y.toFixed(1)}, ${spanOf(g).toFixed(1)}, ${spanOf(g).toFixed(1)})`;
 
-const GROUND_FRAG = `
+export const GROUND_FRAG = `
 precision highp float;
 uniform sampler2D u_near;
 uniform sampler2D u_far;
+uniform vec4 u_nearAt;
 varying vec3 vAt;
 varying float vLight;
 ${CITY_AIR_FRAG}
+#ifdef CLIFF
+float stone(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  vec4 h = fract(sin(vec4(dot(i, vec2(12.99, 78.23)), dot(i + vec2(1.0, 0.0), vec2(12.99, 78.23)),
+    dot(i + vec2(0.0, 1.0), vec2(12.99, 78.23)), dot(i + 1.0, vec2(12.99, 78.23)))) * 437.585);
+  return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
+}
+// A photo from above smears down a cliff. There the rock is painted: layers of
+// pale and rusty limestone, cracked across, darker and wet at the waterline.
+vec3 cliffRock(vec3 at, vec3 n, float m) {
+  float along = abs(n.x) > abs(n.y) ? at.y : at.x;
+  float bend = at.z + 2.5 * stone(vec2(along * 0.045, at.z * 0.05)) + 0.10 * along;
+  float fine = 1.0 - smoothstep(0.25, 1.2, m);
+  float coarse = 1.0 - smoothstep(1.5, 6.0, m);
+  float beds = mix(0.5, stone(vec2(bend * 0.42, along * 0.013)), coarse);
+  float thin = mix(0.5, stone(vec2(bend * 1.9, along * 0.06)), fine);
+  float crack = mix(0.5, stone(vec2(along * 0.5, at.z * 0.09)), coarse);
+  vec3 c = mix(vec3(0.60, 0.47, 0.33), vec3(0.83, 0.74, 0.58), beds);
+  c = mix(c, vec3(0.56, 0.36, 0.24), 0.55 * smoothstep(0.6, 0.85, stone(vec2(along * 0.03, bend * 0.16) + 7.0)));
+  c *= 0.62 + 0.34 * thin + 0.32 * crack;
+  float wet = 1.0 - smoothstep(1.5, 6.0, at.z + 2.0 * crack);
+  return mix(c, c * vec3(0.42, 0.44, 0.42), wet);
+}
+#endif
 void main() {
   // The ground runs on below the water. Stopping it here, not at a corner of
   // the grid, gives a clean waterline.
   if (vAt.z < 0.0) discard;
-  const vec4 N = ${rect(NEAR_GRID)};
+  vec4 N = u_nearAt;
   const vec4 F = ${rect(FAR_GRID)};
   vec2 n = (vAt.xy - N.xy) / N.zw;
   vec2 f = (vAt.xy - F.xy) / F.zw;
@@ -251,7 +338,26 @@ void main() {
   vec3 c = mix(far, near, e.x * e.y);
   // The aerial photo is dark in the woods. Open the shadows a little.
   c = pow(c, vec3(0.86));
-  c = mix(c, c * c * 0.95, smoothstep(0.55, 0.95, c.g) * 0.55) * vLight;
+  c = mix(c, c * c * 0.95, smoothstep(0.55, 0.95, c.g) * 0.55);
+#ifdef CLIFF
+  vec3 dx = dFdx(vAt);
+  vec3 dy = dFdy(vAt);
+  vec3 way = normalize(cross(dx, dy));
+  float steep = 1.0 - smoothstep(0.50, 0.74, abs(way.z));
+  // The photo's own hard shadows lie wrong on a slope, and are blue on a ledge.
+  float shade = 1.0 - smoothstep(0.16, 0.30, dot(c, vec3(0.35, 0.45, 0.2)));
+  steep = max(steep, shade * max(1.0 - smoothstep(0.74, 0.92, abs(way.z)), smoothstep(0.0, 0.05, c.b - c.g) * step(6.0, vAt.z)));
+  // The photo and the scan met different tides. Sea in the photo that lies on
+  // dry ground here becomes sand, wet by the water.
+  float low = 1.0 - smoothstep(3.0, 5.0, vAt.z);
+  if (low > 0.0) {
+    float sea = (1.0 - smoothstep(0.02, 0.12, c.r - c.b)) * low * (1.0 - steep);
+    vec3 sand = vec3(0.77, 0.65, 0.48) * (0.93 + 0.14 * stone(vAt.xy * 0.12)) * mix(0.72, 1.0, smoothstep(0.2, 1.6, vAt.z));
+    c = mix(c, sand, sea);
+  }
+  if (steep > 0.0) c = mix(c, cliffRock(vAt, way, max(abs(dx.z), abs(dy.z)) + 0.1 * length(dx)), steep);
+#endif
+  c *= vLight;
   gl_FragColor = vec4(cityAir(c), 1.0);
 }
 `;
@@ -272,7 +378,7 @@ void main() {
 }
 `;
 
-const WALL_FRAG = `
+export const WALL_FRAG = `
 precision highp float;
 varying vec2 vAt;
 varying vec4 vPaint;
@@ -327,11 +433,14 @@ async function file(name, as) {
   return as === 'photo' ? res.blob() : res.arrayBuffer();
 }
 
-async function photo(name) {
+async function bitmap(name) {
   const blob = await file(name, 'photo');
   // Decoded off the main thread. North stays at the top row: the shader turns
   // it, since not every Safari can flip a bitmap.
-  const img = await createImageBitmap(blob);
+  return createImageBitmap(blob);
+}
+
+function texture(img) {
   const tex = new THREE.Texture(img);
   tex.flipY = false;
   tex.generateMipmaps = true;
@@ -343,9 +452,10 @@ async function photo(name) {
 
 const breathe = () => new Promise(r => setTimeout(r, 0));
 
-async function load(id) {
+/** Fetches a town and builds it: ground, walls and the two photos as bitmaps. */
+export async function loadTown(id) {
   const [bin, near, far] = await Promise.all([
-    file(`${id}-town.bin`), photo(`${id}-town-near.jpg`), photo(`${id}-town-far.jpg`)
+    file(`${id}-town.bin`), bitmap(`${id}-town-near.jpg`), bitmap(`${id}-town-far.jpg`)
   ]);
   const data = readTown(new Int16Array(bin));
   const ground = groundMesh(data);
@@ -353,10 +463,17 @@ async function load(id) {
   const walls = { pos: [], at: [], col: [], index: [] };
   const triangulate = ring => THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
   for (let i = 0; i < data.buildings.length; i++) {
-    addBuilding(data.buildings[i], walls, ground, triangulate);
+    addBuilding(data.buildings[i], walls, ground, triangulate, data.style);
     // A slice at a time, so a phone keeps riding while the town goes up.
     if (i % 600 === 599) await breathe();
   }
+  return { ground, walls, near, far, nearGrid: data.nearGrid, count: data.buildings.length };
+}
+
+async function load(id) {
+  const { ground, walls, count, nearGrid, ...img } = await loadTown(id);
+  const near = texture(img.near);
+  const far = texture(img.far);
   const uniforms = { ...airUniforms, u_eyeM: eye };
   const g = new THREE.BufferGeometry();
   g.setAttribute('a_ground', new THREE.BufferAttribute(new Float32Array(ground.pos), 4));
@@ -369,7 +486,7 @@ async function load(id) {
   const meshes = [
     new THREE.Mesh(w, new THREE.ShaderMaterial({ uniforms, vertexShader: WALL_VERT, fragmentShader: WALL_FRAG })),
     new THREE.Mesh(g, new THREE.ShaderMaterial({
-      uniforms: { ...uniforms, u_near: { value: near }, u_far: { value: far } },
+      uniforms: { ...uniforms, u_near: { value: near }, u_far: { value: far }, u_nearAt: { value: new THREE.Vector4(...box(nearGrid)) } },
       vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG, side: THREE.DoubleSide
     }))
   ];
@@ -378,7 +495,7 @@ async function load(id) {
     m.frustumCulled = false;
     m.userData.keepTown = true;
   }
-  console.info(`Chase town: ${data.buildings.length} buildings, ${Math.round((ground.index.length + walls.index.length) / 3000)}k triangles`);
+  console.info(`Chase town: ${count} buildings, ${Math.round((ground.index.length + walls.index.length) / 3000)}k triangles`);
   return { id, meshes, textures: [near, far] };
 }
 

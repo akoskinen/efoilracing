@@ -273,3 +273,39 @@ test('nothing that runs on the clock is scaled by a height that changes', () => 
   assert.ok(DROP_VERT.match(/float life = ([^;]+);/)[1].endsWith('* big'));
   assert.match(SURF_FRAG, /float fall = 1\.25 \* u_surfFull \*/);
 });
+
+test('a peak crumbles down a long face, with no tube and no reef', () => {
+  const s = SURF_SPOTS.find(v => v.shape === 'peak');
+  assert.equal(s.reef, false);
+  const p = placeSurf(s, { x: 0, y: 0 }, PPM);
+  let high = 0;
+  let foam = 0;
+  for (let t = 0; t < 60; t += 0.5) {
+    const waves = surfWaves(p, t);
+    for (const w of waves) {
+      for (let u = -60; u < 80; u += 4) {
+        const a = p.speed * w.t + u;
+        const hit = surfAt(p, waves, p.x + (p.dx * a - p.dy * w.off) * PPM, p.y + (p.dy * a + p.dx * w.off) * PPM, {});
+        if (!hit) continue;
+        assert.ok(Number.isFinite(hit.h) && !(hit.cover > 0));
+        high = Math.max(high, hit.h);
+        foam = Math.max(foam, hit.foam || 0);
+      }
+    }
+  }
+  assert.ok(high > 8 && high < 18, `${high} m`);
+  assert.ok(foam > 0.8);
+});
+
+test('the peak wanders from wave to wave, the tube stays put', () => {
+  const offs = s => {
+    const p = placeSurf(s, { x: 0, y: 0 }, PPM);
+    const seen = new Map();
+    for (let t = 0; t < 300; t += 2) for (const w of surfWaves(p, t)) seen.set(w.i, w.off);
+    return [...seen.values()];
+  };
+  const peak = offs(SURF_SPOTS.find(v => v.shape === 'peak'));
+  assert.ok(Math.max(...peak) - Math.min(...peak) > 30);
+  assert.ok(peak.every(o => Math.abs(o) <= 70));
+  assert.ok(offs(SURF_SPOTS.find(v => v.shape === 'tube')).every(o => !o));
+});

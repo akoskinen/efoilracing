@@ -312,6 +312,7 @@ function updateGeoAttribution(show) {
   div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics'
     + (realityMeshActive() ? ' \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0' : '')
     + (townActive() ? ' \u00B7 Town: IGN \u2013 BD TOPO, BD ORTHO, LiDAR HD, 12/2026' : '')
+    + (lastScape && lastScape.town && surfSpotNear(lastScape.lat, lastScape.lng) ? ' \u00B7 Cliff and town: Fonte: Dire\u00E7\u00E3o-Geral do Territ\u00F3rio (DGT), CC BY 4.0' : '')
     + (lastScape ? ' \u00B7 Water \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap \u00B7 Terrain: Mapzen' : '');
   div.style.display = show ? 'block' : 'none';
 }
@@ -913,6 +914,7 @@ function venueWater() {
   return {
     scape,
     amount,
+    land: !!surfSpotNear(scape.lat, scape.lng),
     toWorld: (x, y) => mercatorToCanvas(x * px, y * px),
     toWorldLatLng: (lat, lng) => {
       const w = latLngToWorldPx(lat, lng, geoCanvasTransform.zoom);

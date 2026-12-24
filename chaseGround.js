@@ -7,6 +7,7 @@ import { viewDepth } from './chaseCam.js';
 import { AIR_GLSL, SKY_GLSL } from './chaseAir.js';
 import { WAVE_GLSL, createWaveSim } from './chaseWaves.js';
 import { WATER_GLSL, createWater } from './chaseWater.js';
+import { createLand } from './chaseLand.js';
 import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
@@ -221,6 +222,7 @@ export function createGroundRenderer(canvas) {
   const swell = createSwellGpu(gl);
   const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
   let bank = null;
+  let land;
   let surf;
   const reef = createReef(gl);
   const skyBuf = gl.createBuffer();
@@ -350,6 +352,7 @@ export function createGroundRenderer(canvas) {
      * `wave` (optional) is chaseWaves' step input; null lets it settle.
      * `venue` (optional) turns on real water and far hills:
      * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
+     * With `land` its town is drawn here too (chaseLand.js).
      * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
      * `rings` (optional) are the droplet rings on the water, over the tiles:
      * see chaseRings.js.
@@ -496,8 +499,16 @@ export function createGroundRenderer(canvas) {
       gl.disableVertexAttribArray(zLoc);
       gl.disableVertexAttribArray(uvLoc);
       if (shifted) gl.uniform2f(shiftLoc, 0, 0);
+      // At a surf spot the town stands in this picture (chaseLand.js).
+      let ashore = false;
+      if (air && venue && venue.land) {
+        if (land === undefined) land = createLand(gl, link);
+        ashore = !!land && land.draw(venue, camera, air, view, 8);
+      }
       if (lifted) {
-        const banks = plan.filter(d => d.still);
+        // Water in front of the land covers it, and what lies behind is hidden.
+        if (ashore) gl.enable(gl.DEPTH_TEST);
+        const banks = ashore ? [] : plan.filter(d => d.still);
         if (banks.length) {
           if (!bank) bank = link(VERT, BANK_FRAG);
           gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -527,6 +538,7 @@ export function createGroundRenderer(canvas) {
         gl.uniform2f(uniformLoc(gl, fan, 'u_fanSink'), trough ? Math.max(0, -trough.h) : 0, trough ? 8 * trough.waveM : 1);
         swell.drawFan(fan, camera);
         gl.disable(gl.BLEND);
+        if (ashore) gl.disable(gl.DEPTH_TEST);
         if (banks.length) {
           gl.depthMask(true);
           gl.disable(gl.DEPTH_TEST);
@@ -535,7 +547,8 @@ export function createGroundRenderer(canvas) {
       drawRings();
       if (sea && sea.surf && air) {
         if (surf === undefined) surf = createSurfGpu(gl, link);
-        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.depthMask(true);
+        if (!ashore) gl.clear(gl.DEPTH_BUFFER_BIT);
         if (surf) surf.draw(sea.surf, camera, air, view, surface, 8);
       }
       forgetUnused(live);

@@ -1,16 +1,18 @@
-// Bake a French venue's town: real ground, buildings and an aerial photo.
+// Bake a venue's town: real ground, buildings and an aerial photo.
 //
 //   node tools/bakeTown.mjs <venue id> [cache folder]
 //
-// Reads IGN's open data (Géoplateforme, no key): LiDAR HD ground (MNT) and
-// surface (MNS) heights, BD TOPO building outlines and BD ORTHO photos.
-// Writes data/venues/<id>-town.bin (townFile.js), <id>-town-near.jpg and
-// <id>-town-far.jpg, and marks the venue in index.json. Downloads about
-// 100 MB once into the cache folder.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// The data comes from tools/townSources.mjs: IGN's open data in France, the
+// DGT laser scan and OpenStreetMap in Portugal (its heights have to be fetched
+// by hand first). Writes data/venues/<id>-town.bin (townFile.js),
+// <id>-town-near.jpg and <id>-town-far.jpg, and marks the venue in index.json,
+// where "near" can move the fine grid, "marks" and "rocks" add what the data
+// misses and "skip" leaves out buildings by name.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FAR_GRID, NEAR_GRID, FLAT, PITCHED, TOWER, packTown, spanOf } from '../townFile.js';
+import { FAR_GRID, NEAR_GRID as NEAR_HOME, FLAT, PITCHED, TOWER, LIGHTHOUSE, FORT, packTown } from '../townFile.js';
+import { sourceFor } from './townSources.mjs';
 
 const OUT = new URL('../data/venues/', import.meta.url);
 const indexFile = new URL('index.json', OUT);
@@ -19,73 +21,17 @@ const venue = index.venues.find(v => v.id === process.argv[2]);
 if (!venue) throw new Error('usage: node tools/bakeTown.mjs <venue id> [cache folder]');
 const cache = process.argv[3] || join(tmpdir(), `town-${venue.id}`);
 mkdirSync(cache, { recursive: true });
+const NEAR_GRID = venue.near ? { ...NEAR_HOME, x: venue.near[0], y: venue.near[1] } : NEAR_HOME;
 
 // The same metres as trackSchema.js.
 const M = 111320;
 const C = Math.cos(venue.lat * Math.PI / 180);
-const box = (x0, y0, x1, y1) =>
-  [venue.lat + y0 / M, venue.lng + x0 / (M * C), venue.lat + y1 / M, venue.lng + x1 / (M * C)].join(',');
-
-async function get(name, url) {
-  const file = join(cache, name);
-  if (existsSync(file)) return readFileSync(file);
-  for (let i = 1; ; i++) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(90000), headers: { 'User-Agent': 'venue-bake/1.0' } });
-      const body = Buffer.from(await res.arrayBuffer());
-      if (!res.ok || /xml/.test(res.headers.get('content-type') || '')) throw new Error(`${res.status} ${body.toString('utf8', 0, 200)}`);
-      writeFileSync(file, body);
-      return body;
-    } catch (err) {
-      if (i >= 5) throw err;
-      await new Promise(r => setTimeout(r, 1500 * i));
-    }
-  }
-}
-
-const WMS = 'https://data.geopf.fr/wms-r/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&STYLES=&CRS=EPSG:4326';
-const WFS = 'https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&OUTPUTFORMAT=application/json&SRSNAME=EPSG:4326&TYPENAMES=BDTOPO_V3:batiment';
 const R = 2048;
 
-/** A height model as four quarters; at(x, y) in metres, NaN where it has none. */
-async function heights(name, layer, step) {
-  const n = R / step + 1;
-  const quarters = await Promise.all([[0, 0], [1, 0], [0, 1], [1, 1]].map(async ([qx, qy]) => {
-    const x0 = -R + qx * R;
-    const y0 = -R + qy * R;
-    const h = step / 2;
-    const b = await get(`${name}_${qx}${qy}.bil`, `${WMS}&LAYERS=IGNF_LIDAR-HD_${layer}_ELEVATION.ELEVATIONGRIDCOVERAGE.LAMB93`
-      + `&BBOX=${box(x0 - h, y0 - h, x0 + R + h, y0 + R + h)}&WIDTH=${n}&HEIGHT=${n}&FORMAT=${encodeURIComponent('image/x-bil;bits=32')}`);
-    return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
-  }));
-  return (x, y) => {
-    const qx = x >= 0 ? 1 : 0;
-    const qy = y >= 0 ? 1 : 0;
-    const i = Math.round((x + R - qx * R) / step);
-    const j = Math.round((R - (y + R - qy * R)) / step);
-    if (i < 0 || j < 0 || i >= n || j >= n) return NaN;
-    const v = quarters[qy * 2 + qx][j * n + i];
-    return v > -20 && v < 4000 ? v : NaN;
-  };
-}
+const source = await sourceFor(venue)(venue, cache);
+const { ground: mnt, surface: mns, outlines: feats, sea: SEA } = source;
+const [nearJpg, farJpg] = await Promise.all([source.photo('near.jpg', NEAR_GRID), source.photo('far.jpg', FAR_GRID)]);
 
-const photo = (name, g) => get(name, `${WMS}&LAYERS=HR.ORTHOIMAGERY.ORTHOPHOTOS&BBOX=${box(g.x, g.y, g.x + spanOf(g), g.y + spanOf(g))}&WIDTH=2048&HEIGHT=2048&FORMAT=image/jpeg`);
-
-async function outlines() {
-  const all = [];
-  for (let at = 0; ; at += 5000) {
-    const d = JSON.parse(await get(`bat_${at}.json`, `${WFS}&COUNT=5000&STARTINDEX=${at}&SORTBY=cleabs&BBOX=${box(-R, -R, R, R)},urn:ogc:def:crs:EPSG::4326`));
-    all.push(...d.features);
-    if (d.features.length < 5000) return all;
-  }
-}
-
-const [mnt, mns, feats, nearJpg, farJpg] = await Promise.all([
-  heights('mnt', 'MNT', 2), heights('mns', 'MNS', 1), outlines(), photo('near.jpg', NEAR_GRID), photo('far.jpg', FAR_GRID)
-]);
-
-// The Mediterranean stands at 0 to 0.2 m in these heights.
-const SEA = 0.35;
 const pct = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 
 function inside(ring, x, y) {
@@ -117,10 +63,9 @@ const built = new Uint8Array((2 * R) ** 2);
 const buildings = [];
 let towers = 0;
 for (const f of feats) {
-  if (f.properties.etat_de_l_objet !== 'En service') continue;
-  const polys = f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : [f.geometry.coordinates];
-  for (const [outer] of polys) {
-    let ring = outer.slice(0, -1).map(([lng, lat]) => [(lng - venue.lng) * M * C, (lat - venue.lat) * M]);
+  if ((venue.skip || []).includes(f.name)) continue;
+  for (const outer of f.rings) {
+    let ring = outer.map(([lng, lat]) => [(lng - venue.lng) * M * C, (lat - venue.lat) * M]);
     if (ring.some(([x, y]) => Math.max(Math.abs(x), Math.abs(y)) > R - 12)) continue;
     if (area(ring) < 0) ring.reverse();
     ring = tidy(ring, 0.35);
@@ -149,7 +94,7 @@ for (const f of feats) {
     const seed = Math.abs(Math.round(ring[0][0] * 7.3 + ring[0][1] * 13.7)) % 256;
     // A bell tower: a small part of the roof standing well above the rest.
     const high = cells.filter(c => c[2] > ridge + 5 && c[2] > base + 14);
-    if (high.length >= 9 && high.length < 140 && /Eglise|Chapelle|Tour/.test(f.properties.nature)) {
+    if (high.length >= 9 && high.length < 140 && f.church) {
       const cx = high.reduce((s, c) => s + c[0], 0) / high.length;
       const cy = high.reduce((s, c) => s + c[1], 0) / high.length;
       const half = Math.sqrt(high.length) / 2;
@@ -255,6 +200,17 @@ for (let j = 0; j <= NEAR_GRID.n; j++) {
   }
 }
 console.log(`${sinkScraps(near, NEAR_GRID.n + 1, NEAR_GRID.cell)} scraps sunk`);
+// Rocks in the sea the scan left out: [east, north, half width, half depth, height].
+for (const [rx, ry, hx, hy, top] of venue.rocks || []) {
+  for (let k = 0; k < near.length; k++) {
+    const x = NEAR_GRID.x + (k % (NEAR_GRID.n + 1)) * NEAR_GRID.cell;
+    const y = NEAR_GRID.y + Math.floor(k / (NEAR_GRID.n + 1)) * NEAR_GRID.cell;
+    const d = Math.hypot((x - rx) / hx, (y - ry) / hy);
+    // Steep sides, a rough top.
+    const rough = 0.75 + 0.25 * Math.sin(x * 1.9 + y * 0.7) * Math.cos(y * 1.3 - x * 0.5);
+    if (d < 1.25) near[k] = Math.max(near[k], top * rough * Math.min(1, (1.25 - d) * 2.4));
+  }
+}
 for (let k = 0; k < near.length; k++) {
   const x = NEAR_GRID.x + (k % (NEAR_GRID.n + 1)) * NEAR_GRID.cell;
   const y = NEAR_GRID.y + Math.floor(k / (NEAR_GRID.n + 1)) * NEAR_GRID.cell;
@@ -262,7 +218,19 @@ for (let k = 0; k < near.length; k++) {
 }
 const far = Array.from(farZ, (z, k) => Math.round(10 * (z + woods[k])));
 
-const data = packTown({ far, near, buildings });
+// What the scan or the map misses, by hand, in metres east and north of the
+// venue: a block { ring, base, top }, a tower or lighthouse { at, wideM, base, top }.
+for (const m of venue.marks || []) {
+  const half = m.wideM / 2;
+  const ring = m.ring || [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [m.at[0] + i * half, m.at[1] + j * half]);
+  if (area(ring) < 0) ring.reverse();
+  buildings.push({
+    kind: { block: FORT, tower: TOWER, lighthouse: LIGHTHOUSE }[m.kind], seed: 0, ring, base: m.base,
+    eave: m.kind === 'tower' ? m.base + 0.6 * (m.top - m.base) : m.top, ridge: m.top
+  });
+}
+
+const data = packTown({ far, near, buildings, nearAt: [NEAR_GRID.x, NEAR_GRID.y], style: venue.style || 0 });
 writeFileSync(new URL(`${venue.id}-town.bin`, OUT), Buffer.from(data.buffer));
 writeFileSync(new URL(`${venue.id}-town-near.jpg`, OUT), nearJpg);
 writeFileSync(new URL(`${venue.id}-town-far.jpg`, OUT), farJpg);

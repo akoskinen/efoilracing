@@ -230,6 +230,24 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
 - **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
 
+## Milestone: Nazaré
+
+Praia do Norte with its big peak, the cliff with the fort and the red lighthouse, Sítio and Nazaré, and the wind turbines on the hills (24 December 2026).
+
+**The wave.** `SHAPES` in `surf.js` holds the two kinds of wave. `tube` is Peniche, unchanged to the last number. `peak` has a face about twice as long, steep only near the top. The crest falls on the face `reach` out and `drop` down and runs to the bottom as an avalanche (`spill`): foam that spreads with the time since it broke and tumbles on the way. There is no tube (`cover` is 0, `surfCeiling` is null) and no reef under it. Each wave's peak stands up to `shiftM` to one side (`surfShift`), so `w.off` belongs in anything that places a wave. `sideM` is how far the wave reaches along the crest before and after breaking. `inM` is how far its own height moves the break.
+
+**The land in the waves' picture.** The town used to be a canvas over the water, and it was switched off at surf spots because it showed through the waves. `chaseLand.js` draws it in the ground's WebGL context: tiles, then land with depth, then the lifted sea (tested against the land), then the waves, which keep that depth. It uses the same near plane as the waves; change both or neither. It fades out from 1200 to 3000 m like the rest. `venue.land` turns it on. That context has no antialiasing.
+
+**The data.** `tools/bakeTown.mjs` takes its data from `tools/townSources.mjs`: IGN in France, and in Portugal the DGT laser scan (2 m, ETRS89/TM06), OpenStreetMap outlines and the DGT aerial photo of 2018. The heights need an account at cdd.dgterritorio.gov.pt, so they are fetched by hand into the cache folder:
+
+```bash
+node tools/bakeTown.mjs 39.606_-9.089 <folder with the MDT-2m and MDS-2m files>
+```
+
+Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland here), `style` 1 is whitewash, `skip` drops a building by name, `marks` adds blocks, towers and lighthouses, `rocks` adds rocks the scan left out, `turbines` is [east, north, foot, hub, rotor] in metres. The fort is two blocks at the scan's heights, 43 m and 48 m, with the lighthouse from 43 to 52 m. The rock heights are judged from the photo.
+
+**Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
+
 ## Milestone: the sound of the sea
 
 Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `oceanSound`, `surfSoundLevel` and `lipBooms` in `engine.js` feed it. Waiting for Antti's check in Safari and on the iPhone.

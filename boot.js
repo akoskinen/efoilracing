@@ -14,7 +14,7 @@
 (function () {
   var MODULES = [
     'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
-    'chaseCam.js', 'chaseGround.js', 'chaseHills.js', 'chaseRings.js', 'chaseShore.js', 'chaseSpray.js',
+    'chaseCam.js', 'chaseGround.js', 'chaseHills.js', 'chaseLand.js', 'chaseRings.js', 'chaseShore.js', 'chaseSpray.js',
     'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js',
     'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'ghostPose.js', 'glLocations.js', 'globe.js',
     'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js', 'hillRing.js',

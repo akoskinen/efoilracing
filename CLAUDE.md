@@ -242,6 +242,16 @@ Also on `cursor/ocean-sound`, 23 December 2026. Details are in the roadmap under
 - The rows of the lip lie on the crest until the wave throws, so they need the crest's own light (`glow` in `surf.js`), or a dark line runs along it.
 - The spray and the lip's foam run on the clock, so they are sized by the wave's full height (`u_surfFull`), never by `u_surfWave.y`, which shrinks at the beach. Clock times a changing size makes a pattern race.
 
+## Just landed: Nazaré, Praia do Norte (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Details are in the roadmap under "Milestone: Nazaré".
+
+- A second surf spot, "Nazaré - Praia do Norte (surf)", 15 m high by default, `?swell=1` to `?swell=30`. Its wave is another shape (`SHAPES.peak` in `surf.js`): a shifting peak that crumbles down a long face, no tube. A new spot picks its shape and numbers in `SURF_SPOTS`. Peniche's tube must stay exactly as it is.
+- The clock there is "Ride time": seconds on the face.
+- At a surf spot the town is drawn inside the ground's own picture (`chaseLand.js`), with a depth shared with the waves, so a wave hides the cliff. On the race courses the town is still the layer over the water (`chaseShore.js`). Both use the meshes and shaders of `chaseTown.js`.
+- Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
+- Cliffs are painted (`cliffRock`), since a photo from above smears down them. The fort, lighthouse, church towers, rocks and wind turbines are in `data/venues/index.json` (`marks`, `rocks`, `turbines`).
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

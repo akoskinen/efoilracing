@@ -15,6 +15,7 @@ import { addHelsinkiMeshes, helsinkiCovers, helsinkiEpoch, noteHelsinkiFocus, re
 import { addHelsinkiTileMeshes, helsinkiTileEpoch, helsinkiTilesStatus, noteHelsinkiTiles, resetHelsinkiTiles } from './helsinkiTiles.js';
 import { addTown, forgetTown, noteTown, setTownEye, townState } from './chaseTown.js';
 import { frameBudget } from './helsinkiGpu.js';
+import { surfSpotNear } from './surf.js';
 import { coastField, townExpected, venueScape } from './venueScape.js';
 import { airUniforms, CITY_AIR_FRAG, CITY_AIR_VERT, fogDensity, HAZE_RGB, SUN_DIR } from './chaseAir.js';
 
@@ -715,7 +716,9 @@ function syncModel(frame) {
   const key = originKey(frame.geo);
   // A baked town (chaseTown.js) replaces the map extract and its gray boxes.
   // The extract is only fetched when the town's files cannot be.
-  const scape = venueScape(frame.geo.origin);
+  const found = venueScape(frame.geo.origin);
+  // At a surf spot the ground draws the town, waves and all (chaseLand.js).
+  const scape = found && surfSpotNear(found.lat, found.lng) ? null : found;
   noteTown(scape && scape.town ? scape : null);
   if (townState() === 'ready') {
     ensureGpu(frame, null);
