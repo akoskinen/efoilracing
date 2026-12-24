@@ -4471,7 +4471,9 @@ function stepSurfRide(dt) {
   surfRide.deep += ((w && w.cover > 0.3 ? smooth01(0.7, 1.6, w.T) : 0) - surfRide.deep) * ease;
   surfRide.cover = w ? w.cover : 0;
   // Seconds in the tube, on this wave. The next one starts from nothing.
-  if (surfRide.cover > 0.3 && speed * speedConversion > 10) {
+  // A peak has no tube: there it counts the ride down the face.
+  const counts = p.spill ? riding > 0.3 && w.u < 2.6 * w.waveM : surfRide.cover > 0.3;
+  if (counts && speed * speedConversion > 10) {
     if (surfRide.outS > 6) surfRide.tubeS = 0;
     surfRide.outS = 0;
     surfRide.tubeS += dt;
@@ -8335,7 +8337,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     tilt: waterTilt(x, y, heading),
     ...(own ? ownCraft(stance, x, y) : null),
     // Only over the reef is the water clear enough to see the wing.
-    clear: sea.surf && isChaseZoom() ? sea.up : 0,
+    clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
     spray: showSpray == null ? !ghost : !!showSpray
   }], ppm);
@@ -10139,7 +10141,7 @@ function updateRideMeter(speedKmh) {
     const shownKmh = replay ? replay.speedKmh : rideKmh();
     const shownBank = replay ? replay.leanDeg : bankAngleDeg;
     const label = document.getElementById('lapTimeLabel');
-    const clockName = replay ? 'Replay' : sea.surf ? 'Tube time:' : 'Laptime:';
+    const clockName = replay ? 'Replay' : sea.surf ? (sea.surf.place.spill ? 'Ride time:' : 'Tube time:') : 'Laptime:';
     if (label && label.textContent !== clockName) {
       label.textContent = clockName;
     }
@@ -10213,7 +10215,7 @@ function updateLapTimeDisplay() {
     const replay = ghostReplay ? ghostReplaySample : null;
     const lapEl = document.getElementById('lapTimeDisplay');
     if (lapEl) {
-      // At a surf spot the clock counts the seconds in the tube.
+      // At a surf spot the clock counts the seconds in the tube, or on the face.
       const surfing = !!sea.surf && !replay;
       lapEl.textContent = formatLapClock(replay ? replay.time : surfing ? surfRide.tubeS : currentLapTime);
       lapEl.classList.toggle('invalid', !replay && !!collidedThisLap);

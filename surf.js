@@ -28,12 +28,36 @@ import { FOAM_GLSL, FOAM_N, foamTile } from './foam.js';
 /**
  * Surf spots. `peak` is where the wave first breaks, metres east and south of
  * the place; `fromDeg` is where it comes from; `runM` how far in it breaks.
+ * `shape` is its section (SHAPES). `inM` is how much further in than its peak a
+ * low wave may break, as a share of `runM`; `shiftM` how far to the side the peak
+ * wanders from wave to wave; `sideM` where the crest begins to drop on both
+ * sides and where it is gone; `reef` whether the bottom shows.
  */
 export const SURF_SPOTS = [{
   name: 'Supertubos', lat: 39.3435, lng: -9.366,
   peak: { east: 29, south: 92 }, fromDeg: 246,
-  heightM: 3.2, everyS: 14, runM: 175, swell: { heightM: 0.5, periodS: 7, fromDeg: 246 }
+  heightM: 3.2, everyS: 14, runM: 175, swell: { heightM: 0.5, periodS: 7, fromDeg: 246 },
+  shape: 'tube', inM: 0, shiftM: 0, sideM: [150, 290], reef: true
+}, {
+  // Off the beach north of the lighthouse. The canyon turns part of the swell
+  // in from the south-west, and where it crosses the rest a peak stands up.
+  name: 'Praia do Norte', lat: 39.6065, lng: -9.0895,
+  peak: { east: -258, south: -168 }, fromDeg: 285,
+  heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
+  shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false
 }];
+
+/**
+ * The two kinds of wave. A tube stands up hollow and throws its lip clear. A
+ * peak is a hill of water: a long face, steep only near the top, where the
+ * crest falls on it and runs down it as an avalanche of white water.
+ * `face` and `back` are how long the two sides are, flat and steep; `p1` and
+ * `p2` bend the face; the lip lands `reach` out and `drop` down.
+ */
+export const SHAPES = {
+  tube: { face: [5.5, 1.05], back: [4.2, 2.5], deep: 0.16, p1: [-0.62, 0.52], p2: 0, reach: 1.28, drop: null, spill: 0 },
+  peak: { face: [5.5, 1.95], back: [4.6, 3.2], deep: 0.12, p1: [0.22, 0.5], p2: 1.0, reach: 0.46, drop: 0.55, spill: 1 }
+};
 
 const REF_H = 3.2;
 // At REF_H: how fast the wave comes in, and how fast it peels, m/s.
@@ -48,9 +72,8 @@ const FROM = PART.map((_, i) => PART.slice(0, i).reduce((a, b) => a + b, 0));
 export const SURF_T = 256;
 const T0 = -12;
 const T_STEP = 0.1;
-// The lip lands this long after it throws, this many heights out.
+// The lip lands this long after it throws.
 const FALL_S = 0.87;
-const REACH = 1.28;
 // The tube closes between these.
 const SHUT_S = [2.5, 4.1];
 // Out at sea a wave rises over this long, and by the beach it lies down over
@@ -76,28 +99,33 @@ const smooth = (lo, hi, v) => {
 const mix = (a, b, t) => a + (b - a) * t;
 
 /** The section `T` seconds after the lip throws: per row u, z, foam, thin, dark. */
-function section(T) {
+function section(T, form) {
+  const { reach: REACH, spill } = form;
   const steep = smooth(-7, 0.1, T);
   const top = 0.62 + 0.38 * smooth(-12, -1, T);
-  const deep = mix(0.04, 0.16, steep);
-  const face = mix(5.5, 1.05, Math.pow(steep, 0.8));
+  const deep = mix(0.04, form.deep, steep);
+  const face = mix(form.face[0], form.face[1], Math.pow(steep, 0.8));
   const flung = Math.max(0, Math.min(1, T / FALL_S));
   const lip = smooth(0, 0.35, T);
   const shut = smooth(SHUT_S[0], SHUT_S[1], T);
   // It is white all through before it has quite shut.
   const froth = smooth(SHUT_S[0] - 0.5, SHUT_S[0] + 0.45, T);
-  const back = mix(4.2, 2.5, steep);
+  const back = mix(form.back[0], form.back[1], steep);
   const landed = smooth(FALL_S * 0.9, FALL_S * 1.5, T);
   const burst = smooth(FALL_S * 0.95, FALL_S * 1.35, T) * mix(0.27, 0.17, smooth(FALL_S * 1.3, 2.5, T));
   const rootZ = top - 0.17 * lip;
-  const p1 = [mix(0.42 * face, -0.62, steep), mix(top, top * 0.52, steep)];
-  const p2 = [mix(0.55 * face, 0.0, steep), -deep];
+  const p1 = [mix(0.42 * face, form.p1[0], steep), mix(top, top * form.p1[1], steep)];
+  const p2 = [mix(0.55 * face, form.p2, steep), -deep];
+  const drop = form.drop ?? top + deep;
+  // How far down the face the avalanche has come, as a share of the way.
+  const slid = mix(0.25, 1.35, smooth(FALL_S * 0.7, SHUT_S[0] + 0.3, T));
+  const avalanche = spill * smooth(FALL_S * 0.6, FALL_S * 1.2, T);
   // Until it throws, the lip's rows all lie on the crest, and the light there
   // has to be the same from the back over to the face. Any less in them drew a
   // dark thread along the whole crest.
   const glow = 0.8 * (0.33 + 0.67 * steep);
   const out = [];
-  const jet = tau => [REACH * tau, top - (top + deep) * tau * tau];
+  const jet = tau => [REACH * tau, top - drop * tau * tau];
   // White water lies only where the wave has been since it broke. It moves
   // about 2.2 of its own heights a second.
   const been = 2.2 * (T - FALL_S);
@@ -121,20 +149,22 @@ function section(T) {
     const u = NEAR_U[0] * Math.pow(p, 1.7);
     // Where it has broken, the water behind stays white for a while.
     const left = landed * 0.75 * Math.exp(u / 4) * smooth(0, -0.6, u) * reached(u);
-    add(u, top * Math.exp(-((u / back) ** 2)) * smooth(NEAR_U[0], NEAR_U[0] + 3.5, u), left, mix(glow, (0.3 + 0.7 * steep) * 0.7, lip) * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
+    // Where the crest topples it is white right over the top.
+    const over = 0.95 * avalanche * smooth(-0.75, -0.1, u);
+    add(u, top * Math.exp(-((u / back) ** 2)) * smooth(NEAR_U[0], NEAR_U[0] + 3.5, u), Math.max(left, over), mix(glow, (0.3 + 0.7 * steep) * 0.7, lip) * Math.exp(-((u / 0.9) ** 2)), 0, 0, u);
   }
   for (let i = 0; i < PART[1]; i++) {
     const f = i / PART[1];
     const [u, z] = jet(f * flung);
-    add(u, z, lip * smooth(0, 0.85, f) * 0.8, mix(glow, steep * (0.5 + 0.5 * f), lip), 0, f * Math.PI / 4);
+    add(u, z, Math.max(lip * smooth(0, 0.85, f) * 0.8, 0.95 * avalanche), mix(glow, steep * (0.5 + 0.5 * f), lip), 0, f * Math.PI / 4);
   }
   for (let i = 0; i < PART[2]; i++) {
     const f = 1 - i / PART[2];
     const tau = f * flung;
     const [u, z] = jet(tau);
-    const len = Math.hypot(REACH, 2 * (top + deep) * tau);
+    const len = Math.hypot(REACH, 2 * drop * tau);
     const thick = 0.17 * lip * Math.pow(1 - f, 0.7);
-    add(u - 2 * (top + deep) * tau / len * thick, z - REACH / len * thick, lip * smooth(0.6, 1, f) * 0.7,
+    add(u - 2 * drop * tau / len * thick, z - REACH / len * thick, Math.max(lip * smooth(0.6, 1, f) * 0.7, 0.95 * avalanche),
       mix(glow, steep * (0.55 + 0.4 * f), lip), lip * 0.35 * (1 - f), Math.PI * (1 / 4 + 0.14 * (1 - f)));
   }
   for (let i = 0; i < PART[3]; i++) {
@@ -143,8 +173,11 @@ function section(T) {
     const b = 3 * (1 - t) ** 2 * t;
     const c = 3 * (1 - t) * t * t;
     const d = t ** 3;
-    add(b * p1[0] + c * p2[0] + d * face, a * rootZ + b * p1[1] + c * p2[1] - d * deep,
-      landed * 0.5 * smooth(0.45, 1, t), mix(glow, (0.35 + 0.65 * steep) * 0.9, lip) * Math.exp(-t * 1.7), flung * 0.6 * Math.sin(Math.PI * Math.min(1, t + 0.15)),
+    // The avalanche lies on the face, thickest at its front.
+    const under = avalanche * smooth(0, 0.14, slid - t);
+    const pile = under * smooth(0, 0.2, t) * (0.07 + 0.13 * Math.exp(-(((slid - t - 0.12) / 0.16) ** 2)));
+    add(b * p1[0] + c * p2[0] + d * face + 0.7 * pile, a * rootZ + b * p1[1] + c * p2[1] - d * deep + 0.7 * pile,
+      Math.max(landed * 0.5 * smooth(0.45, 1, t) * (1 - spill), 0.95 * under), mix(glow, (0.35 + 0.65 * steep) * 0.9, lip) * Math.exp(-t * 1.7), flung * mix(0.6, 0.15, spill) * Math.sin(Math.PI * Math.min(1, t + 0.15)),
       Math.PI * (0.39 + 0.11 * t));
   }
   for (let i = 0; i <= PART[4]; i++) {
@@ -153,9 +186,10 @@ function section(T) {
     const u = face + run;
     // Where the lip lands the water goes up in a heap and is pushed ahead.
     const out_ = u - REACH - 0.2 - 0.35 * smooth(FALL_S, 2.6, T);
-    const heap = burst * Math.exp(-((out_ / (out_ < 0 ? 0.24 : 0.36)) ** 2));
-    const hit = landed * Math.exp(-((out_ / (out_ < 0 ? 0.45 : 0.75)) ** 2));
-    add(u, -deep * (1 - smooth(0, Math.min(5, NEAR_U[1] - 0.7 - face), run)) + heap, hit, 0, flung * 0.35 * smooth(REACH, face, u), 0, FRONT + run);
+    const ran = avalanche * smooth(0, 0.14, slid - 1 - run * 0.4);
+    const heap = (1 - spill) * burst * Math.exp(-((out_ / (out_ < 0 ? 0.24 : 0.36)) ** 2)) + 0.14 * ran;
+    const hit = Math.max((1 - spill) * landed * Math.exp(-((out_ / (out_ < 0 ? 0.45 : 0.75)) ** 2)), 0.95 * ran);
+    add(u, -deep * (1 - smooth(0, Math.min(5, NEAR_U[1] - 0.7 - face), run)) + heap, hit, 0, flung * 0.35 * (1 - spill) * smooth(REACH, face, u), 0, FRONT + run);
   }
   return soften(out, T < 0.4 ? mix(0.2, 0.05, smooth(-1.6, 0.4, T)) : mix(0.05, 0.16, shut));
 }
@@ -202,14 +236,14 @@ function soften(rows, r) {
   return out;
 }
 
-let table = null;
+const tables = {};
 
-/** The wave for every tenth of a second: Float32 u, z, nu, nz, foam, light through, shadow a row. */
-export function surfTable() {
-  if (table) return table;
+/** A shape's wave for every tenth of a second: Float32 u, z, nu, nz, foam, light through, shadow a row. */
+export function surfTable(shape = 'tube') {
+  if (tables[shape]) return tables[shape];
   const data = new Float32Array(SURF_T * SURF_Q * 7);
   for (let k = 0; k < SURF_T; k++) {
-    const s = section(T0 + k * T_STEP);
+    const s = section(T0 + k * T_STEP, SHAPES[shape]);
     for (let q = 0; q < SURF_Q; q++) {
       const o = (k * SURF_Q + q) * 7;
       data[o] = s[q].u;
@@ -221,11 +255,11 @@ export function surfTable() {
       data[o + 6] = s[q].dark;
     }
   }
-  table = data;
+  tables[shape] = data;
   return data;
 }
 
-const at = (k, q, i) => table[(k * SURF_Q + q) * 7 + i];
+const at = (table, k, q, i) => table[(k * SURF_Q + q) * 7 + i];
 
 /** The spot near a place, or null. */
 export function surfSpotNear(lat, lng) {
@@ -237,7 +271,7 @@ const heightHere = h => Math.max(SURF_LIMITS[0], Math.min(SURF_LIMITS[1], h));
 /** How much further out than its usual peak a wave this high breaks: metres east and south. */
 export function surfOut(spot, heightM = spot.heightM) {
   const a = spot.fromDeg * Math.PI / 180;
-  const m = spot.runM * Math.max(0, Math.sqrt(heightHere(heightM) / REF_H) - 1);
+  const m = spot.runM * Math.max(-spot.inM, Math.sqrt(heightHere(heightM) / spot.heightM) - 1);
   return { m, east: Math.sin(a) * m, south: -Math.cos(a) * m };
 }
 
@@ -249,7 +283,7 @@ export function surfSea(spot, heightM = spot.heightM) {
 
 /** A spot laid on a course: `origin` its place in world px. */
 export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
-  surfTable();
+  surfTable(spot.shape);
   const a = spot.fromDeg * Math.PI / 180;
   const h = heightHere(heightM);
   const slow = Math.sqrt(h / REF_H);
@@ -260,6 +294,8 @@ export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
   const runM = out.m + spot.runM + LAY_M - layM;
   return {
     spot, ppm, heightM: h, slow,
+    shape: spot.shape, reach: SHAPES[spot.shape].reach, spill: SHAPES[spot.shape].spill,
+    side: spot.sideM, shiftM: spot.shiftM * Math.sqrt(h / spot.heightM),
     // How much longer the crest is, and how gently it bends.
     wide: 1 + 0.8 * Math.max(0, slow - 1),
     x: origin.x + (spot.peak.east + out.east) * ppm, y: origin.y + (spot.peak.south + out.south) * ppm,
@@ -281,7 +317,10 @@ export function surfStart(p, i) {
   return (i + Math.max(0, Math.min(0.15, room / 2)) * (2 * noise(i * 3.17 + 0.6) - 1)) * p.everyS;
 }
 
-/** The waves on the water now: seconds since each one broke, and its height. */
+/** How far to the side of the usual one a wave's peak stands, metres along the crest. */
+export const surfShift = (p, i) => p.shiftM * (2 * noise(i * 5.77 + 2.3) - 1);
+
+/** The waves on the water now: seconds since each one broke, its height, and where its peak is. */
 export function surfWaves(p, time) {
   const out = [];
   const endS = p.runM / p.speed;
@@ -293,7 +332,7 @@ export function surfWaves(p, time) {
     // Sets: no two waves quite the same.
     const full = p.heightM * (0.9 + 0.1 * Math.sin(i * 2.4));
     const h = full * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
-    if (h > 0.05) out.push({ i, t, h, full });
+    if (h > 0.05) out.push({ i, t, h, full, off: surfShift(p, i) });
   }
   return out;
 }
@@ -322,7 +361,7 @@ export function lipSections(p, i) {
   const out = [{ t: first, s: 0, way: 1, part: 1 }];
   const step = LIP_STEP * p.slow * p.slow;
   const win = LIP_WIN * p.slow / 2;
-  const n = Math.floor(SIDE_M[1] * 0.9 * p.wide / step);
+  const n = Math.floor(p.side[1] * 0.9 * p.wide / step);
   const sides = [-1, 1].map(way => {
     const land = Float32Array.from({ length: n }, (_, k) =>
       crestS(k * step, ROUND_M * p.wide) / p.peel + first - crestJitter(k * step, way, { i }, p.slow) * p.slow);
@@ -378,10 +417,10 @@ export function surfLandings(p, from, to) {
       if (t <= from || t > to) continue;
       const w = surfWaves(p, t).find(v => v.i === i);
       if (!w) continue;
-      const h = w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], lip.s / p.wide));
+      const h = w.h * (1 - smooth(p.side[0], p.side[1], lip.s / p.wide));
       if (h < 0.3) continue;
-      const along = p.speed * lip.t - lip.s * lip.s / (2 * BEND_M * p.wide) + REACH * h;
-      const across = lip.s * lip.way;
+      const along = p.speed * lip.t - lip.s * lip.s / (2 * BEND_M * p.wide) + p.reach * h;
+      const across = lip.s * lip.way + w.off;
       out.push({ t, x: p.x + (p.dx * along - p.dy * across) * p.ppm, y: p.y + (p.dy * along + p.dx * across) * p.ppm, h, part: lip.part });
     }
   }
@@ -400,15 +439,19 @@ function onBreak(p, x, y) {
   return { along: rx * p.dx + ry * p.dy, across, side: Math.abs(across) };
 }
 
+// The same from one wave's own peak.
+const beside = (ear, w) => (w.off ? { along: ear.along, across: ear.across - w.off, side: Math.abs(ear.across - w.off) } : ear);
+
 /**
  * How much of a sound the waves keep from an ear `eyeM` above the water, 0..1.
  * It comes from the water `from` metres along. A wave with its crest in between
  * is a wall, unless the straight line from the ear passes over it or its end.
  */
-function wallBetween(p, waves, ear, eyeM, from) {
+function wallBetween(p, waves, from_, eyeM, from) {
   let most = 0;
   for (const w of waves) {
-    const h = w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], ear.side / p.wide));
+    const ear = beside(from_, w);
+    const h = w.h * (1 - smooth(p.side[0], p.side[1], ear.side / p.wide));
     if (h < 0.3) continue;
     const crest = p.speed * w.t - ear.side * ear.side / (2 * BEND_M * p.wide);
     // How far the crest is in between, from the ear and from the sound.
@@ -433,13 +476,14 @@ function wallBetween(p, waves, ear, eyeM, from) {
  * in between rolls on more quietly. All of it is late by the way to the ear.
  */
 export function surfHeard(p, waves, x, y, eyeM) {
-  const ear = onBreak(p, x, y);
+  const here = onBreak(p, x, y);
   const reach = 10 * Math.max(1, p.slow) ** 1.5;
   const near = farM => Math.min(1, reach / Math.max(1, farM)) ** 0.9;
   let level = 0;
   let dull = 0;
   for (const w of waves) {
     if (w.t <= FALL_S * p.slow) continue;
+    const ear = beside(here, w);
     const crest = p.speed * w.t - ear.side * ear.side / (2 * BEND_M * p.wide);
     const off = ear.along - crest;
     const foamFar = Math.hypot(off, Math.max(0, ear.side - w.t * p.peel), eyeM);
@@ -454,20 +498,20 @@ export function surfHeard(p, waves, x, y, eyeM) {
     }
     let lip = 0;
     for (const way of [-1, 1]) {
-      const s = Math.min(t * p.peel, SIDE_M[1] * p.wide);
-      const still = 1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide);
+      const s = Math.min(t * p.peel, p.side[1] * p.wide);
+      const still = 1 - smooth(p.side[0], p.side[1], s / p.wide);
       const bend = (ear.side * ear.side - s * s) / (2 * BEND_M * p.wide);
       lip = Math.max(lip, still * near(Math.hypot(off + bend, ear.across - way * s, eyeM)));
     }
     lip *= smooth(0, 0.4 * p.slow, t) * (0.45 + 0.44 * Math.min(1, surge));
-    const wall = wallBetween(p, waves, ear, eyeM, crest + FOAM_AHEAD * w.h);
+    const wall = wallBetween(p, waves, here, eyeM, crest + FOAM_AHEAD * w.h);
     const own = Math.min(1, p.heightM / 3) * Math.min(1, w.h / (0.9 * p.heightM)) * Math.min(1, Math.hypot(foam, lip)) * (1 - 0.85 * wall);
     if (own > level) {
       level = own;
       dull = wall;
     }
   }
-  return { level, dull, lee: wallBetween(p, waves, ear, eyeM, p.runM + 20) };
+  return { level, dull, lee: wallBetween(p, waves, here, eyeM, p.runM + 20) };
 }
 
 /** How much a wave stands between an ear and a lip landing (surfLandings), 0..1. */
@@ -479,7 +523,6 @@ export function lipShut(p, hit, x, y, eyeM) {
 // wave (`wide`).
 const BEND_M = 700;
 const ROUND_M = 3;
-const SIDE_M = [150, 290];
 const crestS = (s, r) => Math.sqrt(s * s + r * r) - r;
 
 /**
@@ -514,11 +557,11 @@ const roughHere = (z, T) => ROUGH * smooth(0.45, 0.95, z) * smooth(-9, -2, T);
 const probe = { u: 0, z: 0 };
 
 /** The water a board would be on, on one section: the lowest there is. */
-function lowest(T, u) {
+function lowest(table, T, u) {
   const k = Math.max(0, Math.min(SURF_T - 1.001, (T - T0) / T_STEP));
   const k0 = Math.floor(k);
   const f = k - k0;
-  const row = (q, i) => at(k0, q, i) * (1 - f) + at(k0 + 1, q, i) * f;
+  const row = (q, i) => at(table, k0, q, i) * (1 - f) + at(table, k0 + 1, q, i) * f;
   let q = SURF_Q - 1;
   let ub = row(q, 0);
   let best = ub;
@@ -565,27 +608,27 @@ export function surfAt(p, waves, x, y, out = {}, deep = false) {
   const ry = (y - p.y) / p.ppm;
   const along = rx * p.dx + ry * p.dy;
   const across = -rx * p.dy + ry * p.dx;
-  const s = Math.abs(across);
-  const way = across < 0 ? -1 : 1;
-  if (s > SIDE_M[1] * p.wide) return null;
-  const round = crestS(s, ROUND_M * p.wide);
-  const side = 1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide);
+  const table = surfTable(p.shape);
   for (const w of waves) {
-    const h = w.h * side;
+    const s = Math.abs(across - w.off);
+    const way = across < w.off ? -1 : 1;
+    if (s > p.side[1] * p.wide) continue;
+    const round = crestS(s, ROUND_M * p.wide);
+    const h = w.h * (1 - smooth(p.side[0], p.side[1], s / p.wide));
     if (h < 0.03) continue;
     const u = (along - p.speed * w.t + s * s / (2 * BEND_M * p.wide)) / h;
     if (u < NEAR_U[0] || u > NEAR_U[1]) continue;
     const even = (w.t - round / p.peel) / p.slow;
     // Only as it is about to throw: the wall before that is even.
     const T = even + crestJitter(s, way, w, p.slow) * smooth(-2.5, -0.3, even);
-    const r = lowest(deep ? even : T, u);
+    const r = lowest(table, deep ? even : T, u);
     out.h = r.z * h + (deep ? 0 : crestRough(s, way, w, p.slow) * roughHere(r.z, T) * roughOf(h));
     out.foam = r.foam;
     out.T = T;
     out.u = u * h;
     out.waveM = h;
     const flung = Math.max(0, Math.min(1, T / FALL_S));
-    out.cover = r.front && T > 0 && T < SHUT_S[1] && u < REACH * flung ? Math.min(1, flung * 1.4) * (1 - smooth(SHUT_S[0], SHUT_S[1], T)) : 0;
+    out.cover = !p.spill && r.front && T > 0 && T < SHUT_S[1] && u < p.reach * flung ? Math.min(1, flung * 1.4) * (1 - smooth(SHUT_S[0], SHUT_S[1], T)) : 0;
     return out;
   }
   return null;
@@ -604,19 +647,21 @@ const cutZ = new Float32Array(SURF_Q);
 const cutA = new Float32Array(SURF_Q);
 const cutF = new Float32Array(SURF_Q);
 let cutT = NaN;
+let cutOf = '';
 
-/** The section at `T`, ready for roadAt and roadFrom. */
-export function surfCut(T) {
-  surfTable();
+/** The section of a shape at `T`, ready for roadAt and roadFrom. */
+export function surfCut(T, shape = 'tube') {
+  const table = surfTable(shape);
   const k = Math.max(0, Math.min(SURF_T - 1.001, (T - T0) / T_STEP));
-  if (k !== cutT) {
+  if (k !== cutT || shape !== cutOf) {
     cutT = k;
+    cutOf = shape;
     const k0 = Math.floor(k);
     const f = k - k0;
     for (let q = SURF_Q - 1; q >= 0; q--) {
-      cutU[q] = at(k0, q, 0) * (1 - f) + at(k0 + 1, q, 0) * f;
-      cutZ[q] = at(k0, q, 1) * (1 - f) + at(k0 + 1, q, 1) * f;
-      cutF[q] = at(k0, q, 4) * (1 - f) + at(k0 + 1, q, 4) * f;
+      cutU[q] = at(table, k0, q, 0) * (1 - f) + at(table, k0 + 1, q, 0) * f;
+      cutZ[q] = at(table, k0, q, 1) * (1 - f) + at(table, k0 + 1, q, 1) * f;
+      cutF[q] = at(table, k0, q, 4) * (1 - f) + at(table, k0 + 1, q, 4) * f;
       cutA[q] = q === SURF_Q - 1 ? cutU[q] : cutA[q + 1] - Math.hypot(cutU[q + 1] - cutU[q], cutZ[q + 1] - cutZ[q]);
     }
   }
@@ -680,9 +725,10 @@ export function surfFrame(p, waves, x, y, index = null) {
 
 /** The underside of the lip over a spot, metres above still water. Null with open sky there. */
 export function surfCeiling(p, waves, x, y) {
+  if (p.spill) return null;
   const fr = surfFrame(p, waves, x, y);
   if (!fr || fr.T < 0.25 || fr.T > SHUT_S[1] - 0.6) return null;
-  const cut = surfCut(fr.T);
+  const cut = surfCut(fr.T, p.shape);
   const u = fr.u / fr.h;
   for (let q = SURF_TIP_Q; q < FROM[4]; q++) {
     if (u <= cut.u[q] && u >= cut.u[q + 1]) {
@@ -696,15 +742,15 @@ export function surfCeiling(p, waves, x, y) {
 
 /** One wave's section `across` metres along its crest: T, height, and where its u starts. */
 export function surfSlice(p, w, across) {
-  const s = Math.abs(across);
-  if (s > SIDE_M[1] * p.wide) return null;
+  const s = Math.abs(across - w.off);
+  if (s > p.side[1] * p.wide) return null;
   const bend = BEND_M * p.wide;
   return {
     w, across,
-    h: w.h * (1 - smooth(SIDE_M[0], SIDE_M[1], s / p.wide)),
+    h: w.h * (1 - smooth(p.side[0], p.side[1], s / p.wide)),
     T: (w.t - crestS(s, ROUND_M * p.wide) / p.peel) / p.slow,
     crest: p.speed * w.t - s * s / (2 * bend),
-    lean: across / bend
+    lean: (across - w.off) / bend
   };
 }
 export const SURF_SHUT_S = SHUT_S;
@@ -724,6 +770,8 @@ uniform float u_surfFull;
 uniform float u_surfSlow;
 uniform float u_surfWide;
 uniform float u_surfSeed;
+uniform vec2 u_surfSide;   // where the crest starts to drop, and where it is gone
+uniform float u_surfReach; // heights out the lip lands
 uniform float u_ppm;
 float surfRow(float T) {
   return clamp((T - ${f(T0)}) / ${f(T_STEP)}, 0.0, ${f(SURF_T - 1.01)});
@@ -770,7 +818,7 @@ float surfTimeAt(float s, float side, float t) {
     * (0.13 * sin(x * 0.67 + n * 2.3 + 0.9 * sin(x * 0.23 + n)) + 0.05 * sin(x * 1.71 + n * 1.1));
 }
 float surfHeight(float s) {
-  return u_surfWave.y * (1.0 - smoothstep(${f(SIDE_M[0])}, ${f(SIDE_M[1])}, s / u_surfWide));
+  return u_surfWave.y * (1.0 - smoothstep(u_surfSide.x, u_surfSide.y, s / u_surfWide));
 }
 // Metres ahead of the crest and up, with the lumps of the crest.
 vec2 surfPoint(float q, float s, float side, float t) {
@@ -805,6 +853,7 @@ vec4 eyeSee(vec3 d) {
 
 export const SURF_VERT = `
 attribute vec3 a_surf; // row, column (below 0 broken, above it not yet), side
+uniform float u_surfSpill; // 1 where the crest runs down the face as white water
 ${SURF_POINT}
 ${SWELL_GLSL}
 ${CAMERA}
@@ -847,6 +896,8 @@ void main() {
   float boil = smoothstep(${f(FALL_S)}, ${f(FALL_S * 1.4)}, T) * mix(1.0, 0.5, smoothstep(${f(FALL_S * 1.5)}, 2.5, T)) * (1.0 - heap)
     * smoothstep(${f(FROM[4] - 1)}, ${f(FROM[4] + 3)}, q) * (1.0 - smoothstep(${f(FROM[4] + 9)}, ${f(FROM[4] + 13)}, q));
   heap *= smoothstep(${f(FROM[1] * 0.35)}, ${f(FROM[1] * 0.8)}, q) * (1.0 - smoothstep(${f(FROM[4] + PART[4] * 0.15)}, ${f(FROM[4] + PART[4] * 0.4)}, q));
+  // An avalanche is lumpy from the moment it starts down the face.
+  heap = max(heap, 0.8 * u_surfSpill * look.x * smoothstep(${f(FALL_S)}, 2.0, T) * smoothstep(${f(FROM[1])}, ${f(FROM[2])}, q));
   float wild = max(heap * 0.24, boil * 0.22) * h;
   if (wild > 0.0) {
     float d0 = lumps(s, q, t);
@@ -902,6 +953,7 @@ ${SWELL_GLSL}
 uniform float u_surfFull;
 uniform vec4 u_surfWave;
 uniform float u_surfSlow;
+uniform float u_surfSpill;
 ${WATER_GLSL}
 ${FOAM_GLSL}
 void main() {
@@ -980,7 +1032,7 @@ void main() {
     // down with the lip: its place in the pattern is that moment.
     // "rolls" tumbles down the front of the white water.
     float roll = (1.0 - lip) * (smoothstep(-1.5, -0.2, (on.y + v_row.y) / v_on.w) * smoothstep(2.1, 2.9, T)
-      + smoothstep(${f(FALL_S * 0.95)}, ${f(FALL_S * 1.35)}, T) * (1.0 - smoothstep(2.1, 2.9, T)) * smoothstep(${f(FROM[4] - 3)}, ${f(FROM[4] + 1)}, q));
+      + smoothstep(${f(FALL_S * 0.95)}, ${f(FALL_S * 1.35)}, T) * (1.0 - smoothstep(2.1, 2.9, T)) * smoothstep(${f(FROM[4] - 3)}, ${f(FROM[4] + 1)}, q + u_surfSpill * ${f(PART[3] - 1)}));
     float lie = max(1.0 - lip - roll, 0.0);
     float size = sqrt(u_surfSlow);
     vec4 fo = vec4(0.0);
@@ -1072,6 +1124,7 @@ attribute vec4 a_drop; // side, and three random numbers
 ${SURF_POINT}
 ${CAMERA}
 uniform float u_px;
+uniform float u_surfSpill;
 varying float v_a;
 varying vec4 v_puff;  // how it is stretched on screen, how soft, its own number
 float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -1116,8 +1169,8 @@ void main() {
     float jet = rnd(vec2(cell, u_surfSeed)) * 0.75 + 0.25 * rnd(vec2(cell, floor(born * 3.0)));
     float fresh = roll ? 0.0 : exp(-(T - ${f(FALL_S)}) * 0.9);
     float hard = (0.45 + 0.55 * jet) * (roll ? 0.42 : 0.5 + 0.5 * fresh);
-    from = roll ? vec2(1.0 - 1.5 * a, 0.16 + 0.16 * a) * h : vec2(${f(REACH)} + 0.15 + 0.75 * c, 0.10 + 0.16 * a) * h;
-    v = vec2(1.2 + 6.5 * a, (cloud ? 4.5 : 4.5) + (cloud ? 9.0 : 9.5) * b * (1.0 - 0.35 * a)) * hard * big;
+    from = roll ? vec2(1.0 - 1.5 * a, 0.16 + 0.16 * a) * h : vec2(u_surfReach + mix(0.15 + 0.75 * c, 0.30 * c - 0.05, u_surfSpill), mix(0.10, 0.36, u_surfSpill) + 0.16 * a) * h;
+    v = vec2(1.2 + 6.5 * a, (cloud ? 4.5 : 4.5) + (cloud ? 9.0 : 9.5) * b * (1.0 - 0.35 * a)) * hard * big * vec2(mix(1.0, 0.8, u_surfSpill), mix(1.0, 0.55, u_surfSpill));
     tau = cloud ? 0.45 : 0.9;
     much = roll ? 0.7 : (0.35 + 0.65 * fresh) * (0.5 + 0.5 * jet);
   } else {
@@ -1205,21 +1258,8 @@ export function createSurfGpu(gl, link) {
   if (gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 12) return null;
   const program = link(SURF_VERT, SURF_FRAG);
   const drops = link(DROP_VERT, DROP_FRAG);
-  const t = surfTable();
-  const shape = new Uint8Array(SURF_T * SURF_Q * 4);
-  const look = new Uint8Array(SURF_T * SURF_Q * 4);
-  const face = new Uint8Array(SURF_T * SURF_Q * 4);
   const word = (v, [lo, hi]) => Math.max(0, Math.min(65535, Math.round((v - lo) / (hi - lo) * 65535)));
   const byte = v => Math.max(0, Math.min(255, Math.round(v * 255)));
-  for (let i = 0; i < SURF_T * SURF_Q; i++) {
-    const u = word(t[i * 7], U_RANGE);
-    const z = word(t[i * 7 + 1], Z_RANGE);
-    shape.set([u >> 8, u & 255, z >> 8, z & 255], i * 4);
-    const nu = word(t[i * 7 + 2], [-1, 1]);
-    const nz = word(t[i * 7 + 3], [-1, 1]);
-    face.set([nu >> 8, nu & 255, nz >> 8, nz & 255], i * 4);
-    look.set([byte(t[i * 7 + 4]), byte(t[i * 7 + 5]), byte(t[i * 7 + 6]), 255], i * 4);
-  }
   const texture = bytes => {
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1230,9 +1270,26 @@ export function createSurfGpu(gl, link) {
     for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
     return tex;
   };
-  const shapeTex = texture(shape);
-  const lookTex = texture(look);
-  const faceTex = texture(face);
+  // Three textures for each shape, made when a spot first needs them.
+  const made = {};
+  const shapeOf = name => {
+    if (made[name]) return made[name];
+    const t = surfTable(name);
+    const shape = new Uint8Array(SURF_T * SURF_Q * 4);
+    const look = new Uint8Array(SURF_T * SURF_Q * 4);
+    const face = new Uint8Array(SURF_T * SURF_Q * 4);
+    for (let i = 0; i < SURF_T * SURF_Q; i++) {
+      const u = word(t[i * 7], U_RANGE);
+      const z = word(t[i * 7 + 1], Z_RANGE);
+      shape.set([u >> 8, u & 255, z >> 8, z & 255], i * 4);
+      const nu = word(t[i * 7 + 2], [-1, 1]);
+      const nz = word(t[i * 7 + 3], [-1, 1]);
+      face.set([nu >> 8, nu & 255, nz >> 8, nz & 255], i * 4);
+      look.set([byte(t[i * 7 + 4]), byte(t[i * 7 + 5]), byte(t[i * 7 + 6]), 255], i * 4);
+    }
+    made[name] = { shape: texture(shape), look: texture(look), face: texture(face) };
+    return made[name];
+  };
   const foamTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, foamTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, FOAM_N, FOAM_N, 0, gl.RGBA, gl.UNSIGNED_BYTE, foamTile());
@@ -1290,12 +1347,14 @@ export function createSurfGpu(gl, link) {
      */
     draw(surf, camera, air, view, surface, unit) {
       const { place, waves } = surf;
+      gl.activeTexture(gl.TEXTURE0);
+      const tex = shapeOf(place.shape);
       gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, shapeTex);
+      gl.bindTexture(gl.TEXTURE_2D, tex.shape);
       gl.activeTexture(gl.TEXTURE0 + unit + 1);
-      gl.bindTexture(gl.TEXTURE_2D, lookTex);
+      gl.bindTexture(gl.TEXTURE_2D, tex.look);
       gl.activeTexture(gl.TEXTURE0 + unit + 2);
-      gl.bindTexture(gl.TEXTURE_2D, faceTex);
+      gl.bindTexture(gl.TEXTURE_2D, tex.face);
       gl.activeTexture(gl.TEXTURE0 + unit + 3);
       gl.bindTexture(gl.TEXTURE_2D, foamTex);
       gl.activeTexture(gl.TEXTURE0);
@@ -1309,10 +1368,14 @@ export function createSurfGpu(gl, link) {
         gl.uniform1f(loc('u_ppm'), place.ppm);
         gl.uniform1f(loc('u_surfSlow'), place.slow);
         gl.uniform1f(loc('u_surfWide'), place.wide);
-        gl.uniform4f(loc('u_surfPlace'), place.x - camera.eyeX, place.y - camera.eyeY, place.dx, place.dy);
+        gl.uniform2f(loc('u_surfSide'), place.side[0], place.side[1]);
+        gl.uniform1f(loc('u_surfReach'), place.reach);
+        gl.uniform1f(loc('u_surfSpill'), place.spill);
         return loc;
       };
       const wave = (loc, w) => {
+        const off = w.off * place.ppm;
+        gl.uniform4f(loc('u_surfPlace'), place.x - place.dy * off - camera.eyeX, place.y + place.dx * off - camera.eyeY, place.dx, place.dy);
         gl.uniform4f(loc('u_surfWave'), w.t, w.h, place.speed, place.peel);
         gl.uniform1f(loc('u_surfFull'), w.full);
         gl.uniform1f(loc('u_surfSeed'), w.i * 1.37 % 6.2832);

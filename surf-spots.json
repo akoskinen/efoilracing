@@ -21,6 +21,26 @@
     "geo": { "origin": { "lat": 39.3435, "lng": -9.366 }, "rotationDeg": 0 },
     "racingLines": []
    }
+  },
+  {
+   "id": "surf-nazare",
+   "name": "Nazaré - Praia do Norte (surf)",
+   "kind": "track",
+   "place": { "lat": 39.6065, "lng": -9.0895, "rotationDeg": 0, "countryCode": "PT", "countryName": "Portugal" },
+   "track": {
+    "schemaVersion": 3,
+    "name": "Nazaré - Praia do Norte (surf)",
+    "author": "",
+    "notes": "No course, just very big waves. Get up to speed in front of the peak and ride down the face.",
+    "scale": 4,
+    "buoyColorScheme": "nautical",
+    "buoys": [],
+    "visits": [],
+    "gate": { "sameStartFinish": true, "directional": false, "directionalFinish": false, "direction": { "x": 1, "y": 0 }, "start": { "x1": -57, "y1": -119, "x2": -49, "y2": -137 }, "finish": null },
+    "startPosition": { "x": -190, "y": 205, "headingDeg": -35 },
+    "geo": { "origin": { "lat": 39.6065, "lng": -9.0895 }, "rotationDeg": 0 },
+    "racingLines": []
+   }
   }
  ]
 }

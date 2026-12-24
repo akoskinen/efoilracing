@@ -119,7 +119,7 @@ const pt = {};
 function onWave(p, w, across, road, back) {
   const sl = surfSlice(p, w, across);
   if (!sl || sl.h < 0.05) return null;
-  const cut = surfCut(sl.T);
+  const cut = surfCut(sl.T, p.shape);
   let a = back ? roadFrom(cut, road / sl.h, true).a : road / sl.h;
   if (!back && thrown(sl.T)) a = Math.max(a, cut.a[SURF_TIP_Q]);
   const g = roadAt(cut, a, pt);
@@ -134,7 +134,7 @@ function onWave(p, w, across, road, back) {
 export function waveSurface(p, w, across, road, back, heading, tune = WAVE_TUNING) {
   const sl = surfSlice(p, w, across);
   if (!sl || sl.h < 0.3) return null;
-  const cut = surfCut(sl.T);
+  const cut = surfCut(sl.T, p.shape);
   const h = sl.h;
   const a = back ? roadFrom(cut, road / h, true).a : road / h;
   const e = Math.max(0.06, tune.feelM / h);
@@ -261,7 +261,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     const fr = sea.place ? surfFrame(sea.place, sea.waves, x, y) : null;
     if (!fr) return false;
     const u = fr.u + lateM;
-    const from = roadFrom(surfCut(fr.T), u / fr.h);
+    const from = roadFrom(surfCut(fr.T, sea.place.shape), u / fr.h);
     Object.assign(s, { mode: 'face', px: null, flow: null, wave: fr.w.i, across: fr.across, back: from.back, road: from.back ? u : from.a * fr.h });
     return true;
   }
@@ -291,7 +291,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     // A hull slides down a slope that a foil holds on to.
     go += -G * at.down * tune.slipS * (1 - 0.9 * o.foil) * (1 - at.ahead ** 2);
     // Asked for again: there is only one, and the slopes beside it used it.
-    const cut = surfCut(at.T);
+    const cut = surfCut(at.T, p.shape);
     const h = at.h;
     if (s.back) {
       const a = at.a + go * dt / h;
@@ -502,7 +502,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     // White water drags it along.
     let carry = 0;
     if (fr) {
-      const cut = surfCut(fr.T);
+      const cut = surfCut(fr.T, sea.place.shape);
       const m = roadAt(cut, roadFrom(cut, fr.u / fr.h).a, pt);
       carry = sea.place.speed * m.foam * 0.75;
     }

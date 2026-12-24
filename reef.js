@@ -173,9 +173,9 @@ export function createReef(gl) {
     /** Set REEF_GLSL's uniforms on `program` (in use). `surf` as in surf.js, or null for no reef. */
     bind(program, unit, surf, camera, amount) {
       const loc = name => uniformLoc(gl, program, name);
-      gl.uniform1f(loc('u_reefOn'), surf ? amount : 0);
+      gl.uniform1f(loc('u_reefOn'), surf && surf.place.spot.reef ? amount : 0);
       gl.uniform1i(loc('u_reefTile'), unit);
-      if (!surf) return;
+      if (!surf || !surf.place.spot.reef) return;
       gl.activeTexture(gl.TEXTURE0 + unit);
       if (!tile) {
         tile = gl.createTexture();

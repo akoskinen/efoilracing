@@ -44,7 +44,7 @@
    "id": "39.343_-9.366",
    "lat": 39.3435,
    "lng": -9.366,
-   "name": "Peniche - Supertubos",
+   "name": "Peniche - Supertubos (surf)",
    "hills": true,
    "tint": [0.035, 0.16, 0.17]
   },
@@ -63,6 +63,14 @@
    "name": "Race Days 2026 - Template",
    "hills": true,
    "tint": [0.045, 0.13, 0.14]
+  },
+  {
+   "id": "39.606_-9.089",
+   "lat": 39.6065,
+   "lng": -9.0895,
+   "name": "Nazaré - Praia do Norte (surf)",
+   "hills": true,
+   "tint": [0.03, 0.105, 0.115]
   },
   {
    "id": "42.256_3.107",
