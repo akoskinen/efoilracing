@@ -9,6 +9,7 @@ import {
 import {
   packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel
 } from './trackSchema.js';
+import { fetchRealLaps, fetchRealLap } from './realLaps.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -89,6 +90,18 @@ function padFaceButtons() {
   }
   return out;
 }
+
+// A few words at the bottom of the ride, gone after a moment.
+function showNote(text, ms = 2000) {
+  const note = el('div', '', text);
+  note.style.cssText = 'position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.72);color:#fff;padding:10px 18px;border-radius:999px;z-index:100;font-family:Helvetica,system-ui,sans-serif';
+  document.body.appendChild(note);
+  setTimeout(() => note.remove(), ms);
+}
+
+// The app's list has no distance or top speed; they come with each ride. Only
+// the fastest few are looked up, so opening the board stays light.
+const REAL_STATS = 10;
 
 const KIND_CHOICES = [
   ['all', 'All'],
@@ -187,8 +200,12 @@ export class HighScoreManager {
     this.courseKeys = [];
     this.localLaps = [];
     this.remoteLaps = [];
+    this.realLaps = [];
+    this.cloudBrands = [];
     this.brands = [SIM_BRAND];
     this.cloudNote = '';
+    this.realNote = '';
+    this.realSeq = 0;
     this.loadSeq = 0;
     this.editing = false;
     this.selected = new Set();
@@ -667,7 +684,7 @@ export class HighScoreManager {
       } else if (btn.classList.contains('lb-race')) {
         this.raceLap(btn.dataset.id);
       } else if (btn.classList.contains('lb-edit-all')) {
-        this.selected = new Set(this.visibleLaps().map(lap => lap.id));
+        this.selected = new Set(this.visibleLaps().filter(lap => !lap.realRef).map(lap => lap.id));
         this.render();
       } else if (btn.classList.contains('lb-edit-delete')) {
         this.deleteSelected();
@@ -750,7 +767,8 @@ export class HighScoreManager {
   }
 
   toggleSelected(id) {
-    if (!id) return;
+    // The app's laps are not ours to delete.
+    if (!id || this.realLaps.some(lap => lap.id === id)) return;
     if (this.selected.has(id)) this.selected.delete(id);
     else this.selected.add(id);
     this.render();
@@ -1002,8 +1020,11 @@ export class HighScoreManager {
     if (editBar) editBar.hidden = true;
     this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
+    this.realLaps = [];
+    this.cloudBrands = [];
     this.cloudNote = '';
-    this.brands = brandList(this.localLaps, []);
+    this.realNote = '';
+    this.updateBrands();
     if (!this.brands.includes(this.filters.brand)) this.filters.brand = 'all';
     this.overlay.innerHTML = '';
     this.overlay.appendChild(this.board);
@@ -1025,6 +1046,41 @@ export class HighScoreManager {
       this.gamePaused = true;
     }, 50);
     this.loadCloud();
+    this.loadRealLaps();
+  }
+
+  updateBrands() {
+    this.brands = brandList([...this.localLaps, ...this.realLaps], this.cloudBrands);
+  }
+
+  // Laps ridden on the water, from the eFoil Racing app. Asked for each time
+  // the board opens and kept only while it is open (see realLaps.js).
+  async loadRealLaps() {
+    const track = (window.trackConfigs || {})[this.trackKey];
+    const seq = ++this.realSeq;
+    const current = () => seq === this.realSeq && this.overlay.contains(this.board);
+    if (!track) return;
+    try {
+      const laps = await fetchRealLaps(track);
+      if (!current()) return;
+      this.realLaps = laps;
+      this.realNote = '';
+    } catch {
+      if (!current()) return;
+      this.realNote = 'Couldn’t reach the eFoil Racing app for on-water laps.';
+    }
+    this.updateBrands();
+    this.render();
+    const rides = await Promise.all(this.realLaps.filter(lap => lap.hasGhost).slice(0, REAL_STATS)
+      .map(lap => fetchRealLap(lap.realRef, track).catch(() => null)));
+    if (!current()) return;
+    const byId = new Map(rides.filter(Boolean).map(lap => [lap.id, lap]));
+    if (!byId.size) return;
+    this.realLaps = this.realLaps.map(lap => {
+      const ride = byId.get(lap.id);
+      return ride ? { ...lap, distance: ride.distance, topKmh: ride.topKmh } : lap;
+    });
+    this.render();
   }
 
   async loadCloud() {
@@ -1037,7 +1093,8 @@ export class HighScoreManager {
       ));
       if (seq !== this.loadSeq) return;
       this.remoteLaps = results.flatMap(({ key, data }) => data.laps.map(lap => ({ ...lap, trackKey: key })));
-      this.brands = brandList(this.localLaps, results.flatMap(({ data }) => data.brands));
+      this.cloudBrands = results.flatMap(({ data }) => data.brands);
+      this.updateBrands();
       this.cloudNote = '';
     } catch {
       if (seq !== this.loadSeq) return;
@@ -1049,7 +1106,7 @@ export class HighScoreManager {
 
   visibleLaps() {
     const byId = new Map();
-    for (const lap of [...this.remoteLaps, ...this.localLaps]) {
+    for (const lap of [...this.remoteLaps, ...this.localLaps, ...this.realLaps]) {
       if (!lapMatches(lap, this.filters)) continue;
       const prev = byId.get(lap.id);
       byId.set(lap.id, prev ? mergeLap(prev, lap) : lap);
@@ -1073,7 +1130,7 @@ export class HighScoreManager {
       brands.append(btn);
     }
     const status = this.board.querySelector('.lb-status');
-    status.textContent = this.cloudNote || (cloudBase() ? '' : '');
+    status.textContent = [this.cloudNote, this.realNote].filter(Boolean).join(' ');
     const count = this.board.querySelector('.lb-edit-count');
     const remove = this.board.querySelector('.lb-edit-delete');
     const bar = this.board.querySelector('.lb-edit');
@@ -1123,8 +1180,9 @@ export class HighScoreManager {
       li.append(lead);
 
       const gear = el('div', 'lb-gear');
-      gear.append(el('span', 'lb-brand', lap.brand));
-      gear.append(el('span', 'lb-board', lap.board));
+      // A rider in the app may not have said which board it was.
+      if (lap.brand) gear.append(el('span', 'lb-brand', lap.brand), el('span', 'lb-board', lap.board));
+      else gear.append(el('span', 'lb-none', '—'));
       li.append(gear);
 
       const country = el('span', 'lb-country');
@@ -1165,7 +1223,11 @@ export class HighScoreManager {
     const rank = laps.indexOf(lap) + 1;
     this.hideOverlay();
     try {
-      if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
+      if (lap.realRef) {
+        // Asked for again, so a lap withdrawn a minute ago is not raced.
+        lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[this.trackKey]);
+        if (!lap) throw new Error('no such course');
+      } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
         const full = await fetchLap(id);
         if (full && full.ghostData) lap = full;
       }
@@ -1176,6 +1238,7 @@ export class HighScoreManager {
         x: (frame.x || 0) + shift.x,
         y: (frame.y || 0) + shift.y,
         heading: frame.heading || 0,
+        headingSpace: frame.headingSpace,
         speedKmh: frame.speedKmh,
         leanDeg: frame.leanDeg,
         liftM: frame.liftM,
@@ -1195,7 +1258,10 @@ export class HighScoreManager {
         frames: ghostFrames,
         riderName: lap.nickname,
         // Shown under the name in the ride HUD: "#1 · Martinchel".
-        sourceNote: [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)].filter(Boolean).join(' · ')
+        // A real lap says so: "on water · 11 Apr".
+        sourceNote: (lap.realRef
+          ? ['on water', formatWhen(lap.date)]
+          : [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)]).filter(Boolean).join(' · ')
       };
       window.ghostDataMap.set(this.trackKey, formattedGhost);
       window.currentGhost = formattedGhost;
@@ -1207,13 +1273,10 @@ export class HighScoreManager {
       if (keepGhostCheckbox) keepGhostCheckbox.checked = true;
       if (typeof window.updateGhostStats === 'function') window.updateGhostStats();
       if (typeof window.enableGhostRacing === 'function') window.enableGhostRacing();
-      const note = document.createElement('div');
-      note.textContent = `Racing against ${lap.nickname} (${formatLap(lap.time)})`;
-      note.style.cssText = 'position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.72);color:#fff;padding:10px 18px;border-radius:999px;z-index:100;font-family:Helvetica,system-ui,sans-serif';
-      document.body.appendChild(note);
-      setTimeout(() => note.remove(), 2000);
+      showNote(`Racing against ${lap.nickname} (${formatLap(lap.time)})`);
     } catch (error) {
       console.error('Error setting up ghost:', error);
+      showNote(error.status === 404 ? 'That lap is no longer shared.' : 'Couldn’t load that lap. Try again in a moment.', 3500);
     }
   }
 
@@ -1224,6 +1287,7 @@ export class HighScoreManager {
     this.selected.clear();
     this.editArm = 0;
     this.loadSeq++;
+    this.realSeq++;
     if (this.gamePaused) {
       resumeGame();
       this.gamePaused = false;

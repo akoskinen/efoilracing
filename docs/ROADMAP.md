@@ -61,6 +61,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
+| `realLaps.js` | Real laps from the eFoil Racing app: finding the course, fetching, cleaning the GPS |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
@@ -230,6 +231,23 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Dark line on the crest.** Two causes. The lip's rows, folded up on the crest before it throws, let no light through (`glow` fixes it). And the crest was drawn as thin water with the sky behind it even when looked down on, which showed dark water; that now fades out as the view tips down, until the wave throws.
 - **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
 - **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
+
+## Milestone: real laps from the app (24 December 2026, waiting for Antti's check)
+
+Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.nl/api/sim/v1`. `GET /layouts` gives the official courses, `GET /layouts/{code}/laps` their approved real laps, `GET /laps/{ref}` one lap as a ghost. No login or key.
+
+- **Piet's rules.** Never store what is read and never copy it to our board; ask again each time, uncached, so a withdrawn lap is gone. Show the name exactly as given. Never show a real lap as a sim lap or the other way round. At most 240 requests a minute from one address (opening the board makes up to 12).
+- **Finding the course.** A layout has its own metres from buoy 1. `matchLayout` turns and shifts it onto our course by the buoys (within 1 m) and checks that our start line lies on the official one. Which side each buoy is passed is not compared: the Speedtrack copies differ in that, which is also why Martinchel has its own leaderboard. The four Official Speedtrack courses fit within 3 cm.
+- **Cleaning the GPS.** In 7 of the first 8 laps the receiver's clock steps back 0.04 to 0.08 s now and then while the positions run on, and one lap (26.475) has a second track woven in, about 2.7 m off. `ghostFromFrames` evens the clock by the distance and the measured speed, drops the strays, and averages over 0.1 s. The first and last frame and the official time stay exact. The ghost's speed then agrees with the measured one within about 7% (18% for one moment in one lap).
+- Lean and ride height come from `ghostPose.js`, as for any GPS ghost.
+- The list has no distance or top speed, so the rides of the ten fastest laps are looked up for those columns and dropped when the board closes.
+
+**Next, in this order:** the move to sim.efoil.racing; then sign-in, sending sim laps and showing challenges (Piet's note "eFoil Racing Simulator sign-in and challenges"). Before that:
+
+- Piet's server allows sign-in only from akoskinen.github.io and localhost, so sim.efoil.racing has to be added.
+- The sim does not check that every buoy was rounded; his server does, and refuses the lap.
+- The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
+- Marti's Track is our Race Days 2026 course (buoys within 8 cm), but the server has every buoy side the wrong way round. Our side names the side the rider passes on; his names where the buoy is, so `right` here is `left` there.
 
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 

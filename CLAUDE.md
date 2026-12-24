@@ -282,6 +282,15 @@ Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed mut
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
 
+## Just landed: real laps from the app (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with the eFoil Racing app, whose server Piet runs. Details, Piet's rules and the next steps are in the roadmap under "Milestone: real laps from the app".
+
+- On the Official Speedtrack courses the leaderboard lists the app's real laps as "On water", and **Race** puts one on the water as the pink ghost. `realLaps.js` fetches them.
+- **Never store these laps or copy them to our own board** (`cloud.js`). They are asked for again each time the board opens or one is raced. Show the rider's name exactly as given.
+- The GPS is cleaned as a lap loads (`ghostFromFrames`): a clock that slips back, and strays from a second track.
+- Antti chose **sim.efoil.racing** as the sim's own address (24 December 2026). It is not set up yet. Sign-in and challenges come after that move.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
