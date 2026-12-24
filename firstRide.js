@@ -29,3 +29,19 @@ export function rideGuideStage(waiting, introMs, soundReady) {
   if (introMs != null) return 'munich';
   return waiting ? 'controls' : '';
 }
+
+/**
+ * Where the sim opens. A link wins, then the course ridden last, and with
+ * neither the World Map. `known(id)` is the key of a course that can be ridden
+ * now, or null. Shared courses arrive with the library a moment after start,
+ * so until it is `loaded` the answer for one of those is 'wait'.
+ */
+export function startPlace({ linkId, lastId, known, loaded }) {
+  for (const id of [linkId, lastId]) {
+    if (!id) continue;
+    const key = known(id);
+    if (key) return { key };
+    if (!loaded) return { wait: true };
+  }
+  return { map: true };
+}

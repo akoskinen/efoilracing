@@ -114,7 +114,9 @@ The water round the board is simulated on the GPU now (`chaseWaves.js`): the hul
 
 ## First visit and ride audio
 
-On first launch the World Map waits for the course library, initial imagery and sound prompt. After one visible second with no input, the camera flies to SFT Munich. Using the map cancels the automatic flight. Opening a track link, loading a draft or returning to a saved ride skips it. The browser remembers the visit in `efoil_sim_visited`.
+The sim opens on the World Map until the player has ridden somewhere, then at the course or surf spot ridden last (Antti, 24 December 2026). A course link wins over both. `startPlace` in `firstRide.js` is the one rule, `openStartPlace` in `engine.js` runs it, and the last place is `efoil_last_ride_id` in localStorage. Shared courses load a moment after the start, so nothing is drawn until then (`startHold`), for at most 1.5 s before the map shows. The player's own saved tracks never open by themselves.
+
+On a first visit the map also shows the controls guide. Its **Let's GO!** button flies to SFT Munich; using the map dismisses it. The browser remembers the visit in `efoil_sim_visited`.
 
 `soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
 

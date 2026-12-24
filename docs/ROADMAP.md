@@ -55,7 +55,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
-| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
+| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. `startPlace` decides where the sim opens: a link's course, else the one ridden last, else the World Map. |
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
 | `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |

@@ -8,7 +8,7 @@
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
-import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
+import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
   isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
@@ -2468,6 +2468,7 @@ function setAtlasOpen(on) {
     setRideHudOpacity(0);
     return;
   }
+  startHold = false; // Leaving the map is a choice of where to ride.
   atlas.anim = null;
   atlas.hoverKey = null;
   atlas.concealing = false;
@@ -2822,7 +2823,8 @@ function stepRideFlight() {
 function openAtlas({ immediate } = {}) {
   if (atlas.open || atlas.concealing || camFlight) return;
   hideAtlasConfirm();
-  if (!immediate && startLift()) return;
+  // Nothing has been drawn yet while the start waits, so there is no ride to rise from.
+  if (!immediate && !startHold && startLift()) return;
   refreshAtlasChrome();
   atlas.view = { ...ATLAS_WORLD };
   atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
@@ -8901,7 +8903,7 @@ function gameLoop(timestamp) {
   if ((gamePaused || rideSimPaused || atlas.open) && document.body.classList.contains('hud-riding')) {
     document.body.classList.remove('hud-riding');
   }
-  if (gamePaused) {
+  if (gamePaused || (startHold && !atlas.open)) {
     AudioManager.step(1 / 60, false);
     requestAnimationFrame(gameLoop);
     return;
@@ -9571,18 +9573,52 @@ if (chooseFileBtn && importGhostFile) {
 }
 
 
-function applyDefaultSavedTrack() {
+// Where the sim opens (startPlace in firstRide.js): the link's course, else the
+// course ridden last, else the World Map. While the shared courses load, nothing
+// is drawn, so neither the map nor another course flashes by first.
+let startHold = false;
+let startTouched = false;
+const START_HOLD_MS = 1500; // Past this the map shows instead of an empty screen.
+
+function openStartPlace(loaded) {
   const params = new URLSearchParams(window.location.search);
-  if (params.has('data') || params.has('track')) return;
-  const last = localStorage.getItem(LAST_RIDE_STORAGE_KEY);
-  if (last && trackConfigs[savedTrackKey(last)]) {
-    selectTrack(savedTrackKey(last));
+  // A shared track or a draft is already on (parseURLParams).
+  if (currentTrackKey === 'custom' || currentTrackKey === 'draft') return;
+  const link = params.get('track');
+  let lastId = null;
+  try { lastId = localStorage.getItem(LAST_RIDE_STORAGE_KEY); } catch { /* private mode */ }
+  const place = startPlace({
+    linkId: link === 'draft' ? null : link,
+    lastId,
+    known: id => trackConfigs[id] ? id : trackConfigs[savedTrackKey(id)] ? savedTrackKey(id) : null,
+    loaded
+  });
+  if (place.wait) {
+    startHold = true;
+    setRideHudOpacity(0);
+    setTimeout(() => {
+      if (startHold && !atlas.open) openAtlas({ immediate: true });
+    }, START_HOLD_MS);
     return;
   }
-  const presets = loadUserTrackPresets();
-  const geo = presets.find(p => presetGeoLatLng(p));
-  const pick = geo || presets[0];
-  if (pick) selectTrack(savedTrackKey(pick.id));
+  const held = startHold;
+  startHold = false;
+  if (place.map) {
+    if (!atlas.open) openAtlas({ immediate: true });
+    return;
+  }
+  // The player may be flying somewhere from the map by now. Leave that alone.
+  if (atlas.anim || camFlight || currentTrackKey === place.key) return;
+  selectTrack(place.key);
+  if (!held) return;
+  if (!atlas.open) startRideReveal();
+  else if (!startTouched) setAtlasOpen(false);
+}
+
+for (const type of ['pointerdown', 'wheel', 'keydown']) {
+  window.addEventListener(type, e => {
+    if (!document.getElementById('soundCheck').contains(e.target)) startTouched = true;
+  }, { capture: true, passive: true });
 }
 
 // First visit only. Map gestures dismiss the invitation. Moving the pointer
@@ -9638,7 +9674,7 @@ resizeCanvas({ force: true, snapCamera: true });
 
 // Parse URL parameters before initializing player position
 parseURLParams();
-applyDefaultSavedTrack();
+openStartPlace(false);
 
 // Initialize player position (track start position if defined, else default)
 placePlayerAtStart();
@@ -9647,9 +9683,6 @@ updateGhostStats();
 const bootParams = new URLSearchParams(window.location.search);
 const hasSavedTracks = loadUserTrackPresets().length > 0;
 if (firstVisit(localStorage, bootParams, hasSavedTracks)) watchFirstRide();
-if (!hasSavedTracks && !bootParams.has('data') && !bootParams.has('track')) {
-  openAtlas({ immediate: true });
-}
 
 loadGlobalTrackLibrary().then(() => {
   libraryLoaded = true;
@@ -9657,23 +9690,8 @@ loadGlobalTrackLibrary().then(() => {
     const key = savedTrackKey(p.id);
     if (!trackConfigs[key]) registerCustomTrack(key, trackFromPreset(p));
   });
-  const urlTrack = bootParams.get('track');
-  let restored = false;
-  if (!bootParams.has('data') && urlTrack && urlTrack !== 'draft') {
-    const key = trackConfigs[urlTrack] ? urlTrack : savedTrackKey(urlTrack);
-    if (trackConfigs[key] && currentTrackKey !== key) {
-      selectTrack(key);
-      restored = true;
-    }
-  } else if (!bootParams.has('data') && !urlTrack && currentTrackKey === 'official') {
-    const last = localStorage.getItem(LAST_RIDE_STORAGE_KEY);
-    if (last && trackConfigs[savedTrackKey(last)]) {
-      selectTrack(savedTrackKey(last));
-      restored = true;
-    }
-  }
-  if (restored && atlas.open) setAtlasOpen(false);
-  else if (atlas.open) refreshAtlasChrome();
+  if (startHold) openStartPlace(true);
+  if (atlas.open) refreshAtlasChrome();
 });
 
 // Add drag and drop event handlers

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
+import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import { LAST_RIDE_STORAGE_KEY } from './trackSchema.js';
 
 function storage() {
@@ -44,4 +44,23 @@ test('the Munich message starts on the first flight frame and lasts until landin
   assert.equal(rideGuideStage(false, 0, true), 'munich');
   assert.equal(rideGuideStage(false, 11999, true), 'munich');
   assert.equal(rideGuideStage(false, undefined, true), '');
+});
+
+test('the sim opens at the link, else the last course, else the World Map', () => {
+  const own = id => id === 'mine' ? 'saved_mine' : null;
+  const all = id => ['mine', 'peniche', 'munich'].includes(id) ? 'saved_' + id : null;
+  const map = { map: true };
+  const wait = { wait: true };
+  // A new player, own tracks or not.
+  assert.deepEqual(startPlace({ known: own, loaded: false }), map);
+  // The last course wins over the player's own tracks, even while it loads.
+  assert.deepEqual(startPlace({ lastId: 'peniche', known: own, loaded: false }), wait);
+  assert.deepEqual(startPlace({ lastId: 'peniche', known: all, loaded: true }), { key: 'saved_peniche' });
+  assert.deepEqual(startPlace({ lastId: 'mine', known: own, loaded: false }), { key: 'saved_mine' });
+  // A link wins over the last course, and a dead link falls back to it.
+  assert.deepEqual(startPlace({ linkId: 'munich', lastId: 'mine', known: own, loaded: false }), wait);
+  assert.deepEqual(startPlace({ linkId: 'munich', lastId: 'mine', known: all, loaded: true }), { key: 'saved_munich' });
+  assert.deepEqual(startPlace({ linkId: 'gone', lastId: 'peniche', known: all, loaded: true }), { key: 'saved_peniche' });
+  // A course taken off the board.
+  assert.deepEqual(startPlace({ lastId: 'gone', known: all, loaded: true }), map);
 });
