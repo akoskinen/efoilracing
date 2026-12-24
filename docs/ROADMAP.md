@@ -248,6 +248,8 @@ Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland her
 
 **Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
 
+- **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power.
+
 ## Milestone: the sound of the sea
 
 Branch `cursor/ocean-sound`. `createOcean` in `waterSound.js` plays it and `oceanSound`, `surfSoundLevel` and `lipBooms` in `engine.js` feed it. Waiting for Antti's check in Safari and on the iPhone.

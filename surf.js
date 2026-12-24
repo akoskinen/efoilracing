@@ -37,14 +37,14 @@ export const SURF_SPOTS = [{
   name: 'Supertubos', lat: 39.3435, lng: -9.366,
   peak: { east: 29, south: 92 }, fromDeg: 246,
   heightM: 3.2, everyS: 14, runM: 175, swell: { heightM: 0.5, periodS: 7, fromDeg: 246 },
-  shape: 'tube', inM: 0, shiftM: 0, sideM: [150, 290], reef: true
+  shape: 'tube', inM: 0, shiftM: 0, sideM: [150, 290], reef: true, waitSide: 1, waitLookDeg: 32
 }, {
   // Off the beach north of the lighthouse. The canyon turns part of the swell
   // in from the south-west, and where it crosses the rest a peak stands up.
   name: 'Praia do Norte', lat: 39.6065, lng: -9.0895,
   peak: { east: -258, south: -168 }, fromDeg: 285,
   heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
-  shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false
+  shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false, waitSide: -1, waitLookDeg: 42
 }];
 
 /**
@@ -303,6 +303,30 @@ export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
     speed, peel: PEEL * slow, runM, layS: layM / speed,
     comeS: COME_S * Math.max(1, slow),
     everyS: spot.everyS * Math.max(1, h / REF_H) ** 0.3
+  };
+}
+
+// Where the rider waits: this many wave heights out to sea from where the lip
+// first throws, and to the side of the peak, clear of the furthest one. Every
+// wave passes there about five seconds before it would break (at REF_H).
+const WAIT_BACK = 4;
+const WAIT_SIDE = 8;
+
+/**
+ * The start behind the break, in world px, and the heading there: along the
+ * crest at the peak, turned `waitLookDeg` in to the beach. At Nazaré that has
+ * the fort in the picture too.
+ */
+export function surfLineup(p) {
+  const back = WAIT_BACK * p.heightM * p.ppm;
+  const side = p.spot.waitSide * (WAIT_SIDE * p.heightM + p.shiftM) * p.ppm;
+  const look = p.spot.waitLookDeg * Math.PI / 180;
+  const c = Math.cos(look) * p.spot.waitSide;
+  const s = Math.sin(look);
+  return {
+    x: p.x - p.dx * back - p.dy * side,
+    y: p.y - p.dy * back + p.dx * side,
+    heading: Math.atan2(p.dy * s - p.dx * c, p.dx * s + p.dy * c)
   };
 }
 

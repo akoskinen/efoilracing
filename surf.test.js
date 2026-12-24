@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfOut, surfSea, surfSpotNear, surfStart, surfWaves } from './surf.js';
+import { DROP_VERT, SURF_CREST_Q, SURF_FRAG, SURF_LIMITS, SURF_Q, SURF_SPOTS, surfTable, SURF_VERT, crestJitter, crestRough, placeSurf, lipSections, lipShut, surfAt, surfHeard, surfLandings, surfLineup, surfOut, surfSea, surfSpotNear, surfStart, surfWaves } from './surf.js';
 import { validateTrack } from './trackSchema.js';
 
 const PPM = 4;
@@ -308,4 +308,28 @@ test('the peak wanders from wave to wave, the tube stays put', () => {
   assert.ok(Math.max(...peak) - Math.min(...peak) > 30);
   assert.ok(peak.every(o => Math.abs(o) <= 70));
   assert.ok(offs(SURF_SPOTS.find(v => v.shape === 'tube')).every(o => !o));
+});
+
+test('a ride starts behind the break: no wave of any size reaches it breaking', () => {
+  for (const spot of SURF_SPOTS) for (const h of [1, 2, spot.heightM, 10, 30]) {
+    const p = placeSurf(spot, { x: 0, y: 0 }, 4, h);
+    const at = surfLineup(p);
+    const rx = (at.x - p.x) / p.ppm;
+    const ry = (at.y - p.y) / p.ppm;
+    // Out to sea of where the lip first throws, but close enough to watch.
+    assert.ok(rx * p.dx + ry * p.dy < 0);
+    assert.ok(Math.hypot(rx, ry) < 10 * p.heightM + p.shiftM);
+    // The peak is in the picture (within 35 degrees), and the look is in to the beach.
+    const look = [Math.cos(at.heading), Math.sin(at.heading)];
+    assert.ok(look[0] * p.dx + look[1] * p.dy > 0.3);
+    assert.ok((-rx * look[0] - ry * look[1]) / Math.hypot(rx, ry) > Math.cos(35 * Math.PI / 180));
+    let passed = 0;
+    for (let t = 0; t < 1500; t += 0.25) {
+      const hit = surfAt(p, surfWaves(p, t), at.x, at.y);
+      if (!hit) continue;
+      assert.equal(hit.foam, 0);
+      if (Math.abs(hit.u) < hit.waveM) { passed++; assert.ok(hit.T < -3.5, `${spot.name} ${h} m: ${hit.T}`); }
+    }
+    assert.ok(passed > 20, 'waves still pass under the rider');
+  }
 });

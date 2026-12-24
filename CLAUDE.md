@@ -256,6 +256,13 @@ Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Detail
 - Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
 - Cliffs are painted (`cliffRock`), since a photo from above smears down them. The fort, lighthouse, church towers, rocks and wind turbines are in `data/venues/index.json` (`marks`, `rocks`, `turbines`).
 
+## Just landed: starting behind the break (waiting for Antti's check in Safari and with the pad)
+
+Branch `cursor/start-place`, 24 December 2026. Antti kept starting with a wave breaking on his head.
+
+- At a surf spot the ride starts at `surfLineup` (`surf.js`): 4 wave heights out to sea and 8 to the side of the peak, so it moves with `?swell=`. It looks at the peak and in to the beach (`waitSide`, `waitLookDeg` per spot). The `startPosition` in `surf-spots.json` is only the same place at the default height, for the map's dive.
+- Until the first power the board bobs there (`lineupWait` in `engine.js`). Otherwise each passing wave carries it some 35 m in, and a rider who only looks on ends up under the break.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

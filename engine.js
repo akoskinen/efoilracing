@@ -45,7 +45,7 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfOut, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1267,6 +1267,13 @@ function stepOnWater(dt) {
     waveRide.state.gap = 0;
     return false;
   }
+  if (lineupWait && ridePowerPct() < 2) {
+    // Up and down with the water, but not along with it.
+    waveRide.reset();
+    speed = 0;
+    return true;
+  }
+  lineupWait = false;
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   const ms = speed * speedConversion / 3.6;
   const water = waveRideSea();
@@ -5238,17 +5245,26 @@ function trackMetersToPixel(mx, my) {
 // Position the player at the track's declarative start position (in track
 // meters) when available, otherwise at the legacy bottom-center spot.
 // Must be called after computeBuoys() so trackOffset is up to date.
+// At a surf spot the rider sits in the lineup until they first give it power.
+// Without this every passing wave carries the board some way in to the beach,
+// and after a minute of looking on it would be under the breaking ones.
+let lineupWait = false;
+
 function placePlayerAtStart() {
   const sp = currentTrack.startPosition;
-  if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
+  const at = currentTrack.geo?.origin;
+  const spot = at ? surfSpotNear(at.lat, at.lng) : null;
+  lineupWait = !!spot;
+  if (spot) {
+    // Behind the breaking waves, wherever waves this high break.
+    const lineup = surfLineup(placeSurf(spot, trackMetersToPixel(0, 0), pixelsPerMeter(), surfWishM(spot)));
+    pos.x = lineup.x;
+    pos.y = lineup.y;
+    heading = lineup.heading;
+  } else if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
     const p = trackMetersToPixel(sp.x, sp.y);
-    // Bigger waves break further out, and the rider waits for them there.
-    const at = currentTrack.geo?.origin;
-    const spot = at ? surfSpotNear(at.lat, at.lng) : null;
-    const out = spot && SWELL_WISH.heightM !== 0 ? surfOut(spot, surfWishM(spot)) : { east: 0, south: 0 };
-    const ppm = pixelsPerMeter();
-    pos.x = p.x + out.east * ppm;
-    pos.y = p.y + out.south * ppm;
+    pos.x = p.x;
+    pos.y = p.y;
     // headingDeg: 0 = +x in track meters, 90 = +y (north on track grid).
     // For geo tracks, convert to screen-space so heading matches the map rotation.
     const deg = sp.headingDeg ?? 90;
