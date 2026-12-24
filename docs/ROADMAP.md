@@ -231,6 +231,16 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
 - **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
 
+## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
+
+The sense of speed was muted at high speed. Two reasons: the lens was fixed, and the follow lag lets the camera fall back with speed, from 15 m behind the board to 24 m at 60 km/h, which slows the water in the picture again.
+
+- **The lens.** `speedLens(kmh)` goes from 0 at 35 km/h to 1 at 60, easing in and out, and follows about 0.6 s behind (`LENS_TAU`). `lensAt` turns it into a focal length: 0.78 of the usual one when fully open, 58° to 71° from top to bottom on a desktop. The longer side of the screen never sees more than 106°, past which things stretch at the edges, so a phone held sideways opens less.
+- **The camera moves in** as it opens (`dolly`, `wide` in `chaseFraming`), along its line to the board, so the board keeps its size and its place. The closer the camera already is, the less it moves; a first-person eye stays put.
+- **Measured** (how fast the still water moves across the lower part of the picture, against the fixed lens): 12% faster at 45 km/h, 29% at 52 and 43% at 60 on a desktop, 28% at 60 on a phone upright, 11% sideways. The board is the same size to a few percent.
+- It follows the speed over the ground, so it opens on a wave too, and a replay uses the replay's speed. A flight up to the globe closes it on the way.
+- `?lens=0` keeps the fixed lens and `?lens=2` opens it twice as far.
+
 ## Milestone: the Swell slider and sets (24 December 2026, waiting for Antti's check)
 
 Antti asked for a slider from 1 to 30 m at every place, waves that come in sets with the first the smallest and the third and fourth the largest, and the wave's height as a number under the Pegasus.

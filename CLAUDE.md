@@ -16,7 +16,7 @@ Open http://127.0.0.1:8081/. There is no build step. The pages start through `bo
 
 On 16 December 2026 Antti published the next stack to `main`: shared tracks, one leaderboard per layout, the minimal ride HUD, the wake changes, the wave simulation, leaderboard columns, the rail-to-rail turn, pad saves, and the commentary studio. He checked them in Safari and called them great. The branches they came on (`cursor/wake-start`, `cursor/wave-sim`, `cursor/leaderboard-columns`, `cursor/commentary-studio` and the ones under them) are history now.
 
-On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. The sections below still say what he has not checked on the iPhone or with a pad.
+On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. Then `cursor/swell-sets` (the Swell slider, sets, the wave's live height) and `cursor/speed-lens` (the lens that opens with speed). The sections below still say what he has not checked on the iPhone or with a pad.
 
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -273,6 +273,14 @@ Branch `cursor/swell-sets`, 24 December 2026. Details are in the roadmap under "
 - Under the Pegasus: "This wave" is the live height of the wave under the board, "Incoming" the live height of the next one as it builds, never how big it is going to get: the rider reads that from the wave (Antti, 24 December 2026). `stepWaveNow` in `engine.js`. Surf spots only.
 - A new height settles the water first, then swaps it, and puts the rider back behind the break.
 - More swell must never mean lower water anywhere: `shoreShare` in `swell.js`.
+
+## Just landed: the lens opens with speed (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed muted. Details are in the roadmap under "Milestone: the speed lens".
+
+- In chase the lens is the usual one up to 35 km/h and opens smoothly to its widest at 60 (`SPEED_LENS` in `chaseCam.js`). The camera moves in as it opens, so the board stays as big. Race zoom and the overviews keep the usual lens, and a first-person eye stays put while its lens opens.
+- In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
+- `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
 
 ## Next: commentary
 
