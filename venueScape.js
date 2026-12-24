@@ -165,17 +165,21 @@ export function coastField(s, geo) {
 
 /**
  * The swell at a scape (swell.js), built once: undefined until it is known,
- * null where the sea does not reach. `wish` may set heightM and fromDeg.
+ * null where the sea does not reach. `wish` may set heightM and fromDeg. With
+ * another wish the old swell stays until the new one is built.
  */
 export function scapeSwell(s, wish = {}) {
   if (!s || !s.near || !s.far) return null;
-  if (!s.swellAsked) {
-    s.swellAsked = true;
+  const asked = JSON.stringify(wish);
+  if (s.swellAsked !== asked && !s.swellBusy) {
+    s.swellAsked = asked;
+    s.swellBusy = true;
     const map = m => ({ bytes: bytesOf(m), win: m.win, stepM: m.stepM });
     breathe()
       .then(() => buildSwell(map(s.near), map(s.far), wish, breathe))
       .then(b => { s.swell = b; })
-      .catch(err => { s.swell = null; console.warn('Swell unavailable', err); });
+      .catch(err => { s.swell = null; console.warn('Swell unavailable', err); })
+      .finally(() => { s.swellBusy = false; });
   }
   return s.swell;
 }

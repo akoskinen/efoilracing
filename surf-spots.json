@@ -17,7 +17,7 @@
     "buoys": [],
     "visits": [],
     "gate": { "sameStartFinish": true, "directional": false, "directionalFinish": false, "direction": { "x": 1, "y": 0 }, "start": { "x1": -57, "y1": -119, "x2": -49, "y2": -137 }, "finish": null },
-    "startPosition": { "x": 27.7, "y": -120.6, "headingDeg": 82 },
+    "startPosition": { "x": 8.5, "y": -136.1, "headingDeg": 82 },
     "geo": { "origin": { "lat": 39.3435, "lng": -9.366 }, "rotationDeg": 0 },
     "racingLines": []
    }
@@ -37,7 +37,7 @@
     "buoys": [],
     "visits": [],
     "gate": { "sameStartFinish": true, "directional": false, "directionalFinish": false, "direction": { "x": 1, "y": 0 }, "start": { "x1": -57, "y1": -119, "x2": -49, "y2": -137 }, "finish": null },
-    "startPosition": { "x": -529.4, "y": 591.7, "headingDeg": -63 },
+    "startPosition": { "x": -266.8, "y": 367.1, "headingDeg": -63 },
     "geo": { "origin": { "lat": 39.6065, "lng": -9.0895 }, "rotationDeg": 0 },
     "racingLines": []
    }

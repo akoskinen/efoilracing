@@ -40,12 +40,13 @@ import {
 } from "./globe.js";
 import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './mapPad.js';
 import { mountCameraPanel } from "./cameraPanel.js";
+import { SWELL_RANGE_M, mountSwellPanel } from "./swellPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
-import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
+import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -927,7 +928,11 @@ function venueWater() {
 // ?swell=0 leaves it out, ?swell=1.5 makes it 1.5 m, &swellfrom=180 turns it.
 // At a surf spot it is the height of the breaking waves, up to 30 m, and the
 // sea outside grows with them.
-const SWELL_MOST_M = 12;
+// The Swell slider (S) sets the same thing, and the player's choice is kept for
+// each place.
+// Out on a course a swell over 12 m gets no longer, only higher: a longer one
+// would not fit in the water that is lifted (SWELL_REACH_M).
+const SWELL_LONGEST_M = 12;
 const SWELL_WISH = (() => {
   const q = new URLSearchParams(location.search);
   const h = q.get('swell');
@@ -937,11 +942,44 @@ const SWELL_WISH = (() => {
     ...(from != null && Number.isFinite(Number(from)) ? { fromDeg: Number(from) } : {})
   };
 })();
+const SWELL_KEY = 'efoil_swell';
+const swellPicks = (() => {
+  try {
+    const kept = JSON.parse(localStorage.getItem(SWELL_KEY) || '{}');
+    return kept && typeof kept === 'object' && !Array.isArray(kept) ? kept : {};
+  } catch {
+    return {};
+  }
+})();
+// Places where the slider has been moved since the page opened. There it wins
+// over the address.
+const swellTouched = new Set();
+
+/** The name a place's swell is kept under. Courses that share their water share it. */
+function swellPlace(at) {
+  return surfSpotNear(at.lat, at.lng)?.name || `${at.lat.toFixed(2)},${at.lng.toFixed(2)}`;
+}
+
+/** The height asked for at a place, metres, or undefined for its usual one. */
+function askedSwell(place) {
+  if (SWELL_WISH.heightM != null && !swellTouched.has(place)) return SWELL_WISH.heightM;
+  const m = Number(swellPicks[place]);
+  return m > 0 ? Math.max(SWELL_RANGE_M[0], Math.min(SWELL_RANGE_M[1], m)) : undefined;
+}
+
+function pickSwell(place, m) {
+  swellTouched.add(place);
+  if (m == null) delete swellPicks[place];
+  else swellPicks[place] = m;
+  try { localStorage.setItem(SWELL_KEY, JSON.stringify(swellPicks)); } catch {}
+}
+
 // `up` is how much of the height is really lifted: all of it in the ride,
 // none from high above. `liftPx` raises the camera with the water.
 // `amount` fades it in once its maps are ready, and out from high above.
 const sea = { surf: null, swell: null, scape: null, geo: null, ppm: 0, time: 0, amount: 0, up: 0, liftPx: 0, pushedM: 0 };
 const SEA_FADE_IN_S = 2.5;
+const SEA_SETTLE_S = 0.6;
 // The camera follows the board over the waves a little late.
 const SEA_LIFT_TAU = 0.45;
 const SEA_LIFT_LATE_M = 1.6;
@@ -950,12 +988,14 @@ const SEA_EYE_CLEAR_M = 0.8;
 
 function stepSea(dt) {
   sea.time = rideNowMs() / 1000;
-  const venue = SWELL_WISH.heightM === 0 ? null : venueWater();
+  let venue = venueWater();
+  const asked = venue ? askedSwell(swellPlace(venue.scape)) : 0;
+  if (asked === 0) venue = null;
   const scape = venue ? venue.scape : null;
   const spot = scape ? surfSpotNear(scape.lat, scape.lng) : null;
-  const wish = { ...SWELL_WISH };
-  if (spot) Object.assign(wish, { ...surfSea(spot, surfWishM(spot)), ...(SWELL_WISH.fromDeg != null ? { fromDeg: SWELL_WISH.fromDeg } : {}) });
-  else if (wish.heightM > SWELL_MOST_M) wish.heightM = SWELL_MOST_M;
+  const wish = { ...(SWELL_WISH.fromDeg != null ? { fromDeg: SWELL_WISH.fromDeg } : {}) };
+  if (spot) Object.assign(wish, { ...surfSea(spot, surfWishM(spot)), ...wish });
+  else if (asked) Object.assign(wish, { heightM: asked, periodS: swellPeriod(Math.min(asked, SWELL_LONGEST_M)) });
   const built = scape ? scapeSwell(scape, wish) : null;
   const ppm = pixelsPerMeter();
   if (!built) {
@@ -963,15 +1003,25 @@ function stepSea(dt) {
     gazeRad = gazeSideRad = eyePushM = 0;
     return;
   }
-  if (!sea.swell || sea.scape !== scape || sea.geo !== geoCanvasTransform || sea.ppm !== ppm) {
+  const here = sea.swell && sea.scape === scape && sea.geo === geoCanvasTransform && sea.ppm === ppm;
+  // Another height was picked: the water settles, then the new swell rises.
+  const settling = here && sea.swell.built !== built && sea.amount > 0;
+  const picked = here && sea.swell.built !== built && !settling;
+  if (!here || picked) {
     Object.assign(sea, { swell: placeSwell(built, venue.toWorld, ppm), scape, geo: geoCanvasTransform, ppm, amount: 0 });
     sea.surf = spot ? { place: placeSurf(spot, venue.toWorldLatLng(spot.lat, spot.lng), ppm, surfWishM(spot)), waves: [], time: 0, tint: scape.tint } : null;
+    // Higher waves break further out, so the rider goes back behind them.
+    if (picked && spot) {
+      waveRide.reset();
+      resetRideForNewTrack();
+      placePlayerAtStart();
+    }
   }
   if (sea.surf) {
     sea.surf.time = sea.time;
     sea.surf.waves = surfWaves(sea.surf.place, sea.time);
   }
-  sea.amount = Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
+  sea.amount = settling ? Math.max(0, sea.amount - dt / SEA_SETTLE_S) : Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
   const cam = viewCamera();
   const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0);
   sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
@@ -1291,7 +1341,7 @@ function stepOnWater(dt) {
 
 // ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
 const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
-const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || surfUsualM(spot);
+const surfWishM = spot => askedSwell(spot.name) || SURF_WISH_M || surfUsualM(spot);
 const SURF_STEEPEST = 1.6;
 const SURF_STEP_M = 0.4;
 
@@ -5397,6 +5447,72 @@ function currentChasePose() {
   );
 }
 
+// --- The Swell slider, and the wave's height under the Pegasus ---
+let swellPanel = null;
+
+// With less swell than this the water where the rider is counts as sheltered.
+const SWELL_SHELTER_M = 0.15;
+
+/** What the panel shows, and where its choice goes. */
+function swellHere() {
+  const at = currentTrack?.geo?.origin;
+  if (!at) return { reaches: false };
+  const spot = trackSurfSpot(currentTrack);
+  if (spot) return { reaches: true, surf: true, heightM: surfWishM(spot), usualM: surfUsualM(spot) };
+  const scape = venueScape(at);
+  const built = scape ? scape.swell : undefined;
+  if (!built) return { reaches: built === null ? false : null };
+  const usualM = usualSwell(built.openDeg);
+  const sheltered = !!sea.swell && sea.swell.shareAt(pos.x, pos.y) * sea.swell.built.heightM < SWELL_SHELTER_M;
+  return { reaches: true, surf: false, sheltered, heightM: askedSwell(swellPlace(scape)) || usualM, usualM };
+}
+
+function syncSwellPanel() {
+  if (!swellPanel) {
+    swellPanel = mountSwellPanel({
+      button: document.getElementById('swellBtn'),
+      panel: document.getElementById('swellPanel'),
+      get: swellHere,
+      set: m => {
+        const spot = trackSurfSpot(currentTrack);
+        const scape = spot ? null : venueScape(currentTrack.geo.origin);
+        if (spot || scape) pickSwell(spot ? spot.name : swellPlace(scape), m);
+      },
+      onOpen: () => cameraPanel?.close()
+    });
+  }
+  swellPanel.setVisible(!!currentTrack?.geo?.origin && !SKIP_WATER && !atlas.open && !document.body.classList.contains('pro-open'));
+  swellPanel.refresh();
+}
+
+const waveNow = document.getElementById('waveNow');
+const [waveNowName, waveNowM] = waveNow.children;
+// Behind the crest a wave is still this one for this many of its heights, and
+// in front of it from where the water starts to rise.
+const ON_WAVE_H = [-1.1, 3.5];
+
+/** "This wave 12 m" with its height as it is now, or "Incoming 15 m": how high the next one will get. */
+function stepWaveNow() {
+  const surf = !atlas.open && !camFlight && sea.up > 0.5 ? sea.surf : null;
+  let on = null;
+  let next = null;
+  if (surf) {
+    const here = surfAt(surf.place, surf.waves, pos.x, pos.y, {}, true);
+    if (here && here.u > ON_WAVE_H[0] * here.waveM && here.u < ON_WAVE_H[1] * here.waveM) on = surf.waves.find(w => w.i === here.i);
+    if (!on) next = surfNext(surf.place, surf.time, pos.x, pos.y);
+  }
+  const hidden = !on && next == null;
+  if (waveNow.hidden !== hidden) waveNow.hidden = hidden;
+  if (hidden) return;
+  const name = on ? 'This wave' : 'Incoming';
+  // Both are how high the wave stands now, so the rider can read from where it
+  // is and how fast it grows how big it will be. Far out it has yet to rise.
+  const wave = on || surf.waves.find(w => w.i === next);
+  const text = `${(wave ? surfHeight(surf.place, wave) : 0).toFixed(1)} m`;
+  if (waveNowName.textContent !== name) waveNowName.textContent = name;
+  if (waveNowM.textContent !== text) waveNowM.textContent = text;
+}
+
 let cameraPanel = null;
 function syncCameraPanel() {
   if (!cameraPanel) {
@@ -5410,7 +5526,8 @@ function syncCameraPanel() {
       set: setChaseSettings,
       defaults: CHASE_START,
       firstPerson: CHASE_FIRST_PERSON,
-      limits: CHASE_LIMITS
+      limits: CHASE_LIMITS,
+      onOpen: () => swellPanel?.close()
     });
   }
   cameraPanel.setVisible(isChaseZoom() && !atlas.open && !document.body.classList.contains('pro-open'));
@@ -6723,6 +6840,11 @@ document.addEventListener('keydown', function(e) {
     e.preventDefault();
     syncCameraPanel();
     cameraPanel?.toggle();
+  }
+
+  if ((e.key === 's' || e.key === 'S') && !e.repeat) {
+    e.preventDefault();
+    swellPanel?.toggle();
   }
 
   if ((e.key === 'c' || e.key === 'C') && !e.repeat) {
@@ -9006,6 +9128,8 @@ function gameLoop(timestamp) {
   stepSea(dt);
   AudioManager.step(dt, !atlas.open && !rideSimPaused);
   syncCameraPanel();
+  syncSwellPanel();
+  stepWaveNow();
   perfMark('sim');
   if (atlas.open) {
     setGroundVisible(false);
@@ -9436,15 +9560,19 @@ function chromeMenuOpen() {
 function setChromeMenuOpen(on) {
   viewChromeEl.classList.toggle('menu-open', !!on);
   document.getElementById('menuBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+  if (!on) {
+    cameraPanel?.close();
+    swellPanel?.close();
+  }
 }
 if (ON_PHONE) {
   bindChromeTap(document.getElementById('menuBtn'), () => setChromeMenuOpen(!chromeMenuOpen()));
   bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
   // Picking something closes the menu, after the tap has done its work.
-  // The camera panel opens inside it and stays until Menu is tapped again.
+  // The camera and swell panels open inside it and stay until Menu is tapped again.
   viewChromeEl.addEventListener('pointerup', e => {
     const hit = e.target.closest?.('a, button');
-    if (!hit || hit.closest('#cameraPanel') || hit.id === 'menuBtn' || hit.id === 'cameraBtn') return;
+    if (!hit || hit.closest('#cameraPanel, #swellPanel') || hit.id === 'menuBtn' || hit.id === 'cameraBtn' || hit.id === 'swellBtn') return;
     setTimeout(() => setChromeMenuOpen(false), 80);
   }, true);
   canvas.addEventListener('pointerdown', () => setChromeMenuOpen(false));
@@ -9455,7 +9583,8 @@ function hudIsBusy() {
   return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
     !!camFlight || body.classList.contains('pro-open') || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
-    document.getElementById('cameraPanel')?.hidden === false;
+    document.getElementById('cameraPanel')?.hidden === false ||
+    document.getElementById('swellPanel')?.hidden === false;
 }
 
 function updateHudRiding(kmh) {

@@ -16,7 +16,7 @@ Open http://127.0.0.1:8081/. There is no build step. The pages start through `bo
 
 On 16 December 2026 Antti published the next stack to `main`: shared tracks, one leaderboard per layout, the minimal ride HUD, the wake changes, the wave simulation, leaderboard columns, the rail-to-rail turn, pad saves, and the commentary studio. He checked them in Safari and called them great. The branches they came on (`cursor/wake-start`, `cursor/wave-sim`, `cursor/leaderboard-columns`, `cursor/commentary-studio` and the ones under them) are history now.
 
-On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The sections below still say what he has not checked on the iPhone or with a pad.
+On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. The sections below still say what he has not checked on the iPhone or with a pad.
 
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -190,7 +190,7 @@ Branch `cursor/swell`, on top of `cursor/foil-wake`. Details are in the roadmap 
 
 - `swell.js` works out from the water maps where swell gets in: full outside Menton's breakwaters, none on the course inside them, none on lakes. The water is really lifted near the eye, and boards, buoys, lines, wakes and the camera ride on it through `cam.sea` (`chaseCam.js`). Anything new drawn on the water must go through the camera's own projection, or use `SWELL_GLSL` in a ground shader.
 - Down a face the board speeds up, up the back it slows. That push is off while a lap is timed, so the leaderboard stays fair.
-- `?swell=0` turns it off, `?swell=2` makes it 2 m, up to 12 m on a course.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m. The **S Swell** slider does the same, 1 to 30 m (see "the Swell slider and sets").
 
 ## Just landed: breaking waves with a tube at Peniche (waiting for Antti's check in Safari and on the iPhone)
 
@@ -201,7 +201,7 @@ Branch `cursor/breaking-waves`, on top of `cursor/swell`. Details are in the roa
 - The wave is shaded by the sea's own `waterFace` (`chaseWater.js`), so it has no edge. A change to the water's look goes there and reaches both. Under the break lies a reef (`reef.js`), seen bent through the water.
 - The crest is uneven, the offshore wind blows spray off it, and the lip lands in a burst. The crest's lumps are written twice, in the shader and in `surfAt`: change both.
 - The foil flies smoothly over those lumps: the board follows the wave without them (`stepWingSea`, `surfAt(..., deep)`). White water is a foam texture (`foam.js`), not noise. It moves with the water: down with the lip, up the wall, tumbling at the front. Never pin it to the wave.
-- The wave carries the board with the motor off. The clock counts seconds in the tube. `?swell=1` to `?swell=30` (or `?surf=`) sets the height in metres; it is 3.2 m without. A giant one breaks further out, faster and less often.
+- The wave carries the board with the motor off. The clock counts seconds in the tube. `?swell=1` to `?swell=30` (or `?surf=`) sets the height in metres; it is 4 m without. A giant one breaks further out, faster and less often.
 - On a wave, and with a gamepad anywhere within 250 m of the break (`SURF_AREA_M`), the camera holds its direction while the rider carves (`surfHold` in `engine.js`, Antti, 23 December 2026). Without a gamepad only on a wave, since nothing else can turn the camera. On a catch it settles along the crest, or keeps the stick's own direction if the stick has turned it. The stick still turns it, it rises when the crest hides the board, and it swings back behind the board on leaving the area (280 m out), or without a gamepad about a second after the ride.
 - The sky shows through the top of the wave and the lip (`seenThrough`), from the same `skyAt` as the backdrop (`SKY_GLSL` in `chaseAir.js`). How much depends on the metres of water in the way.
 - Over the reef the mast, motor and wing show under water, drawn where Snell's law makes them appear (`SUNK_PROJECT` in `chaseBoard3d.js`). Only at surf spots (`clear` in `drawCraft`). The board, its reflection and this part are all cut at one water plane, tilted with the wave (`waterTilt`).
@@ -250,7 +250,7 @@ Also on `cursor/ocean-sound`, 23 December 2026. Details are in the roadmap under
 
 Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Details are in the roadmap under "Milestone: Nazaré".
 
-- A second surf spot, "Nazaré - Praia do Norte (surf)", 30 m high by default (Antti, 24 December 2026: that wave is what the place is known for; `usualM` in `SURF_SPOTS`, while `heightM` is the size the other numbers there are for), `?swell=1` to `?swell=30`. Its wave is another shape (`SHAPES.peak` in `surf.js`): a shifting peak that crumbles down a long face, no tube. A new spot picks its shape and numbers in `SURF_SPOTS`. Peniche's tube must stay exactly as it is.
+- A second surf spot, "Nazaré - Praia do Norte (surf)", 15 m high by default (Antti, 24 December 2026: 30 m, tried for a few hours, was "completely insane"), `?swell=1` to `?swell=30`. Its wave is another shape (`SHAPES.peak` in `surf.js`): a shifting peak that crumbles down a long face, no tube. A new spot picks its shape and numbers in `SURF_SPOTS`. Peniche's tube must stay exactly as it is.
 - The clock there is "Ride time": seconds on the face.
 - At a surf spot the town is drawn inside the ground's own picture (`chaseLand.js`), with a depth shared with the waves, so a wave hides the cliff. On the race courses the town is still the layer over the water (`chaseShore.js`). Both use the meshes and shaders of `chaseTown.js`.
 - Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
@@ -263,6 +263,16 @@ Branch `cursor/start-place`, 24 December 2026. Antti kept starting with a wave b
 - At a surf spot the ride starts at `surfLineup` (`surf.js`): 4 wave heights out to sea and 8 to the side of the peak, so it moves with `?swell=`. It looks at the peak and in to the beach (`waitSide`, `waitLookDeg` per spot). The `startPosition` in `surf-spots.json` is only the same place at the default height, for the map's dive.
 - On a desktop the camera waits low there (`CHASE_SURF`, `surfChase` in `chaseCam.js`), or a 30 m wave is above the picture. A player's own slow camera from **V** stays, and so does the phone's.
 - Until the first power the board bobs there (`lineupWait` in `engine.js`). Otherwise each passing wave carries it some 35 m in, and a rider who only looks on ends up under the break.
+
+## Just landed: the Swell slider and sets (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/swell-sets`, 24 December 2026. Details are in the roadmap under "Milestone: the Swell slider and sets".
+
+- **S Swell** in the menu is a slider from 1 to 30 m (`swellPanel.js`). Each place remembers its own height (`efoil_swell` in localStorage). Usual heights: Peniche 4 m, Nazaré 15 m, courses about 1 m. In a spot's `SURF_SPOTS` entry `usualM` is that height; `heightM` is the size its other numbers are written for, so never change `heightM` to make waves bigger.
+- At a surf spot the number is the biggest wave of a set. The six waves of `SET` in `surf.js` go 57, 75, 92, 100, 71 and 40%, the third and fourth swapping places at random.
+- Under the Pegasus: "This wave" is the live height of the wave under the board, "Incoming" the live height of the next one as it builds, never how big it is going to get: the rider reads that from the wave (Antti, 24 December 2026). `stepWaveNow` in `engine.js`. Surf spots only.
+- A new height settles the water first, then swaps it, and puts the rider back behind the break.
+- More swell must never mean lower water anywhere: `shoreShare` in `swell.js`.
 
 ## Next: commentary
 

@@ -37,7 +37,7 @@ function format(spec, v) {
  * `get()` returns the current settings, `set(partial)` applies and saves.
  * Returns `{ setVisible(on), toggle() }`.
  */
-export function mountCameraPanel({ button, row, panel, get, set, defaults, firstPerson, limits }) {
+export function mountCameraPanel({ button, row, panel, get, set, defaults, firstPerson, limits, onOpen }) {
   const specs = sliderSpec(limits);
   const fields = [];
   panel.innerHTML = '';
@@ -118,6 +118,7 @@ export function mountCameraPanel({ button, row, panel, get, set, defaults, first
   let open = false;
   let visible = false;
   const apply = () => {
+    if (open && visible && panel.hidden) onOpen?.();
     panel.hidden = !(open && visible);
     button.setAttribute('aria-expanded', open && visible ? 'true' : 'false');
     if (!panel.hidden) refresh();
@@ -131,6 +132,7 @@ export function mountCameraPanel({ button, row, panel, get, set, defaults, first
       row.hidden = !visible;
       apply();
     },
+    close() { open = false; apply(); },
     toggle() {
       if (!visible) return;
       open = !open;

@@ -40,7 +40,8 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
-| `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, and where they are |
+| `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, the sets, and where they are |
+| `swellPanel.js` | The Swell slider |
 | `foam.js` | White water close up: billows and the net that thin foam opens into, as one tile |
 | `reef.js` | The seafloor under a surf spot, seen bent through the water, with the nets of light on it |
 | `chaseWater.js` | The water's look: colour, sky reflection, glitter, ripples, and the blend to the photo at the shore |
@@ -230,6 +231,17 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
 - **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
 
+## Milestone: the Swell slider and sets (24 December 2026, waiting for Antti's check)
+
+Antti asked for a slider from 1 to 30 m at every place, waves that come in sets with the first the smallest and the third and fourth the largest, and the wave's height as a number under the Pegasus.
+
+- **How real sets go.** Measured in simulated ocean swell (random waves with a JONSWAP spectrum, 12 to 16 s, thousands of sets). In the sets that go the way Antti described, the waves average 57, 75, 90, 90 and 71% of the biggest. A set is mostly 4 or 5 waves and one comes about every 16 to 20 waves, with waves of about 40% in between. In real sets the biggest wave can be any of them.
+- **In the game.** `SET` in `surf.js`: 57, 75, 92, 100, 71%, then one low wave of 40% as the lull, much shorter than a real one so nobody waits minutes. The third and fourth swap at random and every wave but the biggest varies by 5% (`surfShare`). The place's `heightM` is the biggest wave; `w.full` is this wave's own. All waves of a swell run at the same speed, as waves of one period do, so they never catch each other up.
+- **The slider.** `swellPanel.js`, on the S key and in the phone's menu. A choice is kept per place (`swellPicks`) and wins over `?swell=` once the slider has moved (`askedSwell`). `stepSea` lets the water settle for 0.6 s, swaps the swell, and at a surf spot puts the rider back at the lineup, since the break has moved. A lake says that no swell gets in.
+- **Near the shore.** `shoreShare` in `swell.js` limits how high the swell can stand by the distance to the shore. The old rule flattened a high swell over ten times its height, so sliding up made a course near land calmer.
+- **The number.** `stepWaveNow`: "This wave" is `surfHeight`, the highest place along the crest now, so it falls as the wave runs out. "Incoming" is the same for the next wave (`surfNext`), so it climbs as the wave builds: at Nazaré from about 4 m to 13 m over 20 s. It showed the final height at first; Antti wanted to judge that from the wave, as in real life.
+- **Leaving a wave.** Going over the top, the board lost up to 0.7 m/s in one frame as it left the water: its speed away from the face was dropped. The level part is kept now (`leave` in `waveRide.js`), and jumps go as high as before.
+
 ## Milestone: Nazaré
 
 Praia do Norte with its big peak, the cliff with the fort and the red lighthouse, Sítio and Nazaré, and the wind turbines on the hills (24 December 2026).
@@ -249,7 +261,7 @@ Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland her
 **Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
 
 - **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power. On a desktop the camera waits 7 m up (`CHASE_SURF`), so the wave is in the picture.
-- **Height.** 30 m unless the address asks for another (`usualM`, `surfUsualM`). `heightM: 15` stays the size the spot's other numbers are written for: change that and every size changes shape. Ridden by autopilot at 30 m: 35 s on the shoulder, up to 102 km/h. Right under the peak the white water throws the rider.
+- **Height.** 15 m unless the player or the address asks for another. `heightM: 15` is also the size the spot's other numbers are written for: change that and every size changes shape. To change only the usual height, set `usualM`, as Peniche does. Ridden by autopilot at 30 m: 35 s on the shoulder, up to 102 km/h. Right under the peak the white water throws the rider.
 
 ## Milestone: the sound of the sea
 
@@ -350,7 +362,7 @@ Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, n
 - `swellAt` in JavaScript and `SWELL_GLSL` are the same sum. Change both together.
 - Everything else asks the camera: `cam.sea(x, y)` is the height of the water there, so lines, buoys, numbers, wakes and spray sit on the swell. The 3D boards and buoys are drawn with `cameraAt`. The camera follows the board over the waves 0.45 s behind and stays 0.8 m above the water under it.
 - The push is the slope times gravity (`slopePush`). With the trigger held it moves the speed that trigger holds (`SWELL_HOLD_S`). **It is off while a lap is timed**, so lap times do not depend on the waves; the waves still show.
-- `?swell=0` turns it off, `?swell=2` makes it 2 m, `&swellfrom=180` sets where it comes from. Up to 12 m on a course, and the period grows with the root of the height (`swellPeriod`). At a surf spot the number is the breaking waves' height, up to 30 m.
+- `?swell=0` turns it off, `?swell=2` makes it 2 m, `&swellfrom=180` sets where it comes from. Up to 30 m, and the period grows with the root of the height (`swellPeriod`) up to 12 m; higher swell is no longer (`SWELL_LONGEST_M`). At a surf spot the number is the breaking waves' height, up to 30 m.
 - In a deep trough the eye is below still sea level. The flat tiles and the flat part of the hills are lowered to stay under it, or they hang over it like a grey or green ceiling. The lifted fan is lowered for the same reason under the trough of a breaking wave (`u_fanSink`).
 - Not modelled: waves do not bend towards the beach, bounce off walls or get steeper in the shallows. There are no depth maps.
 
