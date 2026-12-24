@@ -100,6 +100,33 @@ export function focalLength(viewH, viewW = Infinity) {
   return Math.max(1, Math.min(0.9 * Math.max(viewH, 1), viewW || Infinity));
 }
 
+/**
+ * The lens opens up with speed (Antti, 24 December 2026): the usual one up to
+ * `fromKmh`, a wider one from `fullKmh`. Water near the edges then streams past
+ * faster. The camera moves in as it opens (the lens to the power `dolly`), so
+ * the board stays as big. Over 1 because the follow lag lets the camera fall
+ * back with speed, 24 m behind at 60 km/h, which slows the picture again. The
+ * longer side of the screen never sees more than `widestDeg`, past which
+ * things stretch at the edges.
+ */
+export const SPEED_LENS = Object.freeze({ fromKmh: 35, fullKmh: 60, wide: 0.78, dolly: 1.2, widestDeg: 106 });
+
+/** 0 up to 35 km/h, 1 from 60, easing in and out between them. */
+export function speedLens(kmh) {
+  const { fromKmh, fullKmh } = SPEED_LENS;
+  const t = Math.min(1, Math.max(0, (kmh - fromKmh) / (fullKmh - fromKmh))) || 0;
+  return t * t * (3 - 2 * t);
+}
+
+/** The lens in screen px, opened by `open` (0 the usual one, 1 the fast one). */
+export function lensAt(viewH, viewW, open = 0) {
+  const f = focalLength(viewH, viewW);
+  if (!(open > 0)) return f;
+  const long = Math.max(viewH, Number.isFinite(viewW) ? viewW : 0);
+  const least = Math.min(f, long / 2 / Math.tan(SPEED_LENS.widestDeg * Math.PI / 360));
+  return Math.max(least, f * (1 - (1 - SPEED_LENS.wide) * open));
+}
+
 export function angleDelta(from, to) {
   let d = to - from;
   const pi2 = Math.PI * 2;
@@ -165,13 +192,17 @@ export function expandTileIndexRange(range, extras, { pad = 2, cap = 150 } = {})
 /**
  * Pitch, ray distance and look-ahead (world pixels) that put the eye
  * `behind` meters back from the board's middle and `height` meters above
- * it. `liftM` is how high the board rides above the water.
+ * it. `liftM` is how high the board rides above the water. `wide` is the lens
+ * against the usual one: under 1 the eye moves in along its line to the board.
+ * A first-person eye stays where it is.
  */
-export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0) {
+export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wide = 1) {
   const t = chaseSpeedBlend(kmh, settings);
   const mix = (a, b) => a + (b - a) * t;
-  const heightM = mix(settings.slowHeightM, settings.fastHeightM);
-  const behindM = mix(settings.slowBehindM, settings.fastBehindM);
+  const setBehindM = mix(settings.slowBehindM, settings.fastBehindM);
+  const near = 1 + (Math.pow(wide, SPEED_LENS.dolly) - 1) * Math.min(1, setBehindM / 15) ** 2;
+  const heightM = mix(settings.slowHeightM, settings.fastHeightM) * near;
+  const behindM = setBehindM * near;
   const lookDown = mix(settings.slowLookDownDeg, settings.fastLookDownDeg);
   const k = Math.max(ppm, 0.25);
   const pitch = (90 - lookDown) * Math.PI / 180;
@@ -190,9 +221,10 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0) {
  * `roll` tilts the eye about its view axis in radians. Positive drops the
  * right ear, so the horizon rises on the right of the screen. `lift` (world
  * px) raises the whole view, and `sea(x, y)` is the water's height there.
+ * `open` widens the lens (lensAt).
  */
-export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null }) {
-  const f = focalLength(viewH, viewW);
+export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0 }) {
+  const f = lensAt(viewH, viewW, open);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
   const fy = Math.sin(bearing);

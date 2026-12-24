@@ -19,7 +19,7 @@ import {
 } from "./riders.js";
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
-  easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
+  easeAngle, angleDelta, isFlatView, focalLength, lensAt, speedLens, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
@@ -731,7 +731,7 @@ function drawChaseHorizonFade() {
   if (!(pitch > 0.2) || !h) return;
   // Only the sky above the horizon. At the wide walking tilt the horizon is
   // still off the top of the screen, so the water is left alone.
-  const horizon = h / 2 - focalLength(h, canvas.width) * Math.cos(pitch) / Math.sin(pitch);
+  const horizon = h / 2 - lensPx() * Math.cos(pitch) / Math.sin(pitch);
   const roll = headTilt.deg * Math.PI / 180;
   // Rolled, the band is laid out level and turned about the screen centre,
   // padded so its ends still reach the corners.
@@ -2686,7 +2686,7 @@ function riderLatLng() {
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
 function chaseEndMpp(select, key) {
-  const f = focalLength(canvas.height || 1, canvas.width);
+  const f = lensPx();
   if (!select) {
     const ppm = pixelsPerMeter();
     return currentChasePose().distance / (f * ppm);
@@ -2766,7 +2766,7 @@ function startLift() {
   const look = riderLatLng();
   if (!look) return false;
   const h = canvas.height || 1;
-  const f = focalLength(h, canvas.width);
+  const f = lensPx();
   const ppm = pixelsPerMeter();
   const cam = viewCamera();
   const seam = seamMpp();
@@ -2812,7 +2812,7 @@ function stepRideFlight() {
   if (!fl || !w || !h) return;
   const { u, m } = flightAt(fl, performance.now());
   const ppm = pixelsPerMeter();
-  const f = focalLength(h, canvas.width);
+  const f = lensPx();
   let D = m * f * ppm;
   let pitch;
   let bearing;
@@ -5435,6 +5435,28 @@ function chaseFor(surfSpot) {
   return surfSpot && !ON_PHONE ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
 }
 
+// The lens opens with speed in chase (SPEED_LENS in chaseCam.js). Everything
+// that asks for the focal length gets this one. `?lens=0` keeps the usual lens
+// and `?lens=2` opens it twice as far, for comparison.
+const LENS_TAU = 0.6;
+const LENS_WISH = Math.max(0, Math.min(2, Number(new URLSearchParams(location.search).get('lens') ?? 1) || 0));
+let lensOpen = 0;
+
+function lensPx() {
+  return lensAt(canvas.height || 1, canvas.width, lensOpen);
+}
+
+/** How open the lens should be. Only chase has it, not the overviews or a flight up to the globe. */
+function wantLens() {
+  if (!isChaseZoom() || camFlight?.dir === 'up') return 0;
+  return LENS_WISH * speedLens(ghostReplaySample ? ghostReplaySample.speedKmh : rideKmh());
+}
+
+function stepLens(dt) {
+  lensOpen += (wantLens() - lensOpen) * (1 - Math.exp(-dt / LENS_TAU));
+  if (lensOpen < 1e-3) lensOpen = 0;
+}
+
 function currentChasePose() {
   const replay = ghostReplaySample;
   const kmh = replay ? replay.speedKmh : rideKmh();
@@ -5443,7 +5465,8 @@ function currentChasePose() {
     kmh,
     pixelsPerMeter(),
     padChase ? padChaseSettings() : chaseFor(atSurfSpot),
-    liftM
+    liftM,
+    lensPx() / focalLength(canvas.height || 1, canvas.width)
   );
 }
 
@@ -5599,6 +5622,7 @@ function stepHeadTilt(dt, share, leanDeg = bankAngleDeg) {
 function resetFollowCamera() {
   const s = followTargetScale();
   followCam.scale = s;
+  lensOpen = wantLens();
   const pose = currentChasePose();
   if (isOverviewZoom() && canvas.width) {
     followCam.tx = canvas.width / 2 - pos.x * s;
@@ -5614,7 +5638,7 @@ function resetFollowCamera() {
     followCam.ty = pos.y * (1 - s);
   }
   viewPitch = isChaseZoom() ? pose.pitch : 0;
-  viewDistance = isChaseZoom() ? pose.distance : focalLength(canvas.height || 1, canvas.width) / Math.max(s, 1e-4);
+  viewDistance = isChaseZoom() ? pose.distance : lensPx() / Math.max(s, 1e-4);
   viewBearing = isChaseZoom() ? heading : FLAT_BEARING;
   dropSurfHold();
   resetHeadTilt();
@@ -5625,6 +5649,7 @@ function updateFollowCamera(dt) {
   const h = canvas.height;
   if (!w || !h) return;
   if (camFlight) {
+    stepLens(dt);
     stepRideFlight();
     return;
   }
@@ -5637,6 +5662,7 @@ function updateFollowCamera(dt) {
   const replayLive = refreshGhostReplaySample();
   const replay = focus ? null : replayLive;
   if (focus) ghostReplaySample = null;
+  stepLens(dt);
   const px = focus ? focus.x : (replay ? replay.x : pos.x);
   const py = focus ? focus.y : (replay ? replay.y : pos.y);
   const hd = focus ? focus.heading : (replay ? replay.heading : heading);
@@ -5654,7 +5680,7 @@ function updateFollowCamera(dt) {
   const chasing = isChaseZoom();
   const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
-  const flatD = focalLength(h, canvas.width) / Math.max(s, 1e-4);
+  const flatD = lensPx() / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
   if (!(viewDistance > 1)) viewDistance = targetDist;
   viewPitch += (targetPitch - viewPitch) * pitchA;
@@ -5777,8 +5803,8 @@ function viewCamera(overrides) {
   const k = cameraKey;
   if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
     k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll &&
-    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
-  Object.assign(k, { slideX, slideY, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, up, swell: sea.swell, surf });
+    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.open === lensOpen && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
+  Object.assign(k, { slideX, slideY, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, open: lensOpen, up, swell: sea.swell, surf });
   k.cam = makeCamera({
     lx: (w / 2 - tx) / s + slideX,
     ly: (h / 2 - ty) / s + slideY,
@@ -5789,7 +5815,8 @@ function viewCamera(overrides) {
     viewH: h,
     distance,
     roll,
-    lift
+    lift,
+    open: lensOpen
   });
   if (up > 0) {
     // The height the ground shader draws there (swellLift).
