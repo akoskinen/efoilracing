@@ -8,7 +8,7 @@
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
-import { firstVisit, munichTrack, rideGuideStage } from './firstRide.js';
+import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
   isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
@@ -20,7 +20,7 @@ import {
 import {
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend
+  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { createTouchDrive, GAS_REACH_PX } from "./touchDrive.js";
@@ -45,7 +45,7 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfOut, surfSea, surfLandings, lipShut, surfSpotNear, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves } from "./surf.js";
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1267,6 +1267,13 @@ function stepOnWater(dt) {
     waveRide.state.gap = 0;
     return false;
   }
+  if (lineupWait && ridePowerPct() < 2) {
+    // Up and down with the water, but not along with it.
+    waveRide.reset();
+    speed = 0;
+    return true;
+  }
+  lineupWait = false;
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   const ms = speed * speedConversion / 3.6;
   const water = waveRideSea();
@@ -1284,7 +1291,7 @@ function stepOnWater(dt) {
 
 // ?surf=5 makes the waves at a surf spot 5 m, and so does ?swell=5.
 const SURF_WISH_M = Number(new URLSearchParams(location.search).get('surf')) || 0;
-const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || spot.heightM;
+const surfWishM = spot => SURF_WISH_M || SWELL_WISH.heightM || surfUsualM(spot);
 const SURF_STEEPEST = 1.6;
 const SURF_STEP_M = 0.4;
 
@@ -2468,6 +2475,7 @@ function setAtlasOpen(on) {
     setRideHudOpacity(0);
     return;
   }
+  startHold = false; // Leaving the map is a choice of where to ride.
   atlas.anim = null;
   atlas.hoverKey = null;
   atlas.concealing = false;
@@ -2627,14 +2635,14 @@ function riderLatLng() {
 }
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
-function chaseEndMpp(select) {
+function chaseEndMpp(select, key) {
   const f = focalLength(canvas.height || 1, canvas.width);
   if (!select) {
     const ppm = pixelsPerMeter();
     return currentChasePose().distance / (f * ppm);
   }
   // A new course starts at rest with the board on the water.
-  return chaseFraming(0, 1, chaseSettings, 0).distance / f;
+  return chaseFraming(0, 1, chaseFor(!!trackSurfSpot(trackConfigs[key])), 0).distance / f;
 }
 
 /** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
@@ -2643,7 +2651,7 @@ function startDive({ key, look, select, intro = false }) {
   closeAtlasCards();
   hideAtlasRace();
   const seam = seamMpp();
-  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select), {
+  const fl = newFlight(globeMpp(atlas.view), chaseEndMpp(select, key), {
     dir: 'down',
     key,
     select,
@@ -2822,7 +2830,8 @@ function stepRideFlight() {
 function openAtlas({ immediate } = {}) {
   if (atlas.open || atlas.concealing || camFlight) return;
   hideAtlasConfirm();
-  if (!immediate && startLift()) return;
+  // Nothing has been drawn yet while the start waits, so there is no ride to rise from.
+  if (!immediate && !startHold && startLift()) return;
   refreshAtlasChrome();
   atlas.view = { ...ATLAS_WORLD };
   atlas.openedAt = performance.now() - ATLAS_TRANSITION_MS;
@@ -4822,12 +4831,13 @@ function chaseOrbit() {
 // The pose the speed blend has right now, so the pad takes over without a jump.
 function padChaseFromBlend() {
   const kmh = rideKmh();
-  const t = chaseSpeedBlend(kmh, chaseSettings);
+  const set = chaseFor(atSurfSpot);
+  const t = chaseSpeedBlend(kmh, set);
   const mix = (a, b) => a + (b - a) * t;
   const surf = (a, b) => a + (b - a) * surfRide.cam;
   return {
-    behindM: surf(mix(chaseSettings.slowBehindM, chaseSettings.fastBehindM), SURF_CAM.behindM),
-    heightM: surf(mix(chaseSettings.slowHeightM, chaseSettings.fastHeightM), SURF_CAM.heightM),
+    behindM: surf(mix(set.slowBehindM, set.fastBehindM), SURF_CAM.behindM),
+    heightM: surf(mix(set.slowHeightM, set.fastHeightM), SURF_CAM.heightM),
     orbit: 0
   };
 }
@@ -5236,17 +5246,31 @@ function trackMetersToPixel(mx, my) {
 // Position the player at the track's declarative start position (in track
 // meters) when available, otherwise at the legacy bottom-center spot.
 // Must be called after computeBuoys() so trackOffset is up to date.
+// At a surf spot the rider sits in the lineup until they first give it power.
+// Without this every passing wave carries the board some way in to the beach,
+// and after a minute of looking on it would be under the breaking ones.
+let lineupWait = false;
+let atSurfSpot = false;
+
+function trackSurfSpot(track) {
+  const at = track?.geo?.origin;
+  return at ? surfSpotNear(at.lat, at.lng) : null;
+}
+
 function placePlayerAtStart() {
   const sp = currentTrack.startPosition;
-  if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
+  const spot = trackSurfSpot(currentTrack);
+  lineupWait = atSurfSpot = !!spot;
+  if (spot) {
+    // Behind the breaking waves, wherever waves this high break.
+    const lineup = surfLineup(placeSurf(spot, trackMetersToPixel(0, 0), pixelsPerMeter(), surfWishM(spot)));
+    pos.x = lineup.x;
+    pos.y = lineup.y;
+    heading = lineup.heading;
+  } else if (sp && Number.isFinite(sp.x) && Number.isFinite(sp.y)) {
     const p = trackMetersToPixel(sp.x, sp.y);
-    // Bigger waves break further out, and the rider waits for them there.
-    const at = currentTrack.geo?.origin;
-    const spot = at ? surfSpotNear(at.lat, at.lng) : null;
-    const out = spot && SWELL_WISH.heightM !== 0 ? surfOut(spot, surfWishM(spot)) : { east: 0, south: 0 };
-    const ppm = pixelsPerMeter();
-    pos.x = p.x + out.east * ppm;
-    pos.y = p.y + out.south * ppm;
+    pos.x = p.x;
+    pos.y = p.y;
     // headingDeg: 0 = +x in track meters, 90 = +y (north on track grid).
     // For geo tracks, convert to screen-space so heading matches the map rotation.
     const deg = sp.headingDeg ?? 90;
@@ -5356,6 +5380,11 @@ function setChaseSettings(next) {
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
 }
 
+/** The speed blend's settings. A phone's own are low enough to see the waves. */
+function chaseFor(surfSpot) {
+  return surfSpot && !ON_PHONE ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
+}
+
 function currentChasePose() {
   const replay = ghostReplaySample;
   const kmh = replay ? replay.speedKmh : rideKmh();
@@ -5363,7 +5392,7 @@ function currentChasePose() {
   return chaseFraming(
     kmh,
     pixelsPerMeter(),
-    padChase ? padChaseSettings() : chaseSettings,
+    padChase ? padChaseSettings() : chaseFor(atSurfSpot),
     liftM
   );
 }
@@ -8901,7 +8930,7 @@ function gameLoop(timestamp) {
   if ((gamePaused || rideSimPaused || atlas.open) && document.body.classList.contains('hud-riding')) {
     document.body.classList.remove('hud-riding');
   }
-  if (gamePaused) {
+  if (gamePaused || (startHold && !atlas.open)) {
     AudioManager.step(1 / 60, false);
     requestAnimationFrame(gameLoop);
     return;
@@ -9571,18 +9600,52 @@ if (chooseFileBtn && importGhostFile) {
 }
 
 
-function applyDefaultSavedTrack() {
+// Where the sim opens (startPlace in firstRide.js): the link's course, else the
+// course ridden last, else the World Map. While the shared courses load, nothing
+// is drawn, so neither the map nor another course flashes by first.
+let startHold = false;
+let startTouched = false;
+const START_HOLD_MS = 1500; // Past this the map shows instead of an empty screen.
+
+function openStartPlace(loaded) {
   const params = new URLSearchParams(window.location.search);
-  if (params.has('data') || params.has('track')) return;
-  const last = localStorage.getItem(LAST_RIDE_STORAGE_KEY);
-  if (last && trackConfigs[savedTrackKey(last)]) {
-    selectTrack(savedTrackKey(last));
+  // A shared track or a draft is already on (parseURLParams).
+  if (currentTrackKey === 'custom' || currentTrackKey === 'draft') return;
+  const link = params.get('track');
+  let lastId = null;
+  try { lastId = localStorage.getItem(LAST_RIDE_STORAGE_KEY); } catch { /* private mode */ }
+  const place = startPlace({
+    linkId: link === 'draft' ? null : link,
+    lastId,
+    known: id => trackConfigs[id] ? id : trackConfigs[savedTrackKey(id)] ? savedTrackKey(id) : null,
+    loaded
+  });
+  if (place.wait) {
+    startHold = true;
+    setRideHudOpacity(0);
+    setTimeout(() => {
+      if (startHold && !atlas.open) openAtlas({ immediate: true });
+    }, START_HOLD_MS);
     return;
   }
-  const presets = loadUserTrackPresets();
-  const geo = presets.find(p => presetGeoLatLng(p));
-  const pick = geo || presets[0];
-  if (pick) selectTrack(savedTrackKey(pick.id));
+  const held = startHold;
+  startHold = false;
+  if (place.map) {
+    if (!atlas.open) openAtlas({ immediate: true });
+    return;
+  }
+  // The player may be flying somewhere from the map by now. Leave that alone.
+  if (atlas.anim || camFlight || currentTrackKey === place.key) return;
+  selectTrack(place.key);
+  if (!held) return;
+  if (!atlas.open) startRideReveal();
+  else if (!startTouched) setAtlasOpen(false);
+}
+
+for (const type of ['pointerdown', 'wheel', 'keydown']) {
+  window.addEventListener(type, e => {
+    if (!document.getElementById('soundCheck').contains(e.target)) startTouched = true;
+  }, { capture: true, passive: true });
 }
 
 // First visit only. Map gestures dismiss the invitation. Moving the pointer
@@ -9638,7 +9701,7 @@ resizeCanvas({ force: true, snapCamera: true });
 
 // Parse URL parameters before initializing player position
 parseURLParams();
-applyDefaultSavedTrack();
+openStartPlace(false);
 
 // Initialize player position (track start position if defined, else default)
 placePlayerAtStart();
@@ -9647,9 +9710,6 @@ updateGhostStats();
 const bootParams = new URLSearchParams(window.location.search);
 const hasSavedTracks = loadUserTrackPresets().length > 0;
 if (firstVisit(localStorage, bootParams, hasSavedTracks)) watchFirstRide();
-if (!hasSavedTracks && !bootParams.has('data') && !bootParams.has('track')) {
-  openAtlas({ immediate: true });
-}
 
 loadGlobalTrackLibrary().then(() => {
   libraryLoaded = true;
@@ -9657,23 +9717,8 @@ loadGlobalTrackLibrary().then(() => {
     const key = savedTrackKey(p.id);
     if (!trackConfigs[key]) registerCustomTrack(key, trackFromPreset(p));
   });
-  const urlTrack = bootParams.get('track');
-  let restored = false;
-  if (!bootParams.has('data') && urlTrack && urlTrack !== 'draft') {
-    const key = trackConfigs[urlTrack] ? urlTrack : savedTrackKey(urlTrack);
-    if (trackConfigs[key] && currentTrackKey !== key) {
-      selectTrack(key);
-      restored = true;
-    }
-  } else if (!bootParams.has('data') && !urlTrack && currentTrackKey === 'official') {
-    const last = localStorage.getItem(LAST_RIDE_STORAGE_KEY);
-    if (last && trackConfigs[savedTrackKey(last)]) {
-      selectTrack(savedTrackKey(last));
-      restored = true;
-    }
-  }
-  if (restored && atlas.open) setAtlasOpen(false);
-  else if (atlas.open) refreshAtlasChrome();
+  if (startHold) openStartPlace(true);
+  if (atlas.open) refreshAtlasChrome();
 });
 
 // Add drag and drop event handlers

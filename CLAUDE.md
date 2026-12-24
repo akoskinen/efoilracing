@@ -114,7 +114,9 @@ The water round the board is simulated on the GPU now (`chaseWaves.js`): the hul
 
 ## First visit and ride audio
 
-On first launch the World Map waits for the course library, initial imagery and sound prompt. After one visible second with no input, the camera flies to SFT Munich. Using the map cancels the automatic flight. Opening a track link, loading a draft or returning to a saved ride skips it. The browser remembers the visit in `efoil_sim_visited`.
+The sim opens on the World Map until the player has ridden somewhere, then at the course or surf spot ridden last (Antti, 24 December 2026). A course link wins over both. `startPlace` in `firstRide.js` is the one rule, `openStartPlace` in `engine.js` runs it, and the last place is `efoil_last_ride_id` in localStorage. Shared courses load a moment after the start, so nothing is drawn until then (`startHold`), for at most 1.5 s before the map shows. The player's own saved tracks never open by themselves.
+
+On a first visit the map also shows the controls guide. Its **Let's GO!** button flies to SFT Munich; using the map dismisses it. The browser remembers the visit in `efoil_sim_visited`.
 
 `soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
 
@@ -248,11 +250,19 @@ Also on `cursor/ocean-sound`, 23 December 2026. Details are in the roadmap under
 
 Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Details are in the roadmap under "Milestone: Nazaré".
 
-- A second surf spot, "Nazaré - Praia do Norte (surf)", 15 m high by default, `?swell=1` to `?swell=30`. Its wave is another shape (`SHAPES.peak` in `surf.js`): a shifting peak that crumbles down a long face, no tube. A new spot picks its shape and numbers in `SURF_SPOTS`. Peniche's tube must stay exactly as it is.
+- A second surf spot, "Nazaré - Praia do Norte (surf)", 30 m high by default (Antti, 24 December 2026: that wave is what the place is known for; `usualM` in `SURF_SPOTS`, while `heightM` is the size the other numbers there are for), `?swell=1` to `?swell=30`. Its wave is another shape (`SHAPES.peak` in `surf.js`): a shifting peak that crumbles down a long face, no tube. A new spot picks its shape and numbers in `SURF_SPOTS`. Peniche's tube must stay exactly as it is.
 - The clock there is "Ride time": seconds on the face.
 - At a surf spot the town is drawn inside the ground's own picture (`chaseLand.js`), with a depth shared with the waves, so a wave hides the cliff. On the race courses the town is still the layer over the water (`chaseShore.js`). Both use the meshes and shaders of `chaseTown.js`.
 - Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
 - Cliffs are painted (`cliffRock`), since a photo from above smears down them. The fort, lighthouse, church towers, rocks and wind turbines are in `data/venues/index.json` (`marks`, `rocks`, `turbines`).
+
+## Just landed: starting behind the break (waiting for Antti's check in Safari and with the pad)
+
+Branch `cursor/start-place`, 24 December 2026. Antti kept starting with a wave breaking on his head.
+
+- At a surf spot the ride starts at `surfLineup` (`surf.js`): 4 wave heights out to sea and 8 to the side of the peak, so it moves with `?swell=`. It looks at the peak and in to the beach (`waitSide`, `waitLookDeg` per spot). The `startPosition` in `surf-spots.json` is only the same place at the default height, for the map's dive.
+- On a desktop the camera waits low there (`CHASE_SURF`, `surfChase` in `chaseCam.js`), or a 30 m wave is above the picture. A player's own slow camera from **V** stays, and so does the phone's.
+- Until the first power the board bobs there (`lineupWait` in `engine.js`). Otherwise each passing wave carries it some 35 m in, and a rider who only looks on ends up under the break.
 
 ## Next: commentary
 

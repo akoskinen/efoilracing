@@ -42,6 +42,17 @@ export const CHASE_PHONE = Object.freeze({
   fastLookDownDeg: 13
 });
 
+/**
+ * At rest at a surf spot. From high up the waves are above the picture, and
+ * watching them stand up is what the rider waits there for.
+ */
+export const CHASE_SURF = Object.freeze({ slowHeightM: 7, slowBehindM: 19, slowLookDownDeg: 9 });
+
+/** The settings to use at a surf spot. A rider's own slow camera stays. */
+export function surfChase(settings, start = CHASE_DEFAULTS) {
+  return Object.keys(CHASE_SURF).some(k => settings[k] !== start[k]) ? settings : { ...settings, ...CHASE_SURF };
+}
+
 /** Eye on the middle of the board, crouched at 1.5 m. */
 export const CHASE_FIRST_PERSON = Object.freeze({
   fastHeightM: 1.5,

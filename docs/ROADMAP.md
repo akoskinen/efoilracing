@@ -55,7 +55,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
-| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. |
+| `firstRide.js` | First visit to the World Map. After sound setup the guide shows keyboard and PS4 controls. Once the globe has drawn its tiles, **Let's GO!** starts the 12-second flight to SFT Munich. The guide introduces Munich during the flight and fades at the board. Using the map dismisses the invitation. `startPlace` decides where the sim opens: a link's course, else the one ridden last, else the World Map. |
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
 | `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
@@ -247,6 +247,9 @@ node tools/bakeTown.mjs 39.606_-9.089 <folder with the MDT-2m and MDS-2m files>
 Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland here), `style` 1 is whitewash, `skip` drops a building by name, `marks` adds blocks, towers and lighthouses, `rocks` adds rocks the scan left out, `turbines` is [east, north, foot, hub, rotor] in metres. The fort is two blocks at the scan's heights, 43 m and 48 m, with the lighthouse from 43 to 52 m. The rock heights are judged from the photo.
 
 **Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
+
+- **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power. On a desktop the camera waits 7 m up (`CHASE_SURF`), so the wave is in the picture.
+- **Height.** 30 m unless the address asks for another (`usualM`, `surfUsualM`). `heightM: 15` stays the size the spot's other numbers are written for: change that and every size changes shape. Ridden by autopilot at 30 m: 35 s on the shoulder, up to 102 km/h. Right under the peak the white water throws the rider.
 
 ## Milestone: the sound of the sea
 
