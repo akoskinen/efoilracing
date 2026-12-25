@@ -53,6 +53,8 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
+| `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
+| `bubbles.js` | The air the wing tips and the mast drag down, seen from under water |
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
@@ -378,6 +380,36 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 **Sky through the wave.** The vertex shader works out the metres of water a level look would cross (`v_row.z`): little near the crest and in the lip, much at the foot. The fragment shader bends the ray, takes the sky there from `skyAt` and tints it by that depth. Seen from above the crest there is sea behind the wave, not sky, and it stays dark.
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
+
+## Milestone: under water (25 December 2026, waiting for Antti's check)
+
+Antti's brief: white water hit the board like something hard, a tiny ripple jolted it, and the camera fought to stay above the water in the tube. He sent photos of foils from below as the target.
+
+**Soft water** (`cushion` in `waveRide.js`)
+
+- The board sits on a damped spring over the exact wave. How much of the exact wave it feels goes by the wave's height: none at 0.5 m, all at 2.4 m (`firmM`). How far the spring gives is `roomM`. Before, a wave under a metre threw a board at 35 km/h into the air and crashed it.
+- Broken white water counts as 85% soft at any height. It takes hold of the board over `carryS`, and of a board on its foil only by what is higher than the deck. A hull in it rolls and pitches (`rockRad`). It throws no board into the air, and landing in it is softer.
+- Off in a timed lap, like the rest of `waveRide.js`.
+
+**The camera** (`stepDive`, `eyeWater` in `engine.js`, `surfDepth` in `surf.js`)
+
+- `surfDepth` says how far any point is inside a wave's section, the tube counting as air. The eye keeps 0.35 m to one side of the surface, changes sides only when the place it wants to be is well past it, and then stays at least 0.9 s, so it cannot flicker.
+- It may go in on a breaking wave, or when the player takes the chase camera down past its lowest height (`padChase.sinkM`, to 3 m). While a wave only passes a waiting rider the eye is still lifted over it.
+- Under water the eye may look over the horizon, up at the board. `makeCamera` takes the eye's own place (`eye`) for that.
+
+**The picture** (`underwater.js`)
+
+- One pass over the screen: the surface from below, bent by Snell's law into a round window with the sky in it, a mirror outside it, the reef, and shafts of sun marched through a drifting net of light. Then the breaking wave, the same mesh as from above with another look (`underSurfFrag`). Then specks in the water.
+- While the lens is within 0.34 m of the surface both pictures are drawn and each pixel takes its own side, so there is a waterline.
+- The board is drawn three ways: what is in the water, its mirror image, and what is in the air bent through the surface. At most 1.1 million pixels, for the phone.
+- The shaders are built a moment after a place opens (`warmUnder`), not on the first dive.
+- The place's water colour carries over (`tintLift`).
+
+**Bubbles** (`bubbles.js`) keep only the way each source went. A bubble's place is worked out from its number, so a trail is already there when the camera dives. More speed, more lean and a tip near the surface draw more air.
+
+**Sound**: everything of the ride goes through one low-pass filter that closes to 420 Hz under water (`underHz`).
+
+Checked in headless Chrome: 60 fps on the Mac at Peniche, Menton and Munich, above and below. Not checked: Safari, the iPhone's frame rate, a real pad, the sound by ear.
 
 ## Milestone: open-sea swell (step 1, 23 December 2026)
 

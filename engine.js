@@ -26,7 +26,7 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
 import { buzz } from "./haptics.js";
-import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
+import { warmUnder, drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
@@ -48,7 +48,9 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves } from "./surf.js";
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
+import { LENS_M, waterFog } from './underwater.js';
+import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -799,7 +801,8 @@ function drawChaseGround(dim) {
   const clear = geoCanvasTransform ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
   let quads = [];
   chaseTileBlits = [];
-  if (geoCanvasTransform) {
+  // With the whole lens under water nothing of the ground shows.
+  if (geoCanvasTransform && !(dive.eye && dive.eye.depth >= LENS_M)) {
     const vis = currentGeoTilePlan(false);
     const pre = currentGeoTilePlan(true);
     const keep = enqueueTileRange(pre, 1, 3, 0) || new Set();
@@ -861,7 +864,7 @@ function drawChaseGround(dim) {
       }, liftCache);
       perfMark('lift');
     }
-  } else {
+  } else if (!geoCanvasTransform) {
     updateGeoAttribution(false);
   }
   if (!groundCanvas) return null;
@@ -884,7 +887,7 @@ function drawChaseGround(dim) {
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = geoCanvasTransform ? waveInput() : null;
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
-    air && sea.swell ? sea : null);
+    air && sea.swell ? sea : null, air ? dive.eye : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && !READ_WAVES && isChaseZoom()) {
     setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
@@ -1002,7 +1005,6 @@ function stepSea(dt) {
   const ppm = pixelsPerMeter();
   if (!built) {
     Object.assign(sea, { surf: null, swell: null, amount: 0, up: 0, liftPx: 0, pushedM: 0 });
-    gazeRad = gazeSideRad = eyePushM = 0;
     return;
   }
   const here = sea.swell && sea.scape === scape && sea.geo === geoCanvasTransform && sea.ppm === ppm;
@@ -1025,7 +1027,7 @@ function stepSea(dt) {
   }
   sea.amount = settling ? Math.max(0, sea.amount - dt / SEA_SETTLE_S) : Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
   const cam = viewCamera();
-  const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0);
+  const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0) - dive.off[2] * ppm;
   sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
   stepWingSea(dt);
@@ -1042,59 +1044,174 @@ function stepSea(dt) {
   if (roof != null && cam.eyeZ / ppm < roof) eased = Math.min(eased, under);
   const least = (seaHeight(cam.eyeX, cam.eyeY)
     + Math.min(SEA_EYE_CLEAR_M, stillEye / ppm)) * ppm - stillEye;
-  sea.liftPx = Math.max(eased, least);
-  // Only a breaking wave is steep enough for this to lose the board.
-  stepGaze(dt, cam, (stillEye + sea.liftPx - want) / ppm, r);
-  sea.pushedM = sea.surf ? Math.max(0, least - Math.max(eased, want)) / ppm : 0;
+  // Where it may go under, the water does not push it up (stepDive).
+  sea.liftPx = eased + Math.max(0, least - eased) * dive.clamp;
+  sea.pushedM = sea.surf ? Math.max(0, least - Math.max(eased, want)) / ppm * dive.clamp : 0;
 }
 
 // The camera turns its eye up or down to keep the board in the picture when
 // the wave or a fall takes it out of where the pose looks: this far above and
-// below the middle of the view it may go. It never looks over the horizon.
+// below the middle of the view it may go. It looks over the horizon only from
+// under the water, up at the board.
 const GAZE_DEG = [-10, 11];
+const GAZE_UNDER_DEG = [-6, 6];
 const GAZE_TAU = 0.14;
 const GAZE_MOST_PITCH = 87 * Math.PI / 180;
+const GAZE_UNDER_PITCH = 140 * Math.PI / 180;
 const SEA_ROOF_CLEAR_M = 0.55;
 let gazeRad = 0;
-// And to the side, when the eye has been moved off the wall: behind a board
-// high up in the tube there is solid water, so the eye stays this many wave
-// heights out from the crest, in the open middle. `eyePushM` is how far.
-const GAZE_SIDE_DEG = 13;
-const EYE_OUT_H = 0.34;
-const EYE_OUT_TAU = 0.12;
-let gazeSideRad = 0;
-let eyePushM = 0;
 
-function wantEyePush(cam) {
-  const at = waveRide.state.at;
-  if (!sea.surf || !at || waveRide.state.mode !== 'face' || waveRide.state.back || at.T < -0.8 || at.T > 3.2) return 0;
-  const { place: p, waves } = sea.surf;
-  const back = eyePushM * p.ppm;
-  const fr = surfFrame(p, waves, cam.eyeX - p.dx * back, cam.eyeY - p.dy * back);
-  if (!fr || fr.w.i !== waveRide.state.wave || fr.T > 3.4) return 0;
-  // Only for a board up on the wall or under the lip.
-  const up = smooth01(-0.8, 0, at.T) * Math.max(smooth01(0.15, 0.4, at.z01), smooth01(0.15, 0.4, surfRide.cover));
-  return Math.max(0, Math.min(1.5, EYE_OUT_H - fr.u / fr.h)) * fr.h * up;
-}
-
+/** `overM`: how far the eye is above the water the board is on. */
 function stepGaze(dt, cam, overM, r) {
   let want = 0;
-  let side = 0;
-  if (isChaseZoom() && (sea.surf || waveRide.busy())) {
-    const flat = Math.max(0.5, Math.hypot(cam.eyeX - r.x, cam.eyeY - r.y) / sea.ppm);
-    const push = wantEyePush(cam);
-    eyePushM += (push - eyePushM) * (1 - Math.exp(-dt / (push > eyePushM ? EYE_OUT_TAU : 0.5)));
-    if (eyePushM < 0.003) eyePushM = 0;
-    const off = angleDelta(viewBearing, Math.atan2(r.y - cam.eyeY, r.x - cam.eyeX)) * 180 / Math.PI;
-    side = eyePushM > 0 ? (off - Math.max(-GAZE_SIDE_DEG, Math.min(GAZE_SIDE_DEG, off))) * Math.PI / 180 : 0;
+  if (isChaseZoom() && (sea.surf || waveRide.busy() || dive.free || dive.wet)) {
+    const flat = Math.max(0.5, Math.hypot(cam.eyeX - r.x, cam.eyeY - r.y) / pixelsPerMeter());
+    const [lo, hi] = GAZE_DEG.map((v, i) => v + (GAZE_UNDER_DEG[i] - v) * dive.k);
     const below = (Math.atan2(overM, flat) - (Math.PI / 2 - viewPitch)) * 180 / Math.PI;
-    want = (below - Math.max(GAZE_DEG[0], Math.min(GAZE_DEG[1], below))) * Math.PI / 180;
+    want = (below - Math.max(lo, Math.min(hi, below))) * Math.PI / 180;
   }
   gazeRad += (want - gazeRad) * (1 - Math.exp(-dt / GAZE_TAU));
   if (Math.abs(gazeRad) < 1e-4) gazeRad = 0;
-  gazeSideRad += angleDelta(gazeSideRad, side) * (1 - Math.exp(-dt / GAZE_TAU));
-  if (Math.abs(gazeSideRad) < 1e-4) gazeSideRad = 0;
-  if (!isChaseZoom()) eyePushM = 0;
+}
+
+// --- The eye under water (underwater.js) ---
+// On a breaking wave the camera goes where it goes, into the water too, and
+// anywhere else the player can take it down past the surface. It never rests
+// in the surface: it keeps to one side by DIVE_CLEAR_M, and changes sides once
+// the place it wants to be is DIVE_PAST_M beyond, so it cannot flicker there.
+const DIVE_CLEAR_M = 0.35;
+const DIVE_PAST_M = 0.25;
+const DIVE_TAU = 0.1;
+const DIVE_DEEPEST_M = 3;
+const DIVE_PER_CLIMB_M = 1.3;
+const DIVE_WAVE_S = [-1, 5];
+const DIVE_ASK_S = 0.12;
+const DIVE_STAY_S = 0.9;
+const DIVE_FAR_M = 1;
+// `off` is how far the eye is from where the pose has it, metres. `eye` is
+// what the picture needs to know, or null with the eye well clear of the water.
+const dive = { sideS: 9, askS: 0, wet: false, free: false, k: 0, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null };
+const bubbles = createBubbles();
+let diveWarm = 0;
+let diveScape = null;
+
+/** A point in metres against the water round it: `depth` under it, the way out `n`. */
+function eyeWater(x, y, z) {
+  const ppm = pixelsPerMeter();
+  const level = swellOnlyAt(x * ppm, y * ppm);
+  const plane = level - z;
+  const w = sea.surf && sea.up > 0 ? surfDepth(sea.surf.place, sea.surf.waves, x * ppm, y * ppm, z - level) : null;
+  return w ? { ...w, plane } : { depth: plane, n: [0, 0, 1], up: Math.max(0, plane), plane };
+}
+
+function stepDive(dt) {
+  const ppm = pixelsPerMeter();
+  const venue = isChaseZoom() && !atlas.open && !camFlight ? venueWater() : null;
+  const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
+  if (!venue || venue.amount < 1 || introLineCameraFocus(rideIntroFrame)) {
+    Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null });
+    stepGaze(dt, viewCamera(), 0, r);
+    return;
+  }
+  // Building the shaders takes a moment, so not on the first dive.
+  if (diveScape !== venue.scape) { diveScape = venue.scape; diveWarm = 0; }
+  if (diveWarm < 40 && ++diveWarm % 20 === 0) {
+    if (diveWarm === 20) groundRenderer?.warmUnder?.(!!sea.surf);
+    else warmUnder();
+  }
+  const cam = viewCamera();
+  const x = cam.eyeX / ppm - dive.off[0];
+  const y = cam.eyeY / ppm - dive.off[1];
+  const still = cam.eyeZ / ppm - dive.off[2];
+  const riding = waveRide.state.mode !== 'off' && !ghostReplaySample && !lapActive;
+  const fr = riding && sea.surf && sea.up > 0 ? surfFrame(sea.surf.place, sea.surf.waves, x * ppm, y * ppm) : null;
+  dive.sink += ((padChase?.sinkM || 0) - dive.sink) * (1 - Math.exp(-dt / 0.12));
+  if (dive.sink < 0.002) dive.sink = 0;
+  dive.free = dive.sink > 0.02 || !!(fr && fr.T > DIVE_WAVE_S[0] && fr.T < DIVE_WAVE_S[1]);
+  dive.clamp += ((dive.free ? 0 : 1) - dive.clamp) * (1 - Math.exp(-dt / 0.25));
+  const z = still - dive.sink;
+  const at = eyeWater(x, y, z);
+  // A place it only brushes is not worth a splash, and once in it stays a while.
+  const change = dive.wet ? at.depth < -DIVE_PAST_M : dive.free && at.depth > DIVE_PAST_M;
+  dive.sideS += dt;
+  dive.askS = change ? dive.askS + dt : 0;
+  if (change && (dive.askS > DIVE_ASK_S && dive.sideS > DIVE_STAY_S || Math.abs(at.depth) > DIVE_FAR_M)) {
+    dive.wet = !dive.wet;
+    dive.sideS = dive.askS = 0;
+  }
+  if (dive.wet && !dive.sideS) {
+    bubbles.dive(rideNowMs() / 1000, x, y, z);
+  }
+  let out = 0;
+  if (dive.wet) out = Math.max(-1, Math.min(0, at.depth - DIVE_CLEAR_M));
+  else if (dive.free) out = Math.min(1, Math.max(0, at.depth + DIVE_CLEAR_M));
+  const a = 1 - Math.exp(-dt / DIVE_TAU);
+  dive.push = dive.push.map((v, i) => {
+    const next = v + (at.n[i] * out - v) * a;
+    return Math.abs(next) < 1e-4 ? 0 : next;
+  });
+  dive.off = [dive.push[0], dive.push[1], dive.push[2] - dive.sink];
+  dive.k += ((dive.wet ? 1 : 0) - dive.k) * a;
+  if (dive.k < 1e-3) dive.k = 0;
+  const now = eyeWater(x + dive.off[0], y + dive.off[1], still + dive.off[2]);
+  dive.eye = now.depth > -LENS_M && (dive.wet || dive.free || dive.k > 0) ? now : null;
+  stepGaze(dt, cam, still + dive.off[2] - seaHeight(r.x, r.y) - wingOffWater(r.x, r.y), r);
+}
+
+/** True with the eye itself under the water. */
+const underWater = () => !!dive.eye && dive.eye.depth > 0;
+
+/** What drawChaseBoards needs for a board seen from under water. `own` has the bubbles. */
+function boardUnder(own, x, y) {
+  const tint = lastScape?.tint;
+  const ppm = pixelsPerMeter();
+  return {
+    fog: [waterFog(tint, -1), waterFog(tint, 1)],
+    bubbles: own ? out => bubbles.fill(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null
+  };
+}
+
+/** Lay the air the wing tips and the mast drag down, for whichever board the camera is on. */
+function stepBubbles(r) {
+  const ppm = pixelsPerMeter();
+  const x = r.x / ppm;
+  const y = r.y / ppm;
+  const level = seaHeight(r.x, r.y);
+  const s = r.stance;
+  const own = r.own && craftPose.on && !lapActive;
+  let wing;
+  let side;
+  let up;
+  let n = [0, 0, 1];
+  let base = [0, 0, 0];
+  if (own) {
+    const c = ownCraft(s, r.x, r.y);
+    wing = c.wingAt;
+    side = c.axes.r;
+    up = c.axes.u;
+    if (c.water) { n = c.water.n; base = c.water.at; }
+  } else {
+    const c = Math.cos(s.rollRad);
+    const q = Math.sin(s.rollRad);
+    const right = [-Math.sin(r.heading), Math.cos(r.heading)];
+    wing = [0, 0, s.wingZM];
+    side = [right[0] * c, right[1] * c, -q];
+    up = [right[0] * q, right[1] * q, c];
+  }
+  const under = v => (base[0] - v[0]) * n[0] + (base[1] - v[1]) * n[1] + (base[2] - v[2]) * n[2];
+  const quiet = r.own && waveRide.busy() ? 0 : 1;
+  const point = (v, pull) => {
+    const d = under(v);
+    return [x + v[0], y + v[1], level + v[2], quiet * pull(d), Math.max(0, d)];
+  };
+  const tip = sign => wing.map((v, i) => v + side[i] * sign * WING_HALF_SPAN_REAL_M);
+  const rise = Math.max(0.2, up[0] * n[0] + up[1] * n[1] + up[2] * n[2]);
+  const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
+  const cut = wing.map((v, i) => v + up[i] * far);
+  const air = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
+  bubbles.step(rideNowMs() / 1000,
+    [point(tip(-1), air), point(tip(1), air), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
+    r.flowMs);
 }
 
 /** The water at a point, metres above still. */
@@ -1667,6 +1784,7 @@ const AudioManager = {
                 ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
             splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
             spray: spraySoundLevel(),
+            under: dive.k,
             surf: surf.level,
             surfDull: surf.dull,
             surfBig: sea.surf ? (sea.surf.place.heightM - 3) / 27 : 0,
@@ -4452,7 +4570,7 @@ const SURF_NEAR_M = 3.3;
 function stepSurfOver(dt, w) {
   let want = 0;
   let near = 1;
-  if (surfHold.on && !(w && w.cover >= 0.3)) {
+  if (surfHold.on && !dive.wet && !(w && w.cover >= 0.3)) {
     const cam = viewCamera();
     const { place: p, waves } = sea.surf;
     const base = (padChase || padChaseFromBlend()).heightM;
@@ -4510,7 +4628,7 @@ function stepSurfRide(dt) {
     ? smooth01(-8, -5, w.T) * (1 - smooth01(3.2, 5, w.T)) * smooth01(1, 1.8, w.waveM) * (1 - smooth01(3.2, 5, w.u / w.waveM)) : 0;
   // A wave between the eye and the board also brings the camera in.
   // It stays in for a while, or it would go in and out by turns.
-  surfRide.hiddenS = w && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
+  surfRide.hiddenS = w && !dive.wet && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
   const hidden = surfRide.hiddenS > 0 ? 1 : 0;
   stepSurfOver(dt, w);
   stepSurfHold(dt, w, riding * smooth01(0.35, 0.6, line));
@@ -4936,6 +5054,14 @@ function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   if (!padChase) padChase = padChaseFromBlend();
   padChase.orbit = angleDelta(0, padChase.orbit + orbit);
   const [hLo, hHi] = CHASE_LIMITS.heightM;
+  // All the way down it goes on through the surface, and up from there first.
+  const sunk = padChase.sinkM || 0;
+  if (climb > 0 && sunk > 0) {
+    padChase.sinkM = Math.max(0, sunk - climb * DIVE_PER_CLIMB_M);
+    climb = 0;
+  } else if (climb < 0 && padChase.heightM <= hLo * 1.001 && venueWater()) {
+    padChase.sinkM = Math.min(DIVE_DEEPEST_M, sunk - climb * DIVE_PER_CLIMB_M);
+  }
   padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(climb)));
   // A glide keeps the angle down to the board and changes the distance.
   const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
@@ -5822,6 +5948,7 @@ function worldMarkerScale() {
 }
 
 const cameraKey = { cam: null };
+const NO_OFF = [0, 0, 0];
 function viewCamera(overrides) {
   const s = overrides?.scale ?? followCam.scale ?? 1;
   const tx = overrides?.tx ?? followCam.tx;
@@ -5830,7 +5957,8 @@ function viewCamera(overrides) {
   const h = canvas.height || 1;
   let pitch = overrides?.pitch ?? viewPitch;
   let bearing = overrides?.bearing ?? viewBearing;
-  const turn = !overrides && pitch >= 0.6 && (gazeRad || gazeSideRad || eyePushM);
+  const [offX, offY, offZ] = overrides ? NO_OFF : dive.off;
+  const turn = !overrides && pitch >= 0.6 && (gazeRad || offX || offY || offZ);
   const pitched = !isFlatView(pitch, bearing);
   let distance = overrides?.distance;
   if (!(distance > 0) && pitched && viewDistance > 1) distance = viewDistance;
@@ -5841,26 +5969,34 @@ function viewCamera(overrides) {
   // Turned about the eye itself, so only the look changes, not the place.
   let slideX = 0;
   let slideY = 0;
+  let eye = null;
   if (turn && distance > 1) {
     const high = distance * Math.cos(pitch);
-    const to = Math.max(0.3, Math.min(Math.max(pitch, GAZE_MOST_PITCH), pitch - gazeRad));
+    const most = GAZE_MOST_PITCH + (GAZE_UNDER_PITCH - GAZE_MOST_PITCH) * dive.k;
+    const to = Math.max(0.3, Math.min(Math.max(pitch, most), pitch - gazeRad));
     const was = high * Math.tan(pitch);
-    const now = high * Math.tan(to);
-    const b = bearing + gazeSideRad;
-    const push = sea.surf ? eyePushM * sea.ppm : 0;
-    slideX = Math.cos(b) * now - Math.cos(bearing) * was + (push ? sea.surf.place.dx * push : 0);
-    slideY = Math.sin(b) * now - Math.sin(bearing) * was + (push ? sea.surf.place.dy * push : 0);
-    distance = high / Math.cos(to);
+    // Looking level or up it meets no ground: then the point it looks at is
+    // only somewhere ahead.
+    const flat = Math.min(to, Math.max(pitch, GAZE_MOST_PITCH));
+    const now = high * Math.tan(flat);
+    const ppm = pixelsPerMeter();
+    slideX = Math.cos(bearing) * (now - was) + offX * ppm;
+    slideY = Math.sin(bearing) * (now - was) + offY * ppm;
+    eye = {
+      x: (w / 2 - tx) / s - Math.cos(bearing) * was + offX * ppm,
+      y: (h / 2 - ty) / s - Math.sin(bearing) * was + offY * ppm,
+      z: high + lift + offZ * ppm
+    };
+    distance = high / Math.cos(flat);
     pitch = to;
-    bearing = b;
   }
   const up = sea.swell ? sea.up : 0;
   const surf = sea.surf;
   const k = cameraKey;
   if (k.cam && k.s === s && k.tx === tx && k.ty === ty && k.w === w && k.h === h &&
     k.pitch === pitch && k.bearing === bearing && k.distance === distance && k.roll === roll &&
-    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.open === lensOpen && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
-  Object.assign(k, { slideX, slideY, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, open: lensOpen, up, swell: sea.swell, surf });
+    k.slideX === slideX && k.slideY === slideY && k.lift === lift && k.offZ === offZ && k.open === lensOpen && k.up === up && k.swell === sea.swell && k.surf === surf) return k.cam;
+  Object.assign(k, { slideX, slideY, offZ, s, tx, ty, w, h, pitch, bearing, distance, roll, lift, open: lensOpen, up, swell: sea.swell, surf });
   k.cam = makeCamera({
     lx: (w / 2 - tx) / s + slideX,
     ly: (h / 2 - ty) / s + slideY,
@@ -5872,6 +6008,7 @@ function viewCamera(overrides) {
     distance,
     roll,
     lift,
+    eye,
     open: lensOpen
   });
   if (up > 0) {
@@ -8113,6 +8250,7 @@ function stepWakes(dt) {
   const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
   layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
   const wave = sprayOnWave();
+  if (!quiet || !waveRide.busy()) stepBubbles({ own: true, x: pos.x, y: pos.y, heading, ms: speed * speedConversion / 3.6, stance, flowMs: wave?.wave?.flowMs });
   // The mast throws its plume on a wall too, however steep.
   const wall = !!(wave && wave.wave);
   stepSpray(dt, {
@@ -8137,6 +8275,7 @@ function stepReplaySpray(dt) {
   const stance = foilStance(replay.liftM, replay.roll, replay.rideM);
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
+  if (dt > 0) stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: speedMs, stance });
   const extreme = recordedRideSpray(replay, cut, stance);
   stepSplash(riderSplash, dt, boardHullDip(stance, replay.leanDeg || 0, replay.liftM, replay.pitchDeg), stance, replay.x, replay.y, replay.heading);
   let tip = null;
@@ -8558,7 +8697,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     const c = Math.cos(heading);
     const n = Math.sin(heading);
     waveRoll = own ? 0 : -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
-    through = surfHides(x, y, wave) ? 0.3 : 1;
+    through = !underWater() && surfHides(x, y, wave) ? 0.3 : 1;
   }
   const mesh = drawChaseBoards(ctx, viewCamera(), [{
     x,
@@ -8575,12 +8714,15 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
-    spray: showSpray == null ? !ghost : !!showSpray
+    ...(underWater() ? { under: boardUnder(showSpray == null ? !ghost : !!showSpray, x, y) } : null),
+    spray: !underWater() && (showSpray == null ? !ghost : !!showSpray)
   }], ppm);
   if (mesh) {
-    if (!ghost) {
+    if (!ghost && !underWater()) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
-      if (!own || shadeUnder()) drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
+      // Level with the water there is no looking down on a shadow.
+      const over = viewCamera().eyeZ / ppm - seaHeight(deck.x, deck.y);
+      if (over > 0.7 && (!own || shadeUnder())) drawBoardShadow(deck.x, deck.y, heading, stance.deckM + off);
     }
   } else {
     drawBoardOnWater(
@@ -8591,6 +8733,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
       rideM
     );
   }
+  if (underWater()) return;
   if (ghost) drawGhostLocator(x, y);
   else drawFarWake(x, y);
 }
@@ -9210,6 +9353,7 @@ function gameLoop(timestamp) {
     updateFollowCamera(dt);
   }
   stepSea(dt);
+  stepDive(dt);
   AudioManager.step(dt, !atlas.open && !rideSimPaused);
   syncCameraPanel();
   syncSwellPanel();
@@ -9251,7 +9395,8 @@ function gameLoop(timestamp) {
     drawChaseHorizonFade();
   }
 
-  if (hasGeo(currentTrack) && geoCanvasTransform) {
+  const under = underWater();
+  if (hasGeo(currentTrack) && geoCanvasTransform && !under) {
     const camNow = viewCamera();
     const shoreFrame = {
       geo: currentTrack.geo,
@@ -9286,10 +9431,12 @@ function gameLoop(timestamp) {
 
   if (intro) {
     ctx.save();
-    drawTrackRacingLines(intro);
-    drawTrack(intro);
+    if (!under) {
+      drawTrackRacingLines(intro);
+      drawTrack(intro);
+    }
     withDrawAlpha(intro.rider, () => {
-      drawWake();
+      if (!under) drawWake();
       drawBoards();
     });
     ctx.restore();
@@ -9302,11 +9449,14 @@ function gameLoop(timestamp) {
   } else if (reveal > 0.001) {
     ctx.save();
     ctx.globalAlpha *= reveal;
-    drawIdealLine();
-    drawTrackRacingLines();
-    drawTrack();
+    // From under the surface nothing that lies on it is drawn over the picture.
+    if (!under) {
+      drawIdealLine();
+      drawTrackRacingLines();
+      drawTrack();
+    }
     perfMark('lines');
-    drawWake();
+    if (!under) drawWake();
     perfMark('wake');
     drawBoards();
     perfMark('boards');

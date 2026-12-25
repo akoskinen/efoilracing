@@ -14,6 +14,7 @@ import { createTrails } from './chaseTrail.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { createReef } from './reef.js';
 import { createSurfGpu, surfAt } from './surf.js';
+import { LENS_M, createUnderwater } from './underwater.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -224,6 +225,7 @@ export function createGroundRenderer(canvas) {
   let bank = null;
   let land;
   let surf;
+  let deep;
   const reef = createReef(gl);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
@@ -346,6 +348,15 @@ export function createGroundRenderer(canvas) {
     waveProbe() { return waveProbe; },
         /** True when the board's waves are simulated and drawn on the water. */
     hasWaves: !!waves,
+    /** Build the underwater picture ahead of the first dive (underwater.js). */
+    warmUnder(atSurf) {
+      if (deep === undefined) deep = createUnderwater(gl, link);
+      if (atSurf) {
+        if (surf === undefined) surf = createSurfGpu(gl, link);
+        if (surf) surf.warmUnder();
+      }
+    },
+
     /**
      * `air` (optional) draws the sky first and hazes and washes the ground:
      * { ppm, dim, thin, eyeM: [x, y, z] metres, time: seconds }.
@@ -358,8 +369,10 @@ export function createGroundRenderer(canvas) {
      * see chaseRings.js.
      * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js),
      * and at a surf spot its breaking waves in `surf` (surf.js).
+     * `eye` (optional) is where the eye is against the surface, when it is under
+     * it or going through it (underwater.js).
      */
-    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea) {
+    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea, eye) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -383,6 +396,32 @@ export function createGroundRenderer(canvas) {
         swell.bind(p, 5, sea, camera);
         reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
       };
+      const view = p => {
+        gl.useProgram(p);
+        const at = name => uniformLoc(gl, p, name);
+        gl.uniform1f(at('u_eyeZ'), camera.eyeZ);
+        gl.uniform2f(at('u_f'), camera.fx, camera.fy);
+        gl.uniform3f(at('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
+        gl.uniform3f(at('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
+        gl.uniform1f(at('u_sp'), camera.sp);
+        gl.uniform1f(at('u_cp'), camera.cp);
+        gl.uniform1f(at('u_focal'), camera.f);
+        gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
+      };
+      const drawUnder = () => {
+        if (!eye || !air || !venue || eye.depth < -LENS_M) return;
+        if (deep === undefined) deep = createUnderwater(gl, link);
+        const tint = venue.scape.tint;
+        deep.draw(eye, camera, air, tint, view, surface, sea && sea.surf ? () => {
+          if (surf === undefined) surf = createSurfGpu(gl, link);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          if (surf) surf.draw(sea.surf, camera, air, view, surface, 8, p => deep.look(p, eye, air, tint));
+        } : null);
+      };
+      if (eye && air && venue && eye.depth >= LENS_M) {
+        drawUnder();
+        return;
+      }
       if (air) {
         drawSky(camera, air);
         hills.draw(venue, camera, air.ppm, surface);
@@ -396,18 +435,6 @@ export function createGroundRenderer(canvas) {
         return;
       }
 
-      const view = p => {
-        gl.useProgram(p);
-        const at = name => uniformLoc(gl, p, name);
-        gl.uniform1f(at('u_eyeZ'), camera.eyeZ);
-        gl.uniform2f(at('u_f'), camera.fx, camera.fy);
-        gl.uniform3f(at('u_r3'), camera.r3[0], camera.r3[1], camera.r3[2]);
-        gl.uniform3f(at('u_u3'), camera.u3[0], camera.u3[1], camera.u3[2]);
-        gl.uniform1f(at('u_sp'), camera.sp);
-        gl.uniform1f(at('u_cp'), camera.cp);
-        gl.uniform1f(at('u_focal'), camera.f);
-        gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
-      };
       const lifted = !!(fan && sea && sea.up > 0 && air && venue && venue.amount >= 1);
       view(program);
       const loc = name => uniformLoc(gl, program, name);
@@ -551,6 +578,7 @@ export function createGroundRenderer(canvas) {
         if (!ashore) gl.clear(gl.DEPTH_BUFFER_BIT);
         if (surf) surf.draw(sea.surf, camera, air, view, surface, 8);
       }
+      drawUnder();
       forgetUnused(live);
       forgetStill();
     }

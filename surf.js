@@ -24,6 +24,7 @@ import { WAVE_GLSL } from './chaseWaves.js';
 import { WATER_GLSL } from './chaseWater.js';
 import { SWELL_GLSL } from './swell.js';
 import { FOAM_GLSL, FOAM_N, foamTile } from './foam.js';
+import { underSurfFrag } from './underwater.js';
 
 /**
  * Surf spots. `peak` is where the wave first breaks, metres east and south of
@@ -830,6 +831,52 @@ export function surfCeiling(p, waves, x, y) {
   return null;
 }
 
+/**
+ * How far a point at `zM` metres is under the surface of the wave it is at:
+ * `depth` to the nearest water, below 0 in the air (under the lip too), `n` the
+ * way out of the water there, on the map, and `up` how much water is straight
+ * overhead. Null off the waves.
+ */
+export function surfDepth(p, waves, x, y, zM) {
+  const fr = surfFrame(p, waves, x, y);
+  if (!fr) return null;
+  const cut = surfCut(fr.T, p.shape);
+  const u = fr.u / fr.h;
+  const z = zM / fr.h;
+  let best = Infinity;
+  let nu = 0;
+  let nz = 1;
+  let over = 0;
+  let up = Infinity;
+  for (let q = 1; q < SURF_Q; q++) {
+    const u0 = cut.u[q - 1];
+    const z0 = cut.z[q - 1];
+    const du = cut.u[q] - u0;
+    const dz = cut.z[q] - z0;
+    if ((u0 <= u) !== (cut.u[q] <= u)) {
+      const zAt = z0 + dz * (u - u0) / du;
+      if (zAt > z) { over++; up = Math.min(up, zAt - z); }
+    }
+    const l2 = du * du + dz * dz;
+    if (l2 < 1e-12) continue;
+    const t = Math.max(0, Math.min(1, ((u - u0) * du + (z - z0) * dz) / l2));
+    const d = Math.hypot(u - u0 - du * t, z - z0 - dz * t);
+    if (d < best) {
+      best = d;
+      // The rows run from the back over the crest and down the front, so the
+      // air is always on the same side of them.
+      const l = Math.sqrt(l2);
+      nu = -dz / l;
+      nz = du / l;
+    }
+  }
+  const wet = over % 2 === 1;
+  return {
+    depth: (wet ? 1 : -1) * best * fr.h, n: [p.dx * nu, p.dy * nu, nz],
+    up: wet ? up * fr.h : 0, T: fr.T, waveM: fr.h, u: fr.u
+  };
+}
+
 /** One wave's section `across` metres along its crest: T, height, and where its u starts. */
 export function surfSlice(p, w, across) {
   const s = Math.abs(across - w.off);
@@ -1348,6 +1395,8 @@ export function createSurfGpu(gl, link) {
   if (gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS) < 12) return null;
   const program = link(SURF_VERT, SURF_FRAG);
   const drops = link(DROP_VERT, DROP_FRAG);
+  let inside = null;
+  const warmUnder = () => { if (!inside) inside = link(SURF_VERT, underSurfFrag({ root: FROM[3], flat: FROM[4] })); };
   const word = (v, [lo, hi]) => Math.max(0, Math.min(65535, Math.round((v - lo) / (hi - lo) * 65535)));
   const byte = v => Math.max(0, Math.min(255, Math.round(v * 255)));
   const texture = bytes => {
@@ -1430,12 +1479,14 @@ export function createSurfGpu(gl, link) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
 
   return {
+    warmUnder,
     /**
      * `surf`: { place (placeSurf), waves (surfWaves), time }. `view(p)` sets the
      * camera on a program and `surface(p)` the look of the sea round it
-     * (chaseGround.js). Uses texture units from `unit`, four of them.
+     * (chaseGround.js). Uses texture units from `unit`, four of them. With
+     * `under` (p => sets its uniforms) the wave is seen from inside the water.
      */
-    draw(surf, camera, air, view, surface, unit) {
+    draw(surf, camera, air, view, surface, unit, under = null) {
       const { place, waves } = surf;
       gl.activeTexture(gl.TEXTURE0);
       const tex = shapeOf(place.shape);
@@ -1474,14 +1525,17 @@ export function createSurfGpu(gl, link) {
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
       gl.enable(gl.DEPTH_TEST);
       gl.depthMask(true);
-      let loc = common(program);
-      surface(program);
+      if (under) warmUnder();
+      const mesh = under ? inside : program;
+      let loc = common(mesh);
+      surface(mesh);
+      if (under) under(mesh);
       gl.uniform3f(loc('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
       gl.uniform1f(loc('u_skyTime'), air.time);
       gl.uniform1f(loc('u_time'), surf.time % 1000);
       gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuf);
-      const a = attribLoc(gl, program, 'a_surf');
+      const a = attribLoc(gl, mesh, 'a_surf');
       gl.enableVertexAttribArray(a);
       gl.vertexAttribPointer(a, 3, gl.FLOAT, false, 0, 0);
       for (const w of waves) {
@@ -1490,6 +1544,11 @@ export function createSurfGpu(gl, link) {
       }
       gl.disableVertexAttribArray(a);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+      if (under) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.disable(gl.BLEND);
+        return;
+      }
       gl.depthMask(false);
       loc = common(drops);
       gl.uniform1f(loc('u_px'), camera.f);

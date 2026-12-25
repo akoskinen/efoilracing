@@ -221,9 +221,10 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wid
  * `roll` tilts the eye about its view axis in radians. Positive drops the
  * right ear, so the horizon rises on the right of the screen. `lift` (world
  * px) raises the whole view, and `sea(x, y)` is the water's height there.
- * `open` widens the lens (lensAt).
+ * `open` widens the lens (lensAt). `eye` { x, y, z } puts the eye itself there,
+ * whatever it looks at: with it the pitch can go past level, looking up.
  */
-export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0 }) {
+export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0, eye = null }) {
   const f = lensAt(viewH, viewW, open);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
@@ -246,9 +247,9 @@ export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distan
     // Screen right and screen up in world space, after the roll.
     r3: [rx * cr - ux * sr, ry * cr - uy * sr, -uz * sr],
     u3: [ux * cr + rx * sr, uy * cr + ry * sr, uz * cr],
-    eyeX: lx - fx * (D * sp),
-    eyeY: ly - fy * (D * sp),
-    eyeZ: D * cp + lift,
+    eyeX: eye ? eye.x : lx - fx * (D * sp),
+    eyeY: eye ? eye.y : ly - fy * (D * sp),
+    eyeZ: eye ? eye.z : D * cp + lift,
     sea
   };
 }

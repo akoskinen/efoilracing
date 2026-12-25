@@ -15,12 +15,17 @@
 // surface: mast, motor and wing, drawn where refraction makes them appear.
 // The water is a plane through the point under the board, tilted with the
 // wave (`pose.tilt`), and all three copies are cut at it.
+//
+// With the eye under water (`pose.under`) three others take over: what is in the
+// water as it is, its mirror image in the surface from below, and what stands
+// in the air, bent through the surface into Snell's window.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
+import { BUBBLES_MAX } from './bubbles.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
@@ -366,6 +371,204 @@ function sunkGroup(source, below) {
     }
   });
   return group;
+}
+
+// --- Seen from under the water (underwater.js) ---
+const wetUniforms = {
+  ...sunkUniforms,
+  uFog: { value: new THREE.Vector3() },
+  uFogUp: { value: new THREE.Vector3() }
+};
+const WET = { direct: 0, mirror: 1, over: 2 };
+const wetProject = kind => `
+vec4 wp = modelMatrix * vec4(transformed, 1.0);
+vec2 spot = vec2(wp.x - uWaterAt.x, uWaterAt.y - wp.y) / uPpm;
+vec2 g = vec2(0.0);
+for (int i = 0; i < 3; i++) g += normalize(uShimmer[i].xy) * uShimmer[i].w * sin(dot(uShimmer[i].xy, spot * 1.7) + uShimmer[i].z);
+vec3 wob = vec3(g.x, -g.y, 0.0);
+float high = dot(wp.xyz - uWaterAt, uWaterN);
+float deepEye = max(-dot(uEye - uWaterAt, uWaterN), 0.02 * uPpm);
+vSpot = spot;
+vShow = 1.0;
+vNet = 0.0;
+${kind === WET.direct ? 'vNet = 1.0;' : ''}
+${kind === WET.mirror ? `
+wp.xyz += wob * max(high, 0.0) * 1.5;
+float c1 = (high + deepEye) / max(length(wp.xyz - uEye), 1.0);
+// Steeper than the edge of the window there is no mirror.
+vShow = 0.05 + 0.85 * (1.0 - smoothstep(0.58, 0.72, c1));` : ''}
+${kind === WET.over ? `
+// Where the light from there goes in: Snell's law, by Newton's steps.
+vec3 foot = uEye + uWaterN * deepEye;
+vec3 level = wp.xyz - uWaterN * high - foot;
+float away = length(level);
+float up = max(high, 0.002 * uPpm);
+float s = away * deepEye / (deepEye + up * 1.4);
+for (int i = 0; i < 6; i++) {
+  float a = inversesqrt(s * s + deepEye * deepEye);
+  float b = inversesqrt((away - s) * (away - s) + up * up);
+  s -= (1.333 * s * a - (away - s) * b) / (1.333 * deepEye * deepEye * a * a * a + up * up * b * b * b);
+  s = clamp(s, 0.0, away);
+}
+vec3 in_ = foot + level * (s / max(away, 1e-3));
+float after = length(wp.xyz - in_);
+vec3 ray = normalize(in_ - uEye);
+wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.55;
+float cosAir = clamp(up / max(after, 1e-3), 0.0, 1.0);
+vShow = 0.92 * (1.0 - pow(1.0 - cosAir, 3.0));` : ''}
+vWay = length(wp.xyz - uEye) / uPpm;
+vRise = (wp.z - uEye.z) / max(length(wp.xyz - uEye), 1.0);
+vec4 mvPosition = viewMatrix * wp;
+gl_Position = projectionMatrix * mvPosition;
+`;
+
+function wetMaterial(src, kind, planes) {
+  const mat = src.clone();
+  mat.transparent = kind !== WET.direct;
+  mat.premultipliedAlpha = true;
+  mat.side = THREE.DoubleSide;
+  mat.clippingPlanes = planes;
+  mat.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, wetUniforms);
+    shader.vertexShader = `
+uniform vec3 uWaterAt;
+uniform vec3 uWaterN;
+uniform vec3 uEye;
+uniform float uPpm;
+uniform vec4 uShimmer[3];
+varying vec2 vSpot;
+varying float vShow;
+varying float vNet;
+varying float vWay;
+varying float vRise;
+` + shader.vertexShader.replace('#include <project_vertex>', wetProject(kind));
+    shader.fragmentShader = `
+uniform float uTime;
+uniform vec3 uFog;
+uniform vec3 uFogUp;
+varying vec2 vSpot;
+varying float vShow;
+varying float vNet;
+varying float vWay;
+varying float vRise;
+` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+// Under water the light comes from above, in a net of bright lines.
+float top_ = dot(normalize(normal), normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz));
+vec2 n_ = vSpot * 7.0;
+n_ += vec2(sin(n_.y * 0.7 + uTime * 1.3), sin(n_.x * 0.8 - uTime * 1.1)) * 1.3;
+float net_ = pow(1.0 - abs(sin(n_.x * 0.6 + uTime) * cos(n_.y * 0.55 - uTime * 0.8)), 5.0);
+outgoingLight *= ${kind === WET.over ? '0.42' : '0.30 + 0.34 * smoothstep(-0.5, 0.8, top_) + 0.75 * net_ * smoothstep(-0.35, 0.5, top_)'};
+diffuseColor.a = vShow;
+#include <opaque_fragment>`).replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
+gl_FragColor.rgb = mix(mix(uFog, uFogUp, clamp(vRise * 0.5 + 0.5, 0.0, 1.0)), gl_FragColor.rgb, exp(-vec3(0.30, 0.10, 0.085) * vWay));`);
+  };
+  mat.customProgramCacheKey = () => 'board-wet-' + kind;
+  return mat;
+}
+
+/** The three looks of one board from below, made when the eye first dives. */
+function wetGroups(source) {
+  return [[WET.over, gl.water, 0], [WET.mirror, gl.water, 1], [WET.direct, gl.below, 2]].map(([kind, planes, order]) => {
+    const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    group.visible = false;
+    source.children.forEach(child => {
+      const mesh = new THREE.Mesh(child.geometry, wetMaterial(child.material, kind, planes));
+      mesh.matrixAutoUpdate = false;
+      mesh.renderOrder = order;
+      group.add(mesh);
+    });
+    gl.scene.add(group);
+    return { kind, group };
+  });
+}
+
+const BUBBLE_VERTEX = `
+attribute float aSize;
+attribute float aAlpha;
+uniform float uPx;
+uniform float uPpm;
+varying float vAlpha;
+varying float vOwn;
+varying float vWay;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  float way = max(1.0, -mv.z);
+  float px = aSize * uPx / way;
+  gl_PointSize = clamp(px, 1.0, 120.0);
+  vWay = way / uPpm;
+  // Never a white sheet right on the lens.
+  vAlpha = aAlpha * clamp(px, 0.3, 1.0) * smoothstep(0.35, 1.5, vWay);
+  vOwn = fract(aSize * 971.0);
+}`;
+const BUBBLE_FRAGMENT = `
+uniform vec3 uFogUp;
+varying float vAlpha;
+varying float vOwn;
+varying float vWay;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float lump(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
+}
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(c, c);
+  if (r > 1.0) discard;
+  float l = lump(gl_PointCoord * 5.0 + vOwn * 40.0) * 0.6 + lump(gl_PointCoord * 11.0 + vOwn * 70.0) * 0.4;
+  float a = vAlpha * smoothstep(0.0, 0.55, l + 0.35 - r * 0.9);
+  if (a < 0.01) discard;
+  vec3 col = mix(vec3(0.66, 0.86, 0.90), vec3(1.0), clamp(0.35 - 0.35 * c.y + 0.6 * l, 0.0, 1.0));
+  col = mix(uFogUp, col, exp(-0.075 * vWay));
+  gl_FragColor = vec4(col * a, a);
+}`;
+let bubbleFx = null;
+function setupBubbles() {
+  const geo = new THREE.BufferGeometry();
+  const attr = (name, size) => {
+    const a = new THREE.BufferAttribute(new Float32Array(BUBBLES_MAX * size), size);
+    a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, a);
+    return a;
+  };
+  const pos = attr('position', 3);
+  const size = attr('aSize', 1);
+  const alpha = attr('aAlpha', 1);
+  const uniforms = { uPx: { value: 1 }, uPpm: sunkUniforms.uPpm, uFogUp: wetUniforms.uFogUp };
+  const points = new THREE.Points(geo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms,
+    vertexShader: BUBBLE_VERTEX, fragmentShader: BUBBLE_FRAGMENT
+  }));
+  points.frustumCulled = false;
+  points.matrixAutoUpdate = false;
+  points.renderOrder = 3;
+  points.visible = false;
+  gl.scene.add(points);
+  return { points, pos, size, alpha, uniforms, out: { pos: pos.array, size: size.array, alpha: alpha.array } };
+}
+
+/** The bubbles round `pose`, in scene units. `under.bubbles(out)` fills them in metres from the board. */
+function syncBubbles(pose, ppm) {
+  if (!bubbleFx) bubbleFx = setupBubbles();
+  const fx = bubbleFx;
+  const n = pose.under.bubbles ? pose.under.bubbles(fx.out) : 0;
+  const { pos, size } = fx.out;
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = pose.x + pos[i * 3] * ppm;
+    pos[i * 3 + 1] = -(pose.y + pos[i * 3 + 1] * ppm);
+    pos[i * 3 + 2] *= ppm;
+    size[i] *= ppm;
+  }
+  for (const a of [fx.pos, fx.size, fx.alpha]) {
+    a.clearUpdateRanges();
+    a.addUpdateRange(0, n * a.itemSize);
+    a.needsUpdate = n > 0;
+  }
+  fx.points.geometry.setDrawRange(0, n);
+  return n;
 }
 
 function mirrorGroup(source, below) {
@@ -738,6 +941,7 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
 }
 
 const ORIGIN = new THREE.Vector3();
+const WET_PIXELS = 1.1e6;
 
 // `pose.water` { n, at } is any plane, its point in metres from the board's
 // place. Without one, `tilt` is the slope of the water there.
@@ -899,7 +1103,8 @@ function screenBox(cam, pose, ppm) {
     }
   }
   if (!(maxD > 1)) return null;
-  if (behind) {
+  // Bent light and bubbles go anywhere in the picture.
+  if (behind || pose.under) {
     minX = 0;
     minY = 0;
     maxX = cam.viewW;
@@ -913,10 +1118,51 @@ function screenBox(cam, pose, ppm) {
   return { x0, y0, bw: x1 - x0, bh: y1 - y0, minD, maxD };
 }
 
+// Which groups show for this board, and where. Under water none of the usual.
+function dressWet(cam, pose, ppm) {
+  const key = pose.ghost ? 'ghostWet' : 'wet';
+  if (!craft[key]) craft[key] = wetGroups(pose.ghost ? craft.ghost : craft.root);
+  const N = waterUniforms.uWaterN.value;
+  const A = waterUniforms.uWaterAt.value;
+  // On a wave the board's own piece of water can lie on the wrong side of the
+  // eye. Then the surface is taken a little over the eye instead.
+  const high = (cam.eyeX - A.x) * N.x + (-cam.eyeY - A.y) * N.y + (cam.eyeZ - A.z) * N.z;
+  const least = 0.12 * ppm;
+  if (high > -least) {
+    A.addScaledVector(N, high + least);
+    gl.water[0].setFromNormalAndCoplanarPoint(N, A);
+    gl.below[0].copy(gl.water[0]).negate();
+  }
+  wetUniforms.uFog.value.set(...pose.under.fog[0]);
+  wetUniforms.uFogUp.value.set(...pose.under.fog[1]);
+  for (const { kind, group } of craft[key]) {
+    group.visible = true;
+    place(group, pose, ppm, kind === WET.mirror);
+  }
+  const n = syncBubbles(pose, ppm);
+  bubbleFx.points.visible = n > 0;
+}
+
+/** Build what the first dive needs, ahead of it. */
+export function warmUnder() {
+  if (!gl || !craft || craft.wet) return;
+  craft.wet = wetGroups(craft.root);
+  if (!bubbleFx) bubbleFx = setupBubbles();
+  craft.wet.forEach(g => { g.group.visible = true; });
+  bubbleFx.points.visible = true;
+  gl.renderer.compile(gl.scene, gl.camera);
+  undressWet();
+}
+
+function undressWet() {
+  for (const g of [...(craft.wet || []), ...(craft.ghostWet || [])]) g.group.visible = false;
+  if (bubbleFx) bubbleFx.points.visible = false;
+}
+
 function renderJob(cam, job, ppm) {
   const { renderer } = gl;
   const { box, pose, vw, vh } = job;
-  const near = box.minD > 2 ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
+  const near = box.minD > 2 && !pose.under ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
   const far = Math.max(near * 4, box.maxD * 1.15 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
@@ -924,18 +1170,21 @@ function renderJob(cam, job, ppm) {
   const clear = pose.clear || 0;
   waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
   waterUniforms.uClear.value = clear;
-  if (clear > 0) {
+  const wet = !!pose.under;
+  if (clear > 0 || wet) {
     sunkUniforms.uPpm.value = ppm;
     sunkUniforms.uTime.value = (performance.now() / 1000) % 1000;
     plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, performance.now() / 1000);
-    place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
+    if (!wet) place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
   }
-  craft.sunk.visible = clear > 0 && !ghost;
-  craft.ghostSunk.visible = clear > 0 && ghost;
-  craft.root.visible = !ghost;
-  craft.ghost.visible = ghost;
-  craft.reflect.visible = !ghost;
-  craft.ghostReflect.visible = ghost;
+  craft.sunk.visible = !wet && clear > 0 && !ghost;
+  craft.ghostSunk.visible = !wet && clear > 0 && ghost;
+  craft.root.visible = !wet && !ghost;
+  craft.ghost.visible = !wet && ghost;
+  craft.reflect.visible = !wet && !ghost;
+  craft.ghostReflect.visible = !wet && ghost;
+  undressWet();
+  if (wet) dressWet(cam, pose, ppm);
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
   place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
   const pink = !!ghost;
@@ -947,6 +1196,7 @@ function renderJob(cam, job, ppm) {
     fx.drops.material.uniforms.uPx.value = px;
     fx.streaks.material.uniforms.uPx.value = px;
   }
+  if (bubbleFx) bubbleFx.uniforms.uPx.value = cam.f * vh / box.bh;
   const glY = gl.bufH - job.sy - vh;
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);
@@ -960,7 +1210,8 @@ function renderJob(cam, job, ppm) {
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
  * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
- * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows. Returns false until the
+ * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
+ * `under` { fog: [dark, light], bubbles(out) } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {
@@ -980,7 +1231,8 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   let width = 0;
   for (const job of jobs) {
     const area = job.box.bw * job.box.bh;
-    const ss = area < 50000 ? 2 : 1;
+    // Under water all is soft, and the box is the whole screen: fewer pixels do.
+    const ss = job.pose.under ? Math.min(1, Math.sqrt(WET_PIXELS / area)) : area < 50000 ? 2 : 1;
     job.vw = Math.min(maxSide, Math.ceil(job.box.bw * ss));
     job.vh = Math.min(maxSide, Math.ceil(job.box.bh * ss));
     width = Math.max(width, job.vw);
@@ -1023,6 +1275,7 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   craft.ghostReflect.visible = false;
   craft.sunk.visible = false;
   craft.ghostSunk.visible = false;
+  undressWet();
   setCloudVisible(sprayFx, false);
   setCloudVisible(ghostSprayFx, false);
 

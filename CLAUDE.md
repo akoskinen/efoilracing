@@ -219,7 +219,7 @@ Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in 
 - **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
 - Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The meter shows the speed over the ground (`rideKmh`).
 - Spray on a wave is thrown from the leaning, moving water (`sprayOnWave` in `engine.js`, `wave` in `chaseSpray.js`), never over a level plane, or it flies off sideways.
-- The camera stays inside the open tube and turns its eye to keep the board in the picture (`stepGaze`, `wantEyePush` in `engine.js`).
+- The camera turns its eye to keep the board in the picture (`stepGaze` in `engine.js`). It is no longer pushed out of the wall: it may go into the water, see "soft white water and the view from under water".
 
 ## Just landed: one true scale (waiting for Antti's check in Safari and on the iPhone)
 
@@ -292,6 +292,15 @@ Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with 
 - **Never store these laps or copy them to our own board** (`cloud.js`). They are asked for again each time the board opens or one is raced. Show the rider's name exactly as given.
 - The GPS is cleaned as a lap loads (`ghostFromFrames`): a clock that slips back, and strays from a second track.
 - Antti chose **sim.efoil.racing** as the sim's own address (24 December 2026). It is not set up yet. Sign-in and challenges come after that move.
+
+## Just landed: soft white water and the view from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/underwater`, 25 December 2026. Details are in the roadmap under "Milestone: under water".
+
+- A wave lower than about half a metre no longer moves the board much, and one over 2.4 m carries it as before. White water gives way: on the foil it passes under the board while it is lower than the deck, and a hull in it sinks in, rolls and wallows (`cushion` in `waveRide.js`, numbers in `WAVE_TUNING`).
+- On a breaking wave the camera goes into the water when that is where it is. Do not bring back a push that keeps it out (Antti: "instead of fighting it, I think we should embrace it"). Anywhere else, the right stick up or a swipe up takes it down through the surface (`stepDive` in `engine.js`).
+- `underwater.js` draws it: Snell's window, the mirror outside it, sun shafts, the wave from inside, and both pictures at once while the lens is half in. `bubbles.js` lays the air from the wing tips and the mast. The board from below is in `chaseBoard3d.js` (`pose.under`).
+- Anything new drawn on the game canvas must be skipped while `underWater()`, or it floats over the picture.
 
 ## Next: commentary
 
