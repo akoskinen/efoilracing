@@ -61,6 +61,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
+| `realLaps.js` | Real laps from the eFoil Racing app: finding the course, fetching, cleaning the GPS |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
@@ -230,6 +231,23 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Dark line on the crest.** Two causes. The lip's rows, folded up on the crest before it throws, let no light through (`glow` fixes it). And the crest was drawn as thin water with the sky behind it even when looked down on, which showed dark water; that now fades out as the view tips down, until the wave throws.
 - **Jumping white patches.** They are the wind: ruffled water catches the light, smooth water does not. Their offset was borrowed from a ripple layer that wraps every 61 m, scaled down, so they jumped at each wrap and slid a little with every camera move. `gustOffset` gives them their own. Measured with the clock stopped, the picture now changes evenly from step to step, moving and zooming.
 - **Flickering spray at the beach.** Each drop's place in its life is the running time divided by its life, and the life went by the wave's height, which dies down over the last metres. Dividing a large time by a shrinking number ran through hundreds of lives in seconds. It goes by the wave's full height now (`u_surfFull`), as do the lip's foam strings, and the spray thins out as the wave lies down. Measured frame by frame on a 30 m wave, the change in the spray used to rise from 4 to 9 there and now stays about level.
+
+## Milestone: real laps from the app (24 December 2026, waiting for Antti's check)
+
+Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.nl/api/sim/v1`. `GET /layouts` gives the official courses, `GET /layouts/{code}/laps` their approved real laps, `GET /laps/{ref}` one lap as a ghost. No login or key.
+
+- **Piet's rules.** Never store what is read and never copy it to our board; ask again each time, uncached, so a withdrawn lap is gone. Show the name exactly as given. Never show a real lap as a sim lap or the other way round. At most 240 requests a minute from one address (opening the board makes up to 12).
+- **Finding the course.** A layout has its own metres from buoy 1. `matchLayout` turns and shifts it onto our course by the buoys (within 1 m) and checks that our start line lies on the official one. Which side each buoy is passed is not compared: the Speedtrack copies differ in that, which is also why Martinchel has its own leaderboard. The four Official Speedtrack courses fit within 3 cm.
+- **Cleaning the GPS.** In 7 of the first 8 laps the receiver's clock steps back 0.04 to 0.08 s now and then while the positions run on, and one lap (26.475) has a second track woven in, about 2.7 m off. `ghostFromFrames` evens the clock by the distance and the measured speed, drops the strays, and averages over 0.1 s. The first and last frame and the official time stay exact. The ghost's speed then agrees with the measured one within about 7% (18% for one moment in one lap).
+- Lean and ride height come from `ghostPose.js`, as for any GPS ghost.
+- The list has no distance or top speed, so the rides of the ten fastest laps are looked up for those columns and dropped when the board closes.
+
+**Next, in this order:** the move to sim.efoil.racing; then sign-in, sending sim laps and showing challenges (Piet's note "eFoil Racing Simulator sign-in and challenges"). Before that:
+
+- Piet's server allows sign-in only from akoskinen.github.io and localhost, so sim.efoil.racing has to be added.
+- The sim does not check that every buoy was rounded; his server does, and refuses the lap.
+- The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
+- Marti's Track is our Race Days 2026 course (buoys within 8 cm), but the server has every buoy side the wrong way round. Our side names the side the rider passes on; his names where the buoy is, so `right` here is `left` there.
 
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 
@@ -411,7 +429,13 @@ Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, wi
 
 **Layout.** `body.phone` (coarse pointer, short side under 600 px): time and gap top left, speed and height gauge top right, everything else hidden while riding, 1.5 s after the last touch of a link. The links are behind Menu, without their key letters, and the leaderboard is there too (it only had the B key). Tablets keep the big layout.
 
-**Controls.** `touchDrive.js`: the left half is a stick centred where the thumb lands (54 px to a full lean, and it follows past the end so a switch answers at once); the right half is a trigger, full on landing, off 96 px further down. Letting go slows the board, as on the pad; before, touch coasted. Two fingers in the middle still pinch the zoom.
+**Controls.** One thumb since 25 December 2026, from Antti's own mockup; the two-thumb stick and trigger are in the history of `cursor/throttle-slider`.
+
+- `touchDrive.js`: the control has a fixed place, so each spot always means the same. Up is power (132 px from none to full, and anything higher is still full, because a thumb swings in an arc). Sideways is lean: 8 px to each side are straight ahead, 90 px (the big arrows) are 55°, and past 118 px, between the big and the small arrows, is the rail turn, until the thumb is back inside 106 px. Lifting the thumb drops both.
+- `driveLayout`: upright in the middle at the bottom, sideways in the middle of the right half. A tablet has it at the bottom right within a thumb's reach, in both directions. A thumb has to land on the control to take it. All other fingers are the camera's, and a camera finger that wanders onto the control stays the camera's.
+- `touchView.js` and `stepTouchCamera`: one finger swipes round the board and up or down, two swipe and pinch at once, and a double tap glides back to the camera that goes by speed. They move the same pose as the gamepad's right stick (`moveChase`), eased over 0.07 s. The picture follows the finger, as on the globe. Zooming out past 120 m goes on to race zoom, 1 km, 5 km and the World Map, one stop a pinch.
+- The numbers show only under a thumb. In a rail turn the circle and the small arrow turn blue, and `haptics.js` buzzes once on Android. An iPhone has no call for that; the hidden-switch workaround it tries reportedly died with iOS 26.5, so expect silence there. A native app round the page could do it.
+- All of it is hidden on a desktop, once a gamepad is connected (then every finger is the camera's), and in a replay.
 
 ## Milestone: one camera, board at real size
 

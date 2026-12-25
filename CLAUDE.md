@@ -18,6 +18,8 @@ On 16 December 2026 Antti published the next stack to `main`: shared tracks, one
 
 On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. Then `cursor/swell-sets` (the Swell slider, sets, the wave's live height) and `cursor/speed-lens` (the lens that opens with speed). The sections below still say what he has not checked on the iPhone or with a pad.
 
+On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
+
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
 Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
@@ -161,7 +163,7 @@ Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: t
 - Speed: the droplet rings are GPU points in the ground renderer (`chaseRings.js`), not canvas arcs. Shader variables are looked up once (`glLocations.js`); do not call `gl.getUniformLocation` in a frame. Touch devices do not read the wave sim back; the board's reflection gets plain ripples there (`setReflectionRipple`). `viewCamera()` returns one shared camera a frame, so never write to it.
 - Lens: `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
 - Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
-- Controls on every touch screen: the left thumb is a stick that starts where it lands, the right thumb a trigger, full on landing and less sliding down (`touchDrive.js`). They feed `racingPad()` as a gamepad would.
+- Controls on every touch screen are one thumb (Antti, 25 December 2026): up is power, sideways is lean, past the big arrows is the rail turn, and lifting it lets go of both (`touchDrive.js`). The control never moves: bottom middle upright, the middle of the right half sideways. Every other finger is the camera's: swipe, pinch, double tap to reset (`touchView.js`). The thumb feeds `racingPad()` as a gamepad would. A buzz where the browser can (`haptics.js`, not on current iPhones). Hidden on a desktop and with a gamepad connected.
 
 ## Just landed: Menton as a real town (waiting for Antti's check in Safari and on the iPhone)
 
@@ -281,6 +283,15 @@ Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed mut
 - In chase the lens is the usual one up to 35 km/h and opens smoothly to its widest at 60 (`SPEED_LENS` in `chaseCam.js`). The camera moves in as it opens, so the board stays as big. Race zoom and the overviews keep the usual lens, and a first-person eye stays put while its lens opens.
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
+
+## Just landed: real laps from the app (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with the eFoil Racing app, whose server Piet runs. Details, Piet's rules and the next steps are in the roadmap under "Milestone: real laps from the app".
+
+- On the Official Speedtrack courses the leaderboard lists the app's real laps as "On water", and **Race** puts one on the water as the pink ghost. `realLaps.js` fetches them.
+- **Never store these laps or copy them to our own board** (`cloud.js`). They are asked for again each time the board opens or one is raced. Show the rider's name exactly as given.
+- The GPS is cleaned as a lap loads (`ghostFromFrames`): a clock that slips back, and strays from a second track.
+- Antti chose **sim.efoil.racing** as the sim's own address (24 December 2026). It is not set up yet. Sign-in and challenges come after that move.
 
 ## Next: commentary
 

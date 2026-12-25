@@ -1259,67 +1259,77 @@
 	  }
 	  #atlasLayoutsBtn { left: 12px; bottom: 16px; }
 	}
-	/* Thumbs on glass: a stick at the left, a trigger at the right. They sit
-	   faintly in the corners and jump under the thumb that lands. */
+	/* One thumb on glass: the arrows stay put, the circle follows the thumb. */
 	#touchControls {
-	  --knob: 46px;
-	  --travel: 54px;
 	  position: fixed;
-	  inset: 0;
+	  left: var(--x, 50vw);
+	  top: var(--y, 90vh);
+	  width: 0;
+	  height: 0;
 	  z-index: 5;
 	  pointer-events: none;
 	  opacity: 0;
 	  transition: opacity 0.4s ease;
+	  color: #fff;
+	  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
 	}
 	#touchControls.on { opacity: 1; }
-	#touchSteer, #touchGas {
+	#touchControls svg {
 	  position: absolute;
-	  width: 0;
-	  height: 0;
-	  opacity: 0.45;
-	  transition: opacity 0.2s ease;
+	  top: -14px;
+	  width: 16px;
+	  height: 28px;
+	  margin-left: -8px;
+	  overflow: visible;
+	  fill: none;
+	  stroke: #fff;
+	  stroke-width: 2;
+	  opacity: 0.6;
+	  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+	  transition: opacity 0.2s ease, stroke 0.1s linear;
 	}
-	#touchSteer.held, #touchGas.held { opacity: 0.9; }
-	#touchSteer {
-	  left: calc(max(20px, env(safe-area-inset-left, 0px)) + var(--travel) + var(--knob) / 2);
-	  bottom: calc(max(34px, env(safe-area-inset-bottom, 0px)) + var(--knob) / 2);
+	#touchControls.held svg { opacity: 1; }
+	#touchControls .l { left: calc(var(--lean) * -1); }
+	#touchControls .r { left: var(--lean); }
+	#touchControls .ll { left: calc(var(--rail) * -1); }
+	#touchControls .rr { left: var(--rail); }
+	#touchControls .ll, #touchControls .rr { transform: scale(0.52); }
+	#touchControls.rail-left .ll, #touchControls.rail-right .rr { stroke: #7fd4ff; transform: scale(0.8); }
+	#touchDot {
+	  position: absolute;
+	  opacity: 0.6;
+	  transition: transform 0.25s ease-out, opacity 0.2s ease;
 	}
-	#touchGas {
-	  --reach: 96px;
-	  right: calc(max(20px, env(safe-area-inset-right, 0px)) + var(--knob) / 2);
-	  bottom: calc(max(34px, env(safe-area-inset-bottom, 0px)) + var(--knob) / 2 + var(--reach));
-	}
-	/* The track, round the point the knob starts from. */
-	#touchSteer::before, #touchGas::before {
+	#touchControls.held #touchDot { opacity: 1; transition: opacity 0.2s ease; }
+	#touchDot::before {
 	  content: '';
-	  position: absolute;
-	  box-sizing: border-box;
-	  border: 1.5px solid rgba(255, 255, 255, 0.55);
-	  border-radius: 40px;
-	  background: rgba(6, 14, 20, 0.16);
-	}
-	#touchSteer::before {
-	  left: calc(var(--travel) * -1 - var(--knob) / 2);
-	  top: calc(var(--knob) / -2);
-	  width: calc(var(--travel) * 2 + var(--knob));
-	  height: var(--knob);
-	}
-	#touchGas::before {
-	  left: calc(var(--knob) / -2);
-	  top: calc(var(--knob) / -2);
-	  width: var(--knob);
-	  height: calc(var(--reach) + var(--knob));
-	}
-	#touchControls i {
 	  position: absolute;
 	  left: -17px;
 	  top: -17px;
 	  width: 34px;
 	  height: 34px;
+	  box-sizing: border-box;
+	  border: 1.5px solid #fff;
 	  border-radius: 50%;
-	  background: rgba(255, 255, 255, 0.85);
+	  box-shadow: 0 0 4px rgba(0, 0, 0, 0.35);
 	}
-	#touchGas.held i { background: #7fd4ff; }
+	#touchControls.rail-left #touchDot::before, #touchControls.rail-right #touchDot::before {
+	  border-color: #7fd4ff;
+	  background: rgba(127, 212, 255, 0.35);
+	}
+	#touchDot span {
+	  position: absolute;
+	  left: -40px;
+	  bottom: 48px;
+	  width: 80px;
+	  text-align: center;
+	  line-height: 1.3;
+	  opacity: 0;
+	  transition: opacity 0.2s ease;
+	}
+	#touchControls.held #touchDot span { opacity: 1; }
+	#touchLean { display: block; font-size: 14px; }
+	#touchPower { display: block; font-size: 16px; font-weight: 600; }
 
 	#rideGuide .thumbs { display: none; }
 	@media (pointer: coarse) {
@@ -1448,8 +1458,6 @@
 	body.phone #viewChrome.menu-open .viewChromeRow button::after,
 	body.phone #menuBtn::after { display: none; }
 	body.phone #ghostTimeline { top: auto; bottom: max(20px, env(safe-area-inset-bottom, 0px)); }
-	body.phone #touchSteer { bottom: calc(max(70px, env(safe-area-inset-bottom, 0px) + 44px) + var(--knob) / 2); }
-	body.phone #touchGas { bottom: calc(max(70px, env(safe-area-inset-bottom, 0px) + 44px) + var(--knob) / 2 + var(--reach)); }
 	body.phone #replayBadge { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: var(--left); min-height: 44px; }
 	body.phone #geoAttribution {
 	  left: var(--left);
@@ -1467,9 +1475,6 @@
 	    grid-template-columns: 1fr 1fr;
 	  }
 	  body.phone #viewChrome.menu-open .chromeGroup:not([hidden]) { display: block; }
-	  body.phone #touchControls { --knob: 42px; }
-	  body.phone #touchSteer { bottom: calc(max(24px, env(safe-area-inset-bottom, 0px)) + var(--knob) / 2); }
-	  body.phone #touchGas { bottom: calc(max(24px, env(safe-area-inset-bottom, 0px)) + var(--knob) / 2 + var(--reach)); }
 	  body.phone #lapList { max-height: 84px; }
 	}
   </style>
@@ -1563,8 +1568,11 @@
   </div>
   <button type="button" id="replayBadge" hidden aria-label="Leave the replay and ride (R)"><i aria-hidden="true"></i><b>Replay</b><span id="replayBadgeWho"></span><span class="dim">R to ride</span></button>
   <div id="touchControls" aria-hidden="true">
-	<div id="touchSteer"><i></i></div>
-	<div id="touchGas"><i></i></div>
+	<svg class="ll" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
+	<svg class="l" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
+	<svg class="r" viewBox="0 0 16 28"><path d="m1 1 13 13L1 27"/></svg>
+	<svg class="rr" viewBox="0 0 16 28"><path d="m1 1 13 13L1 27"/></svg>
+	<div id="touchDot"><span><i id="touchLean" style="font-style:normal">0°</i><b id="touchPower">0%</b></span></div>
   </div>
   <div id="viewChrome">
 	<button type="button" id="menuBtn" aria-expanded="false" aria-controls="viewChrome">Menu</button>
@@ -1651,8 +1659,8 @@
 	<div class="controls">
 	  <h2>Ride controls</h2>
 	  <div class="thumbs">
-		<p><strong>Left thumb</strong> Slide sideways to steer</p>
-		<p><strong>Right thumb</strong> Hold for full power, slide down for less</p>
+		<p><strong>One thumb</strong> Slide up for power, sideways to lean. The outer arrows are a rail turn. Let go to slow down</p>
+		<p><strong>Other fingers</strong> Swipe to look around, pinch to zoom, double tap to reset the view</p>
 	  </div>
 	  <div class="bindings">
 		<span><kbd>←</kbd> or <kbd>J</kbd> Steer left</span>
