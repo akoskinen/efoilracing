@@ -37,7 +37,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `engine.js` | Physics, the Z camera cycle, the globe session (`atlas`), gamepad, wakes, when spray is drawn |
 | `globe.js` | The unit-sphere earth, drag, coast, zoom-about-cursor, which satellite tiles to ask for |
 | `chaseCam.js` | Chase camera distances and the first-person pose |
-| `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
+| `chaseBoard3d.js` | The Lift5 Laird 5'2 mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
 | `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, the sets, and where they are |
@@ -412,6 +412,8 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 
 **The foil and its propeller** (25 December 2026)
 
+- The board is Antti's own, the Lift5 Laird 5'2 (25 December 2026): 1.575 m long, 59 cm wide, the mast 40 cm from the tail. `tools/lairdShape.mjs` has its outline, thickness, hull panels and pad, measured in Antti's straight-on product picture, and `tools/lairdArt.mjs` makes its skin from the same picture with the painted light taken out. Only the foil is left of the scanned Lift X. The game draws the model's +X to starboard, which mirrors a glTF, so the scan's logos read backwards until `fixFoil.mjs` turned it over. Keep new parts in that sense: +X is starboard.
+- New laps are saved as ridden on a "Lift5 Laird 5'2" (`SIM_BOARD`). Older laps keep "Lift X".
 - `tools/fixFoil.mjs` makes `assets/board/efoil.glb` from the scan (the file in commit `774b00b`; the top of the script has the commands). The front wing goes 8.2 cm forward, so its leading edge is about 2 cm ahead of the fuselage's end, which lies inside the wing. The scan's rough propeller and motor end go, and new ones are built, as the parts `hub`, `bladeA` and `bladeB`.
 - The shape comes from two product pictures Antti sent (open and folded, 25 December 2026), compared from the same camera angle: wide oval blades, 12 cm across, in a fork behind a bullet-shaped hub, folding back against each other. The twist in the pictures says it turns counterclockwise seen from behind. The measures are in `propeller.js` (`PROP`, `CHORD`, `bladeSet`), and both the script and the blur use them.
 - The revs come from the motor model of the hum, 5000 a minute flat out: 17 cm of way per turn at 50 km/h, with blades set for 17.5. Without power the blades fold and stop. A ghost's power is guessed from its speed.

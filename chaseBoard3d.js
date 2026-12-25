@@ -1,10 +1,11 @@
 ////////////////////////////////////////////////////////////
-// chaseBoard3d.js — the Lift X efoil, drawn in chase view.
+// chaseBoard3d.js — the Lift5 Laird 5'2 efoil, drawn in chase view.
 //
-// assets/board/efoil.glb is baked so its origin is the wing under the mast,
-// +Z is the nose, +Y is up. It was authored at twice life size, so one
-// model unit is half a metre: MODEL_M scales it to a real 1.60 × 0.60 m
-// deck, 85 cm from its underside to the wing, and a 45 cm front wing. The part below the water is clipped. A second copy, mirrored
+// assets/board/efoil.glb is made by tools/fixFoil.mjs. Its origin is the wing under
+// the mast, +Z is the nose, +Y is up and +X is starboard. One model unit is
+// half a metre: MODEL_M scales it to a real 1.575 × 0.59 m board, 85 cm
+// from its underside to the wing, and a 45 cm front wing.
+// The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
 // stay under. It is drawn as a solid, so it shows the side a camera under

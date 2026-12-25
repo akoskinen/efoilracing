@@ -7225,7 +7225,7 @@ function checkGateCrossing(oldPos, newPos) {
 
 // --- Collision Detection with Buoys ---
 // Turn buoys use the inflatable's real hull against the board and the mast,
-// in every camera view. The deck is the 3.20 m × 1.20 m chase board, sampled
+// in every camera view. The deck is the board at its real size, sampled
 // on its outline and through the middle, at the height a lean gives it.
 const BOARD_HIT_ALONG = 7;
 const BOARD_HIT_ACROSS = 3;
@@ -8118,7 +8118,7 @@ const MAST_CHORD_M = 0.12;
 const MAST_THICK_M = 0.02;
 // `pos` is the wing, so the board turns about it. The deck's middle sits
 // this far ahead of that pivot.
-const DECK_AHEAD_OF_MAST_M = 0.444;
+const DECK_AHEAD_OF_MAST_M = 0.384;
 function boardAheadOfMastM() {
   return DECK_AHEAD_OF_MAST_M;
 }
@@ -8837,8 +8837,8 @@ const BOARD_OUTLINE = (() => {
 const BOARD_NOSE = 13;
 const BOARD_TAIL = -12.35;
 const BOARD_HALF_BEAM = 4.55;
-// The deck is 1.60 m × 0.60 m, drawn at that size in every view.
-const BOARD_LENGTH_M = 1.6;
+// The Laird 5'2 is 1.575 m × 0.59 m, drawn at that size in every view.
+const BOARD_LENGTH_M = 1.575;
 const BOARD_BEAM_M = BOARD_HALF_BEAM_REAL_M * 2;
 
 // Lay the outline on the water. `liftM` is height above the water, `rollRad` leans the

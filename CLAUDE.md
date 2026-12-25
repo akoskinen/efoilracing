@@ -303,6 +303,10 @@ Branch `cursor/underwater`, 25 December 2026. Details are in the roadmap under "
 - The folding propeller opens, spins and blurs with the motor, 5000 rpm flat out (`propeller.js`), and leaves a spiral of bubbles. Its shape is from Antti's product pictures and it turns counterclockwise seen from behind. Its parts, and the front wing's place, come from `tools/fixFoil.mjs`, which makes `efoil.glb` from the scan. The wing's leading edge is the foremost edge: no fuselage tip ahead of it (Antti).
 - Anything new drawn on the game canvas must be skipped while `underWater()`, or it floats over the picture.
 
+## Just landed: the Lift5 Laird 5'2 (waiting for Antti's check in Safari and on the iPhone)
+
+Same branch, `cursor/underwater`, 25 December 2026. The board is Antti's own, a Lift5 Laird 5'2, built from product pictures by `tools/fixFoil.mjs` (shape in `lairdShape.mjs`, skin from `lairdArt.mjs`). Never edit `efoil.glb` by hand. In the model +X is starboard, so a scan or a normal glTF must be turned over first, or its logos read backwards. Its length and place over the mast are also in `engine.js` (`BOARD_LENGTH_M`, `DECK_AHEAD_OF_MAST_M`) and in `HULL_SLICES` in `rideHeight.js`: change them together.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

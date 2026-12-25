@@ -370,10 +370,10 @@ export const HULL_TUNING = {
 };
 
 // Slices of the hull: metres ahead of the wing, and the half beam there as a
-// share of the widest. The board is 1.6 m, its middle 0.444 m ahead.
-const HULL_SLICE_M = 0.23;
+// share of the widest. The Laird 5'2 is 1.575 m, its middle 0.384 m ahead.
+const HULL_SLICE_M = 0.225;
 const HULL_SLICES = [
-  [1.13, 0.5], [0.9, 0.85], [0.67, 1], [0.44, 1], [0.21, 1], [-0.02, 0.9], [-0.25, 0.7]
+  [1.06, 0.59], [0.835, 0.875], [0.61, 0.98], [0.385, 1], [0.16, 0.945], [-0.065, 0.82], [-0.29, 0.555]
 ];
 
 /**

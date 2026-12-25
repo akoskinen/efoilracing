@@ -80,12 +80,26 @@ test('its bubbles wind round its way, a blade\'s length out, and stay under wate
   assert.ok(near > 200 && ring / near > 0.9, `${ring} of ${near}`);
 });
 
+test('the board is a Laird 5\'2: its size, and its middle ahead of the mast', () => {
+  const file = fs.readFileSync(new URL('./assets/board/efoil.glb', import.meta.url));
+  const json = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)));
+  const deck = json.meshes[0].primitives.find(p => p.extras.part === 'deck');
+  const { min, max } = json.accessors[deck.attributes.POSITION];
+  // Model units are half a metre. engine.js has the same length and place.
+  const engine = fs.readFileSync(new URL('./engine.js', import.meta.url), 'utf8');
+  const said = name => Number(engine.match(new RegExp(`const ${name} = ([\\d.]+)`))[1]);
+  assert.ok(Math.abs((max[2] - min[2]) / 2 - said('BOARD_LENGTH_M')) < 0.01);
+  assert.ok(Math.abs((max[2] + min[2]) / 4 - said('DECK_AHEAD_OF_MAST_M')) < 0.01);
+  assert.ok(Math.abs((max[0] - min[0]) / 2 - 0.593) < 0.01, 'about 59 cm wide');
+  assert.ok(Math.abs(max[0] + min[0]) < 1e-3, 'alike on both sides');
+});
+
 test('the board model has the propeller\'s parts, and the wing is its foremost edge', () => {
   const file = fs.readFileSync(new URL('./assets/board/efoil.glb', import.meta.url));
   const len = file.readUInt32LE(12);
   const json = JSON.parse(file.subarray(20, 20 + len));
   const prims = json.meshes[0].primitives;
-  assert.deepEqual(prims.map(p => p.extras.part), ['body', 'hub', 'bladeA', 'bladeB']);
+  assert.deepEqual(prims.map(p => p.extras.part), ['body', 'hub', 'bladeA', 'bladeB', 'deck']);
   const a = json.accessors[prims[0].attributes.POSITION];
   const at = 28 + len + json.bufferViews[a.bufferView].byteOffset;
   let front = [0, 0, -9];

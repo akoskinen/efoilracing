@@ -96,7 +96,7 @@ npx wrangler d1 execute efoil-racing --remote --file=schema.sql
 npx wrangler deploy
 ```
 
-A lap recorded in the sim is posted as a simulator lap on a Lift Foils Lift X. On-water laps are the same record with `kind: "real"` and the board that was ridden. Week starts on Monday, and Season is the calendar year, both in the rider's local time. If the cloud cannot be reached, the board shows the laps saved on this device.
+A lap recorded in the sim is posted as a simulator lap on a Lift Foils Lift5 Laird 5'2. On-water laps are the same record with `kind: "real"` and the board that was ridden. Week starts on Monday, and Season is the calendar year, both in the rider's local time. If the cloud cannot be reached, the board shows the laps saved on this device.
 
 A browser can point at a different worker with `localStorage.setItem('efoil_cloud_url', 'https://...')`. The write token stays out of the site. A browser that should be allowed to upload a course sets `localStorage.setItem('efoil_cloud_token', '<the WRITE_TOKEN>')`.
 

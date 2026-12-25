@@ -11,7 +11,9 @@ import { cleanCountry } from './countries.js';
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
 export const SIM_BRAND = 'Lift Foils';
-export const SIM_BOARD = 'Lift X';
+export const SIM_BOARD = "Lift5 Laird 5'2";
+// What the sim rode until 25 December 2026. Old laps may not say.
+const OLD_SIM_BOARD = 'Lift X';
 
 /** Fastest recorded frame of a ghost, in km/h; 0 without speeds. */
 export function ghostTopKmh(frames) {
@@ -81,7 +83,7 @@ export function normalizeLap(raw) {
     date,
     kind: raw.kind === 'real' ? 'real' : 'sim',
     brand: String(raw.brand || SIM_BRAND).slice(0, 40),
-    board: String(raw.board || SIM_BOARD).slice(0, 40),
+    board: String(raw.board || OLD_SIM_BOARD).slice(0, 40),
     riderName: String(raw.riderName || raw.rider_name || ''),
     // Older laps carry no top speed; a stored ghost still knows it.
     topKmh: Number(raw.topKmh ?? raw.top_kmh) || ghostTopKmh(ghost),

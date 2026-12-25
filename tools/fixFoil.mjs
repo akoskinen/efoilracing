@@ -1,19 +1,29 @@
 ////////////////////////////////////////////////////////////
-// fixFoil.mjs — reshape the foil in assets/board/efoil.glb, once.
+// fixFoil.mjs — make the board in assets/board/efoil.glb from the scan.
 //
 //   git show 774b00b:assets/board/efoil.glb > scan.glb
-//   node tools/fixFoil.mjs scan.glb
+//   node tools/fixFoil.mjs scan.glb [art.jpg]
 //
-// The scanned board is one welded skin. This moves the front wing forward, so
-// its leading edge is the foremost edge and the fuselage ends inside it (Antti,
-// 25 December 2026: there is no tip ahead of the wing). The scan's folded
-// propeller and the end of its motor are too rough to use: they go, and a new
-// end, hub and blades are built here (propeller.js has their measures). The
-// blades are drawn out, blade A up and B down, as the parts `hub`, `bladeA` and
-// `bladeB`, which chaseBoard3d.js turns and folds. All in model units, half a metre each.
+// Of the scan, a Lift X, only the foil is left: mast, motor body and wings. The game
+// has the model's +X to starboard, which makes a glTF its own mirror image, so the
+// foil is turned over here and the Lift logos on the mast read the right way.
+//
+// - The front wing moves forward, so its leading edge is the foremost edge and
+//   the fuselage ends inside it (Antti, 25 December 2026: there is no tip ahead
+//   of the wing).
+// - The scan's folded propeller and the end of its motor are too rough to use. A
+//   new end, hub and blades are built here (propeller.js has their measures).
+//   The blades are drawn out, blade A up and B down, as the parts `hub`, `bladeA`
+//   and `bladeB`, which chaseBoard3d.js turns and folds.
+// - The board is Antti's own, the Lift5 Laird 5'2: lairdShape.mjs has its shape,
+//   lairdArt.mjs makes its skin. Without a new art.jpg the skin in the present
+//   efoil.glb is kept.
+//
+// All in model units, half a metre each.
 ////////////////////////////////////////////////////////////
 
 import fs from 'node:fs';
+import { ART, deckAt, MAST_Y, PAD_FROM, PAD_TO, padHalf, PX, section } from './lairdShape.mjs';
 import { bladeChord, bladeSet, PROP } from '../propeller.js';
 
 const FILE = new URL('../assets/board/efoil.glb', import.meta.url);
@@ -66,8 +76,50 @@ for (const p of pos) {
 // Off with the scan's, and the rounded end of the motor.
 const END = -0.446;
 const isTail = i => pos[i][2] < END && pos[i][1] > 0.12 && pos[i][1] < 0.35;
-const body = tris.filter(t => !t.some(isTail));
 const dark = uv[tris.find(t => t.every(i => isTail(i) && pos[i][2] < -0.52))[0]];
+// Off with the scan's board too: cut the mast where the new one's flare takes over.
+const CUT = 1.655;
+const cuts = new Map();
+const cutAt = (a, b) => {
+  const key = a < b ? `${a},${b}` : `${b},${a}`;
+  if (!cuts.has(key)) {
+    const f = (CUT - pos[a][1]) / (pos[b][1] - pos[a][1]);
+    for (const list of [pos, nor, uv]) list.push(list[a].map((v, k) => v + (list[b][k] - v) * f));
+    cuts.set(key, pos.length - 1);
+  }
+  return cuts.get(key);
+};
+const body = [];
+for (const t of tris) {
+  if (t.some(isTail)) continue;
+  const poly = [];
+  t.forEach((a, k) => {
+    const b = t[(k + 1) % 3];
+    if (pos[a][1] <= CUT) poly.push(a);
+    if ((pos[a][1] - CUT) * (pos[b][1] - CUT) < 0) poly.push(cutAt(a, b));
+  });
+  for (let k = 2; k < poly.length; k++) body.push([poly[0], poly[k - 1], poly[k]]);
+}
+// The scan's rear wing has the old board's turquoise on it, the front one specks of it.
+const blackened = new Map();
+for (const t of body) {
+  const mid = [0, 1, 2].map(k => (pos[t[0]][k] + pos[t[1]][k] + pos[t[2]][k]) / 3);
+  const rear = mid[2] < -0.5 && mid[1] < 0.12;
+  const front = mid[2] > 0.1 && mid[1] < 0.039;
+  if (!rear && !front) continue;
+  t.forEach((i, k) => {
+    if (!blackened.has(i)) {
+      blackened.set(i, pos.length);
+      pos.push([...pos[i]]);
+      nor.push([...nor[i]]);
+      uv.push(dark);
+    }
+    t[k] = blackened.get(i);
+  });
+}
+// Turned over, port to starboard.
+for (const i of new Set(body.flat())) { pos[i][0] *= -1; nor[i][0] *= -1; }
+body.forEach(t => t.reverse());
 
 // A new piece from rings of points, all alike in number. Smooth, and lit from outside.
 const minus = (a, b) => a.map((v, k) => v - b[k]);
@@ -173,6 +225,105 @@ const bladeB = bladeA.map(t => t.map(i => {
   return twin.get(i);
 }));
 
+// --- The board ---
+// Its own points: place, normal, and where it is in the art.
+const deck = { pos: [], nor: [], uv: [], tris: [] };
+const shared = new Map();      // corners at one place in one smooth surface share their light
+const corners = [];
+const KEEL = section(MAST_Y).keel[1][1];
+const UNDER = 1.702;           // the hull over the wing, at the mast
+const spot = (x, y, h) => [x * PX, UNDER + (KEEL - h) * PX, (MAST_Y - y) * PX];
+function point(surface, p, u, v) {
+  const key = `${surface}|${p.map(c => c.toFixed(4))}`;
+  if (!shared.has(key)) shared.set(key, [0, 0, 0]);
+  corners.push(shared.get(key));
+  deck.pos.push(p);
+  deck.uv.push([u / ART.w, v / ART.h]);
+  return deck.pos.length - 1;
+}
+function face(a, b, c, out) {
+  const n = cross(minus(deck.pos[b], deck.pos[a]), minus(deck.pos[c], deck.pos[a]));
+  if (Math.hypot(...n) < 1e-10) return;
+  // `out`: a way that is outward here.
+  const flip = dot(n, out) < 0;
+  deck.tris.push(flip ? [a, c, b] : [a, b, c]);
+  for (const i of [a, b, c]) for (let k = 0; k < 3; k++) corners[i][k] += flip ? -n[k] : n[k];
+}
+function sheet(rows, out) {
+  for (let i = 1; i < rows.length; i++) {
+    for (let k = 1; k < rows[i].length; k++) {
+      const [a, b, c, d] = [rows[i - 1][k - 1], rows[i - 1][k], rows[i][k - 1], rows[i][k]];
+      face(a, b, c, out(k));
+      face(b, d, c, out(k));
+    }
+  }
+}
+// Close together at both ends, where the outline turns.
+const FROM = 210;
+const TO = 1847;
+const stations = Array.from({ length: 73 }, (_, i) => FROM + (TO - FROM) * (1 - Math.cos(i / 72 * Math.PI)) / 2);
+const cutsAt = stations.map(section);
+const LOOK = { deck: [0.2, 1], rail: [1, 0], outer: [0.7, -0.7], next: [0.2, -1], keel: [0.1, -1] };
+for (const side of [1, -1]) {
+  for (const strip of Object.keys(LOOK)) {
+    const smoothly = strip === 'deck' || strip === 'rail' ? 'top' : strip;
+    const rows = stations.map((y, i) => cutsAt[i][strip].map(([x, h], k, all) => {
+      const v = y - ART.top;
+      const p = spot(side * x, y, h);
+      if (strip === 'rail') return point(smoothly, p, ART.railX + ART.railW * k / (all.length - 1), v);
+      if (strip === 'deck') return point(smoothly, p, ART.deckX + side * x, v);
+      // Where the outline turns fast the panel is one plain tone.
+      if (strip === 'outer' && (y > 1680 || y < 260)) return point(smoothly, p, ART.hullX - side * (ART.half - 12), v);
+      // A hair inside its own panel, so the next one's tone never bleeds in.
+      const [near, far] = [all[0][0], all[all.length - 1][0]].sort((a, b) => a - b);
+      const inset = Math.min(2.5, (far - near) / 4);
+      return point(smoothly, p, ART.hullX - side * Math.max(near && near + inset, Math.min(far - inset, x)), v);
+    }));
+    sheet(rows, () => [side * LOOK[strip][0], LOOK[strip][1], 0]);
+  }
+}
+// Nose and tail are cut square: a flat end from side to side.
+for (const [y, way] of [[FROM, 1], [TO, -1]]) {
+  const cut = Object.values(section(y)).flat();
+  // Blue all over, darker from the rail down like the hull beside it.
+  const rail = section(y).rail[2][1];
+  const rows = [-1, 1].map(side => cut.map(([x, h]) =>
+    point('end' + y, spot(side * x, y, h), ...(h < rail ? [ART.deckX, 40] : [ART.hullX + ART.half - 12, 850]))));
+  sheet(rows, () => [0, 0, way]);
+}
+
+// The pad, 4 mm thick, with the kick for the back foot.
+const THICK = 4;
+const kick = (x, y, half) => 25 * smooth(1676, 1708, y) * (1 - smooth(1722, 1733, y)) * (1 - smooth(half - 20, half - 2, Math.abs(x)));
+const padRows = [];
+for (let y = PAD_FROM; y < PAD_TO; y += y > 910 && y < 985 || y > 1060 && y < 1115 || y > 1670 || y < 425 ? 5 : 20) padRows.push(y);
+padRows.push(PAD_TO);
+const ACROSS = [-1, -0.94, -0.88, -0.75, -0.4, 0, 0.4, 0.75, 0.88, 0.94, 1];
+sheet(padRows.map(y => {
+  const half = padHalf(y);
+  return ACROSS.map(f => point('pad', spot(f * half, y, deckAt(y) - THICK - kick(f * half, y, half)), ART.deckX + f * half * 0.985, y - ART.top));
+}), () => [0, 1, 0]);
+for (const side of [-1, 1]) {
+  sheet(padRows.map(y => [THICK, -3].map(up =>
+    point('padside', spot(side * padHalf(y), y, deckAt(y) - up), ART.blackX, ART.blackY))), () => [side, 0, 0]);
+}
+for (const [y, way] of [[PAD_TO, -1]]) {
+  sheet([THICK, -3].map(up => ACROSS.map(f => point('padend', spot(f * padHalf(y), y, deckAt(y) - up), ART.blackX, ART.blackY))), () => [0, 0, way]);
+}
+
+// The mast widens into its plate.
+const RING = 40;
+sheet(Array.from({ length: 10 }, (_, i) => {
+  const t = i / 9;
+  return Array.from({ length: RING + 1 }, (_, k) => {
+    const a = k / RING * 2 * Math.PI;
+    const wide = Math.sign(Math.sin(a)) * Math.abs(Math.sin(a)) ** 0.9;
+    return point('mast', [0.0015 * (1 - t) + wide * (0.0224 + 0.040 * t ** 2.5), CUT - 0.004 + (UNDER + 0.004 - CUT) * t,
+      -0.002 + Math.cos(a) * (0.1550 + 0.034 * t ** 2.5)], ART.blackX, ART.blackY);
+  });
+}), k => { const a = (k - 0.5) / RING * 2 * Math.PI; return [Math.sin(a), 0, Math.cos(a) * 0.3]; });
+deck.nor = corners.map(n => { const l = Math.hypot(...n) || 1; return n.map(v => v / l); });
+
 // --- Write it again ---
 const image = json.bufferViews[json.images[0].bufferView];
 const chunks = [];
@@ -187,6 +338,16 @@ const put = (buffer, target) => {
 };
 const floats = list => Buffer.from(new Float32Array(list.flat()).buffer);
 const picture = put(bin.subarray(image.byteOffset || 0, (image.byteOffset || 0) + image.byteLength));
+const skin = put(process.argv[3] ? fs.readFileSync(process.argv[3]) : presentSkin());
+function presentSkin() {
+  const now = fs.readFileSync(FILE);
+  const len = now.readUInt32LE(12);
+  const its = JSON.parse(now.subarray(20, 20 + len));
+  const found = its.images.find(i => i.name === 'laird');
+  if (!found) throw new Error('no skin in efoil.glb yet, give an art.jpg');
+  const view = its.bufferViews[found.bufferView];
+  return now.subarray(28 + len + view.byteOffset, 28 + len + view.byteOffset + view.byteLength);
+}
 const accessors = [];
 const give = (bufferView, componentType, type, count, more) =>
   accessors.push({ bufferView, componentType, type, count, ...more }) - 1;
@@ -198,21 +359,24 @@ const packed = [body, hub, bladeA, bladeB].map(ts => ts.flat().map(i => {
 }));
 if (used.size > 65535) throw new Error('too many points for short indices');
 const keep = [...used.keys()];
-const P = keep.map(i => pos[i]);
-const bound = pick => [0, 1, 2].map(k => pick(P.map(p => Math.fround(p[k]))));
-const attributes = {
-  POSITION: give(put(floats(P), 34962), 5126, 'VEC3', P.length,
-    { min: bound(l => l.reduce((a, b) => Math.min(a, b))), max: bound(l => l.reduce((a, b) => Math.max(a, b))) }),
-  NORMAL: give(put(floats(keep.map(i => nor[i])), 34962), 5126, 'VEC3', P.length),
-  TEXCOORD_0: give(put(floats(keep.map(i => uv[i])), 34962), 5126, 'VEC2', P.length)
-};
+const bound = (points, pick) => [0, 1, 2].map(k => points.map(p => Math.fround(p[k])).reduce(pick));
+const points = (p, n, t) => ({
+  POSITION: give(put(floats(p), 34962), 5126, 'VEC3', p.length,
+    { min: bound(p, (a, b) => Math.min(a, b)), max: bound(p, (a, b) => Math.max(a, b)) }),
+  NORMAL: give(put(floats(n), 34962), 5126, 'VEC3', p.length),
+  TEXCOORD_0: give(put(floats(t), 34962), 5126, 'VEC2', p.length)
+});
+const corner = list => give(put(Buffer.from(new Uint16Array(list).buffer), 34963), 5123, 'SCALAR', list.length);
+const attributes = points(keep.map(i => pos[i]), keep.map(i => nor[i]), keep.map(i => uv[i]));
 const names = ['body', 'hub', 'bladeA', 'bladeB'];
-json.meshes = [{
-  primitives: packed.map((list, k) => ({
-    attributes, mode: 4, material: 0, extras: { part: names[k] },
-    indices: give(put(Buffer.from(new Uint16Array(list).buffer), 34963), 5123, 'SCALAR', list.length)
-  }))
+const primitives = packed.map((list, k) => ({ attributes, mode: 4, material: 0, extras: { part: names[k] }, indices: corner(list) }));
+primitives.push({ attributes: points(deck.pos, deck.nor, deck.uv), mode: 4, material: 1, extras: { part: 'deck' }, indices: corner(deck.tris.flat()) });
+json.meshes = [{ primitives }];
+json.materials = [{ ...json.materials[0], name: 'foil' }, {
+  name: 'laird', doubleSided: true, pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 0.42, baseColorTexture: { index: 1 } }
 }];
+json.textures = [json.textures[0], { source: 1, sampler: 0 }];
+json.images = [json.images[0], { name: 'laird', mimeType: 'image/jpeg', bufferView: skin }];
 json.images[0].bufferView = picture;
 json.accessors = accessors;
 json.bufferViews = views;
@@ -231,4 +395,4 @@ const mid = Buffer.alloc(8);
 mid.writeUInt32LE(size, 0);
 mid.write('BIN\0', 4);
 fs.writeFileSync(FILE, Buffer.concat([head, text, mid, ...chunks]));
-console.log(`Body ${body.length}, hub ${hub.length}, blades ${bladeA.length} + ${bladeB.length} triangles, ${P.length} points.`);
+console.log(`Body ${body.length}, hub ${hub.length}, blades ${bladeA.length} + ${bladeB.length} triangles, board ${deck.tris.length}; ${keep.length} + ${deck.pos.length} points.`);
