@@ -132,6 +132,8 @@ GPX and CSV logs have no lean or ride height, so their ghosts rode flat and snap
 
 The mirrored board used to drop every sky-facing triangle and draw both sides, so it always showed the hull, even leaned toward a low camera, where the water really mirrors the deck. Now `mirrorGroup` in `chaseBoard3d.js` draws the whole board, both sides (the scan's triangles do not all wind the same way, so one side left holes), after a depth-only pass bent the same way and pushed back a hair (`polygonOffset`), so only the face a camera under the water would see shows. It also bends with the wave sim: `chaseWaves.js` reads back a 48-cell slope window round the board once a frame (`probe`, right after `step`, before the ground draws, so the read waits only on the sim), and the reflection's vertex shader moves each mirrored point 2·depth·slope (`setReflectionWaves`). Only in chase and race zoom. `?perf` shows `refl` as the share of frames that rippled.
 
+No point of the reflection may shift more than 5.5 cm (`REFLECT_SWAY_M`), and it uses the water's true slope, without the lighting's gain. The board's own wake slopes away on both sides under the tail, and unlimited it pulled the reflection into a wide delta (Antti, 25 December 2026: a "space shuttle").
+
 ## Just landed: ride height on the foil (waiting for Antti's check in Safari)
 
 From Antti's brief (dynamic ride height, throttle bias, foil wake). Steps 1 to 5 are in; the wake turbulence (6 and 7) comes after he has felt the height. `rideHeight.js` is the model, `stepRideHeight` in `engine.js` runs it, and `rideHeightM` is the deck height the stance (`foilStance(liftM, roll, rideM)`) flies at. `shownBoardLiftM` still means only on or off the foil.

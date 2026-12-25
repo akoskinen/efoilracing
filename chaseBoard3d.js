@@ -29,6 +29,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
+import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
 import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
 import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
@@ -164,6 +165,7 @@ const waveUniforms = {
   uWaveRect: { value: new THREE.Vector4(0, 0, 1, 0) },
   uWaveOn: { value: 0 },
   uWaveMax: { value: 0.6 },
+  uSway: { value: 1 }, // REFLECT_SWAY_M in world px
   // Three plain ripples instead, where reading the sim back costs too much:
   // wave number x and y (per metre), phase, slope (setReflectionRipple).
   uRipple: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
@@ -172,7 +174,11 @@ const waveUniforms = {
 const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
 
 // A point mirrored h below a surface tilted by slope g appears 2·h·g along
-// the slope, so the reflection wobbles most where it is deepest.
+// the slope, so the reflection wobbles most where it is deepest. Only as long
+// as the shift is small, though: the board's own wake slopes away on both sides
+// under the tail, and pulled the reflection apart into a wide delta (Antti: a
+// "space shuttle"). So no point goes further than REFLECT_SWAY_M.
+const REFLECT_SWAY_M = 0.055;
 const REFLECT_PROJECT = `
 vec4 wp = modelMatrix * vec4(transformed, 1.0);
 float d = max(0.0, -dot(wp.xyz - uWaterAt, uWaterN));
@@ -180,14 +186,12 @@ if (uWaveOn > 1.5) {
   vec2 m = vec2(wp.x - uWaveRect.x, -wp.y - uWaveRect.y) / uWaveRect.z;
   vec2 g = vec2(0.0);
   for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
-  wp.x += 2.0 * d * g.x;
-  wp.y -= 2.0 * d * g.y;
+  wp.xy += sway(2.0 * d * g);
 } else if (uWaveOn > 0.5) {
   vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
   vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
-  wp.x += 2.0 * d * g.x;
-  wp.y -= 2.0 * d * g.y;
+  wp.xy += sway(2.0 * d * g);
 }
 vReflectZ = dot(wp.xyz - uWaterAt, uWaterN);
 // Looked down on, clear water mirrors little and shows what is under it.
@@ -198,7 +202,7 @@ gl_Position = projectionMatrix * mvPosition;
 
 function patchReflectVertex(shader) {
   Object.assign(shader.uniforms, waveUniforms, waterUniforms);
-  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\n'
+  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\nuniform float uSway;\nvec2 sway(vec2 v) { return vec2(v.x, -v.y) * uSway / (uSway + length(v)); }\n'
     + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
 }
 
@@ -730,7 +734,8 @@ export function setReflectionWaves(probe) {
   tex.image.data.set(probe.bytes);
   tex.needsUpdate = true;
   waveUniforms.uWaveRect.value.set(probe.x, probe.y, probe.sizePx, 0);
-  waveUniforms.uWaveMax.value = probe.slopeMax;
+  // The probe has the lighting's gain in it.
+  waveUniforms.uWaveMax.value = probe.slopeMax / WAVE_SLOPE_GAIN;
   waveUniforms.uWaveOn.value = 1;
 }
 
@@ -1490,6 +1495,7 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   }
 
   reflectFade.value = REFLECT_FADE_M * ppm;
+  waveUniforms.uSway.value = REFLECT_SWAY_M * ppm;
   setupSpray();
   if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
   if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
