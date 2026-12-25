@@ -29,7 +29,7 @@ const REDUCE = [
 ];
 
 export const RIDER_LIMITS = {
-  topKmh: { min: 45, max: 80, step: 0.5 },
+  topKmh: { min: 40, max: 80, step: 0.1 },
   accelKmhS: { min: 2, max: 8, step: 0.1 },
   lean0: { min: 15, max: 90, step: 1 },
   lean30: { min: 5, max: 60, step: 1 },
@@ -39,7 +39,7 @@ export const RIDER_LIMITS = {
 
 const TUNE_KEYS = Object.keys(RIDER_LIMITS);
 
-/** How every board rides until the wings and propellers have numbers of their own. */
+/** How the standard setup rides. foilSetup.js has what other wings and propellers change. */
 export const STANDARD_TUNE = { topKmh: 48, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72, railSec: 1.5 };
 
 export function clampTune(tune) {

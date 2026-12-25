@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { BOARD_COLOURS, colourAfter, colourById, loadBoardState, saveBoardState } from './boards.js';
-import { turnView, VIEW, zoomView } from './boardSetup.js';
+import { STANDARD_SETUP } from './foilSetup.js';
+import { TABS, turnView, VIEW, zoomView } from './boardSetup.js';
 
 const store = new Map();
 globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
@@ -29,11 +30,12 @@ test('stepping goes round all colours both ways', () => {
 
 test('a player who had one of the old boards gets Blue Java and keeps the ghost name setting', () => {
   store.clear();
-  assert.deepEqual(loadBoardState(), { colour: 'blue', showLabel: true });
+  assert.deepEqual(loadBoardState(), { colour: 'blue', setup: STANDARD_SETUP, showLabel: true });
   store.set('efoil_rider_v1', JSON.stringify({ id: 'manel', showLabel: false, tunes: { manel: { topKmh: 70 } } }));
-  assert.deepEqual(loadBoardState(), { colour: 'blue', showLabel: false });
-  saveBoardState({ colour: 'hex', showLabel: true });
-  assert.deepEqual(loadBoardState(), { colour: 'hex', showLabel: true });
+  assert.deepEqual(loadBoardState(), { colour: 'blue', setup: STANDARD_SETUP, showLabel: false });
+  const setup = { front: 'lcx72', back: 'glide36', prop: 'folding' };
+  saveBoardState({ colour: 'hex', setup, showLabel: true });
+  assert.deepEqual(loadBoardState(), { colour: 'hex', setup, showLabel: true });
   store.set('efoil_board_v1', '{broken');
   assert.equal(loadBoardState().colour, 'blue');
   assert.equal(colourById('gone').id, 'blue');
@@ -49,4 +51,8 @@ test('the board can be seen from under and above, and closer, within limits', ()
   assert.ok(v.near < 4);
   for (let i = 0; i < 90; i++) zoomView(v, 0.8);
   assert.ok(v.near > 0.5);
+});
+
+test('each part that can be chosen has its own look', () => {
+  assert.deepEqual(TABS.map(t => t.id), ['board', 'front', 'back', 'prop']);
 });

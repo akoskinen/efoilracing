@@ -118,13 +118,14 @@ export function createBubbles(share = 1) {
   let held = 0;
   let plungeT = -9;
   let plunge = null;
+  let blades = 2;
 
   function clear() { head = -1; held = 0; plungeT = -9; }
 
   /**
    * Where the sources are at `t` seconds: `points` [[x, y, z, strength, depth], ...]
    * in the order left, right, mast, all metres. `flowMs` is how the water there
-   * moves (up a wave's wall). `prop` { at (as a point), angle, side, up, back, radiusM } is the
+   * moves (up a wave's wall). `prop` { at (as a point), angle, side, up, back, radiusM, blades } is the
    * propeller: a blade points to `up` at angle 0 and turns from there away from `side`.
    */
   function step(t, points, flowMs, prop) {
@@ -155,6 +156,7 @@ export function createBubbles(share = 1) {
     flow.set(flowMs || [0, 0, 0], head * 3);
     const o = head * PROP_N;
     if (prop) {
+      blades = prop.blades || 2;
       turns.set(prop.at, o);
       turns[o + 5] = prop.angle;
       for (let c = 0; c < 3; c++) {
@@ -225,7 +227,7 @@ export function createBubbles(share = 1) {
       for (let c = 0; c < PROP_N; c++) q[c] = turns[a + c] + (turns[b + c] - turns[a + c]) * span.f;
       const force = q[3];
       const id = key + turn * 13.9;
-      let angle = q[5] + (j & 1) * Math.PI;
+      let angle = q[5] + (j % blades) * 2 * Math.PI / blades;
       let far = 0.97 - 0.1 * Math.min(1, age / 0.12);
       if (wash) {
         angle = noise(id + 2) * 6.2832;

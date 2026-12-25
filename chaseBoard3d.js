@@ -31,6 +31,8 @@ import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
 import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
 import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
+import { STANDARD_SETUP } from './foilSetup.js';
+import { backWingShape, FIXED_BLADES, fixedChord, fixedPropShape, fixedSet, frontWingShape } from './foilShapes.js';
 import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
@@ -811,7 +813,7 @@ export function plainRipples(out, x, y, ppm, time) {
 }
 
 // --- The propeller ---
-const partMatrix = { hub: new THREE.Matrix4(), bladeA: new THREE.Matrix4(), bladeB: new THREE.Matrix4(), blur: new THREE.Matrix4() };
+const partMatrix = { fixed: new THREE.Matrix4(), boss: new THREE.Matrix4(), hub: new THREE.Matrix4(), bladeA: new THREE.Matrix4(), bladeB: new THREE.Matrix4(), blur: new THREE.Matrix4() };
 const GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 const BLUR_RINGS = 7;
 const BLUR_STEPS = 60;
@@ -863,17 +865,21 @@ const toShaft = new THREE.Matrix4().makeTranslation(PROP.x, PROP.y, PROP.z);
 const propA = new THREE.Matrix4();
 const propB = new THREE.Matrix4();
 
-/** Set the propeller as `prop` { angle, open, sweep } has it (propeller.js), or folded and still. */
-function setProp(prop) {
+/** Set the propeller, `kind` fixed or folding, as `prop` { angle, open, sweep } has it (propeller.js), or folded and still. */
+function setProp(prop, kind) {
   if (!propShown) return;
-  const open = prop?.open || 0;
+  const fixed = kind === 'fixed';
+  const open = fixed ? 1 : prop?.open || 0;
   const angle = (prop?.angle || 0) % (2 * Math.PI);
   const sweep = prop?.sweep || 0;
   const blurred = open > 0.6 && sweep > BLUR_FROM_RAD;
   // Blade A points up at 0. Seen from behind it turns counterclockwise.
   const turn = propA.copy(toShaft).multiply(propB.makeRotationZ(angle));
   partMatrix.hub.copy(turn).multiply(propB.makeTranslation(-PROP.x, -PROP.y, -PROP.z));
-  for (const [part, sign] of [['bladeA', 1], ['bladeB', -1]]) {
+  partMatrix.fixed.copy(fixed && !blurred ? partMatrix.hub : GONE);
+  partMatrix.boss.copy(fixed && blurred ? partMatrix.hub : GONE);
+  if (fixed) for (const part of ['hub', 'bladeA', 'bladeB']) partMatrix[part].copy(GONE);
+  else for (const [part, sign] of [['bladeA', 1], ['bladeB', -1]]) {
     if (blurred) { partMatrix[part].copy(GONE); continue; }
     // Folded back about its hinge.
     partMatrix[part].copy(turn)
@@ -884,17 +890,75 @@ function setProp(prop) {
   if (!blurred) { partMatrix.blur.copy(GONE); return; }
   partMatrix.blur.copy(toShaft);
   const c = blurColor.array;
+  const blades = fixed ? FIXED_BLADES : 2;
   for (let i = 0; i <= BLUR_RINGS; i++) {
     const f = i / BLUR_RINGS;
     // Half the blade's width, as an angle seen from the shaft.
     const out = (BLUR_IN + (PROP.radius - BLUR_IN) * f) / PROP.radius;
-    const half = bladeChord(out) / 2 * Math.cos(bladeSet(out)) / (out * PROP.radius);
+    const half = (fixed ? fixedChord(out) * Math.cos(fixedSet(out)) : bladeChord(out) * Math.cos(bladeSet(out))) / 2 / (out * PROP.radius);
     const edge = f === 1 ? 0 : 1;
     for (let k = 0; k < BLUR_STEPS; k++) {
-      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 1.25 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half));
+      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 1.25 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half, blades));
     }
   }
   blurColor.needsUpdate = true;
+}
+
+// --- The wings (foilShapes.js) ---
+// A fine twill, as a small picture that repeats.
+function carbonMaterial(water) {
+  const n = 64;
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const x = c.getContext('2d');
+  const cells = 8;
+  const w = n / cells;
+  for (let i = 0; i < cells; i++) {
+    for (let j = 0; j < cells; j++) {
+      const over = (i + j) % 4 < 2;
+      for (let k = 0; k < w; k++) {
+        // Each bundle of threads is round, so it is lighter along its middle.
+        const v = Math.round((over ? 27 : 19) + 8 * Math.sin((k + 0.5) / w * Math.PI));
+        x.fillStyle = `rgb(${v},${v},${v + 1})`;
+        if (over) x.fillRect(i * w + k, j * w, 1, w);
+        else x.fillRect(i * w, j * w + k, w, 1);
+      }
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+  const mat = new THREE.MeshStandardMaterial({ map, metalness: 0.1, roughness: 0.5, side: THREE.DoubleSide, clippingPlanes: water });
+  mat.userData.baseColor = mat.color.clone();
+  return mat;
+}
+
+const shapes = new Map();
+/** The shape of a part, made when it is first worn. */
+function partGeometry(part, id) {
+  const key = part + (id || '');
+  if (!shapes.has(key)) {
+    const s = part === 'front' ? frontWingShape(id) : part === 'back' ? backWingShape(id) : fixedPropShape(part === 'fixed');
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(s.pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(s.nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(s.uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(s.index, 1));
+    shapes.set(key, geo);
+  }
+  return shapes.get(key);
+}
+
+/** Put a setup's wings on one drawing of the board. */
+function wearWings(group, setup) {
+  const key = setup.front + setup.back;
+  if (group.userData.wings === key) return;
+  group.userData.wings = key;
+  for (const mesh of group.children) {
+    const { part } = mesh.userData;
+    if (part === 'front' || part === 'back') mesh.geometry = partGeometry(part, setup[part]);
+  }
 }
 
 function buildMesh(json, bin, textures, water, below) {
@@ -931,6 +995,18 @@ function buildMesh(json, bin, textures, water, below) {
       root.add(mesh);
     }
   }
+  // The middle of the portrait goes by the board, the room it needs by the largest wings.
+  const mid = min.map((v, i) => (v + max[i]) / 2);
+  const carbon = carbonMaterial(water);
+  const plain = carbon.clone();
+  plain.map = null;
+  plain.color.set(0x1c1d1f);
+  plain.roughness = 0.62;
+  plain.userData.baseColor = plain.color.clone();
+  for (const part of ['front', 'back', 'fixed', 'boss']) {
+    root.add(partMesh({ geometry: partGeometry(part, STANDARD_SETUP[part]), userData: { part } }, part === 'front' || part === 'back' ? carbon : plain));
+  }
+  grow([-0.81, -0.1, -0.93, 0.81, 0, 0.5]);
   if (propShown) {
     const mat = materials[0].clone();
     mat.map = null;
@@ -941,7 +1017,7 @@ function buildMesh(json, bin, textures, water, below) {
     mat.vertexColors = true;
     mat.side = THREE.DoubleSide;
     root.add(partMesh({ geometry: blurGeometry(), userData: { part: 'blur' } }, mat));
-    setProp(null);
+    setProp(null, STANDARD_SETUP.prop);
   }
   const ghost = new THREE.Group();
   ghost.matrixAutoUpdate = false;
@@ -957,7 +1033,7 @@ function buildMesh(json, bin, textures, water, below) {
   const ghostReflect = mirrorGroup(ghost, below);
   const sunk = sunkGroup(root, below);
   const ghostSunk = sunkGroup(ghost, below);
-  return { root, ghost, reflect, ghostReflect, sunk, ghostSunk, min, max };
+  return { root, ghost, reflect, ghostReflect, sunk, ghostSunk, min, max, mid };
 }
 
 function loadTextures(json, bin) {
@@ -1448,6 +1524,7 @@ function dressWet(cam, pose, ppm) {
   wetUniforms.uFogUp.value.set(...pose.under.fog[1]);
   for (const { kind, group } of craft[key]) {
     group.visible = true;
+    wearWings(group, pose.setup || STANDARD_SETUP);
     place(group, pose, ppm, kind === WET.mirror);
   }
   const n = syncBubbles(pose, ppm);
@@ -1481,7 +1558,9 @@ function renderJob(cam, job, ppm) {
   const far = Math.max(near * 4, box.maxD * 1.15 + 4, pose.under ? TRAIL_SEEN_M * ppm : 0);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
-  setProp(pose.prop);
+  const worn = pose.setup || STANDARD_SETUP;
+  setProp(pose.prop, worn.prop);
+  for (const group of ghost ? [craft.ghost, craft.ghostReflect, craft.ghostSunk] : [craft.root, craft.reflect, craft.sunk]) wearWings(group, worn);
   placeWater(pose, ppm);
   const clear = pose.clear || 0;
   waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
@@ -1527,7 +1606,8 @@ function renderJob(cam, job, ppm) {
  * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
  * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
- * `prop` { angle, open, sweep } is the propeller (propeller.js).
+ * `prop` { angle, open, sweep } is the propeller (propeller.js), `setup` { front, back, prop }
+ * the wings and which propeller (foilSetup.js), the standard ones without.
  * `under` { fog: [dark, light], bubbles(out), veils(out) } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
@@ -1616,14 +1696,16 @@ let portraitEye = null;
 const PORTRAIT_FOV = 26;
 const PORTRAIT_PIXELS = 2.6e6;
 const PORTRAIT_REACH_M = [0.98, 0.76];   // how far from its middle the picture reaches, across and up
-const PORTRAIT_RAISE = 0.045;            // the middle sits this much of the height above the picture's, over the buttons
 const PORTRAIT_LIGHT = 1.35;
 
 /**
  * Draw the whole board, dry, over a w × h canvas: `yaw` and `tilt` (radians) are
- * where it is looked at from, `near` how much closer than what shows all of it.
+ * where it is looked at from, `near` how much closer than what shows all of it. `at` is
+ * the spot looked at, metres to starboard, up and ahead of the board's middle, `room` the
+ * part of the picture to fill (shares of its width and height), `setup` is what it wears
+ * and `prop` how its propeller stands.
  */
-export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near }) {
+export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near, at = [0, 0, 0], room = { x: 0, y: 0, w: 1, h: 0.91 }, prop = null, setup: worn = STANDARD_SETUP }) {
   if (!setup() || !craft || !(w > 0 && h > 0)) {
     loadModel();
     return false;
@@ -1641,10 +1723,9 @@ export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near }) {
   }
   if (!portraitEye) portraitEye = new THREE.PerspectiveCamera();
   const eye = portraitEye;
-  const { min, max } = craft;
-  const mid = [0, 1, 2].map(i => (min[i] + max[i]) / 2 * MODEL_M);
+  const mid = craft.mid.map((v, i) => v * MODEL_M + at[i]);
   const tanV = Math.tan(PORTRAIT_FOV / 2 * Math.PI / 180);
-  const away = Math.max(PORTRAIT_REACH_M[1] / tanV, PORTRAIT_REACH_M[0] / (tanV * vw / vh)) / near;
+  const away = Math.max(PORTRAIT_REACH_M[1] / (tanV * room.h), PORTRAIT_REACH_M[0] / (tanV * vw / vh * room.w)) / near;
   eye.fov = PORTRAIT_FOV;
   eye.aspect = vw / vh;
   eye.near = Math.max(0.05, away - 2);
@@ -1653,12 +1734,13 @@ export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near }) {
   // The model's nose (+Z) points south here, where the sun is.
   eye.position.set(-mid[0] + away * Math.cos(tilt) * Math.sin(yaw), -mid[2] - away * Math.cos(tilt) * Math.cos(yaw), mid[1] + away * Math.sin(tilt));
   eye.lookAt(-mid[0], -mid[2], mid[1]);
-  eye.setViewOffset(vw, vh, 0, Math.round(vh * PORTRAIT_RAISE), vw, vh);
+  eye.setViewOffset(vw, vh, Math.round(vw * (0.5 - room.x - room.w / 2)), Math.round(vh * (0.5 - room.y - room.h / 2)), vw, vh);
   eye.updateProjectionMatrix();
   eye.updateMatrixWorld(true);
 
-  setProp(null);
+  setProp(prop, worn.prop);
   const { root } = craft;
+  wearWings(root, worn);
   place(root, { x: 0, y: 0, heading: Math.PI / 2 }, 1, false);
   // No water to cut it.
   gl.water[0].normal.set(0, 0, 1);

@@ -88,14 +88,14 @@ export function createPropeller() {
 }
 
 /**
- * The share of the shutter's time, 0..1, that one of two opposite blades
- * covers the direction `at`. The blades are at `angle` and half a turn on, have come
+ * The share of the shutter's time, 0..1, that one of the evenly spaced `blades`
+ * covers the direction `at`. The first blade is at `angle`. They have come
  * `sweep` to get there, and are `half` wide to each side (all radians).
  */
-export function bladeCover(at, angle, sweep, half) {
-  const turn = Math.PI;
+export function bladeCover(at, angle, sweep, half, blades = 2) {
+  const turn = 2 * Math.PI / blades;
   if (half * 2 >= turn) return 1;
-  // How far the spot is behind the blade, 0 to half a turn.
+  // How far the spot is behind the blade, 0 to the next one.
   const behind = (((angle - at) % turn) + turn) % turn;
   if (sweep < 1e-4) return behind < half || behind > turn - half ? 1 : 0;
   const whole = Math.floor(sweep / turn);

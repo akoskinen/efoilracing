@@ -45,7 +45,7 @@ Move the **right stick** to turn the globe like dragging it with a finger. Push 
 | **F** | Fullscreen. Top-right **F Fullscreen** |
 | **N** | Show or hide the ghost's rider name. Top-right **N Ghost name**, in the same group as the other blue links |
 | **B** | Leaderboard for the course you're on. It fills the screen. Filter on-water laps and simulator laps, the period (today, this week from Monday, this calendar year, all time), and the board brand. Each entry shows the brand and board. Esc closes it |
-| **C** | **C Board setup**, including from the world map. The board fills the screen: drag to turn it, pinch or scroll to come closer. Pick Blue Java, Off-White or Hex Black with a tap or the arrow keys. Colours only change how it looks. **Ride it**, Esc or C goes back. The ride waits meanwhile, and a timed lap's clock with it |
+| **C** | **C Board setup**, including from the world map. The board fills the screen: drag to turn it, pinch or scroll to come closer. Choose the colour, front wing, back wing and propeller with a tap, or with ← → for the part and ↑ ↓ for the choice. "How it rides" shows what the setup does, with a white mark for the standard one. Colours only change how it looks. Wings can't be changed in the middle of a timed lap. **Ride it**, Esc or C goes back. The ride waits meanwhile, and a timed lap's clock with it |
 
 The top-right group is **C Board setup** • **N Ghost name**, then **T World Map** • **F Fullscreen**, then **P Hide Path** when the course has a line. Top-left stays **Design a track**, with **Edit current track** under it. That opens the designer on the course you are riding.
 

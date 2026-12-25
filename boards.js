@@ -1,10 +1,13 @@
 ////////////////////////////////////////////////////////////
-// boards.js — the colours of the Lift5 Laird 5'2, and which one the player rides.
+// boards.js — the colours of the Lift5 Laird 5'2, and what the player rides.
 //
 // A colour only changes how the board looks, never how it rides (Antti,
 // 25 December 2026). Blue Java is in efoil.glb, the others are pictures of
-// their own, made by tools/lairdArt.mjs and loaded when first chosen.
+// their own, made by tools/lairdArt.mjs and loaded when first chosen. The
+// wings and the propeller are in foilSetup.js.
 ////////////////////////////////////////////////////////////
+
+import { cleanSetup } from './foilSetup.js';
 
 export const BOARD_COLOURS = [
   { id: 'blue', name: 'Blue Java', color: '#5ca8d6', skin: null },
@@ -33,11 +36,11 @@ const read = key => {
 
 export function loadBoardState() {
   const saved = read(STORAGE_KEY) || read(OLD_KEY);
-  return { colour: colourById(saved?.colour).id, showLabel: saved?.showLabel !== false };
+  return { colour: colourById(saved?.colour).id, setup: cleanSetup(saved?.setup), showLabel: saved?.showLabel !== false };
 }
 
 export function saveBoardState(state) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ colour: state.colour, showLabel: state.showLabel !== false }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ colour: state.colour, setup: state.setup, showLabel: state.showLabel !== false }));
   } catch { /* private mode */ }
 }

@@ -54,7 +54,9 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
 | `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
-| `propeller.js` | The folding propeller: revs, folding and blur |
+| `propeller.js` | The propeller: revs, folding and blur |
+| `foilSetup.js` | The wings and propellers to choose from, what each does to the ride, and the "How it rides" bars |
+| `foilShapes.js` | The wings' and the fixed propeller's shapes, built from measured outlines |
 | `bubbles.js` | The air the wing tips and the mast drag down, seen from under water |
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
@@ -432,7 +434,7 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 
 - The board is Antti's own, the Lift5 Laird 5'2 (25 December 2026): 1.575 m long, 59 cm wide, the mast 40 cm from the tail. `tools/lairdShape.mjs` has its outline, thickness, hull panels and pad, measured in Antti's straight-on product picture, and `tools/lairdArt.mjs` makes its skin from the same picture with the painted light taken out. Only the foil is left of the scanned Lift X. The game draws the model's +X to starboard, which mirrors a glTF, so the scan's logos read backwards until `fixFoil.mjs` turned it over. Keep new parts in that sense: +X is starboard.
 - New laps are saved as ridden on a "Lift5 Laird 5'2" (`SIM_BOARD`). Older laps keep "Lift X".
-- `tools/fixFoil.mjs` makes `assets/board/efoil.glb` from the scan (the file in commit `774b00b`; the top of the script has the commands). The front wing goes 8.2 cm forward, so its leading edge is about 2 cm ahead of the fuselage's end, which lies inside the wing. The scan's rough propeller and motor end go, and new ones are built, as the parts `hub`, `bladeA` and `bladeB`.
+- `tools/fixFoil.mjs` makes `assets/board/efoil.glb` from the scan (the file in commit `774b00b`; the top of the script has the commands). The scan's own wings were too small and are cut off since 26 December 2026 (see "the board setup"). The scan's rough propeller and motor end go, and new ones are built, as the parts `hub`, `bladeA` and `bladeB`.
 - The shape comes from two product pictures Antti sent (open and folded, 25 December 2026), compared from the same camera angle: wide oval blades, 12 cm across, in a fork behind a bullet-shaped hub, folding back against each other. The twist in the pictures says it turns counterclockwise seen from behind. The measures are in `propeller.js` (`PROP`, `CHORD`, `bladeSet`), and both the script and the blur use them.
 - The revs come from the motor model of the hum, 5000 a minute flat out: 17 cm of way per turn at 50 km/h, with blades set for 17.5. Without power the blades fold and stop. A ghost's power is guessed from its speed.
 - All copies of the board share the parts' matrices (`setProp` in `chaseBoard3d.js`). Past about 340 rpm the blades give way to a disc: how much of a 1/120 s shutter time a blade covers each spot (`bladeCover`).
@@ -478,7 +480,7 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
 
-## Milestone: the board setup (step 1, 25 December 2026)
+## Milestone: the board setup (steps 1 and 2, 25 and 26 December 2026)
 
 Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.
 
@@ -490,6 +492,15 @@ Done: the three colours, and the full-screen view they are chosen in.
 - `drawBoardPortrait` uses the ride's own renderer. It places the board with `place()`, because the model is left-handed: turn it any other way and the logos read backwards.
 - The picture behind is the last frame, taken once and blurred. While it stands there the game under it is not drawn (`boardSetup.covers`).
 - Lift's logo is `img/lift-logo.svg`, from their own vector PDF.
+
+**Step 2: wings, propellers and "How it rides"** (26 December 2026)
+
+- `foilShapes.js` builds each wing from its outline, measured in Lift's product pictures, scaled to the real span. The droop at the tips and which way the 31 Flow's and 33 Carve's tips bend are by eye. `chaseBoard3d.js` puts them on the board, its reflection, the parts under water and the ghost (`wearWings`).
+- The scan's fuselage was 1.2 cm wide against 2.8 and its wing 45 cm against 69, so only the mast and motor are left of it.
+- `setupRide` gives the tune, the speed it lifts at, how it glides without power and the ride height's springs. The estimates come from each wing's drag at 48 km/h, its lift at take-off, and for pitch the back wing's area times its distance.
+- Full throttle from rest in Munich, headless Chrome: standard lifts at 15.3 km/h and reaches 48.9; 72 LCX with 25 Glide 19.4 and 51.8; 100 Surf V2 with 38 Surf V2 and the folding propeller 14.3 and 46.5. (Top speed on the bar is before the bonus for riding high.)
+- Imported GPX ghosts get their lean from the standard setup, whatever the rider has chosen.
+- Keys in the view: ← → the part, ↑ ↓ the choice. Pad: L1 and R1 the part, the D-pad the choice.
 
 Antti's decisions for the next steps (25 December 2026):
 
@@ -601,8 +612,8 @@ Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
 | Right stick click | button 11 | Rail turn, same as Shift |
 | Triangle | button 3 | Cycles the camera like Z |
 | Square | button 2 | Opens board customization |
-| L1, R1 | buttons 4, 5 | While customizing a board, switch the board. While racing, they do nothing |
-| D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. While customizing: move between settings |
+| L1, R1 | buttons 4, 5 | In the board setup, change the part. While racing, they do nothing |
+| D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. In the board setup: the next choice |
 
 The stick dead zone was 0.15 (`PAD_STICK_DEAD`). The earlier implementation ignored face buttons while the globe was open.
 

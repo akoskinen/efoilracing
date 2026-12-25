@@ -18,6 +18,8 @@ import {
 } from "./riders.js";
 import { colourAfter, colourById, loadBoardState, saveBoardState } from "./boards.js";
 import { createBoardSetup } from "./boardSetup.js";
+import { cleanSetup, partAfter, partById, setupRide, STANDARD_SETUP } from "./foilSetup.js";
+import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, speedLens, expandTileIndexRange,
@@ -1199,7 +1201,6 @@ function stepOwnProp(dt) {
 }
 
 // The model's parts from the wing under the mast, in metres.
-const WING_TIP_AT_M = { ahead: 0.155, up: -0.006 };
 const PROP_AT_M = { ahead: PROP.z / 2, up: PROP.y / 2 };
 
 /** Lay the air the wing tips and the mast drag down, for whichever board the camera is on. */
@@ -1243,10 +1244,12 @@ function stepBubbles(r) {
     return [x + v[0], y + v[1], level + v[2], quiet * pull(d), Math.max(0, d)];
   };
   const part = (at, out = 0) => wing.map((v, i) => v + side[i] * out + up[i] * at.up + ahead[i] * at.ahead);
-  const tip = sign => part(WING_TIP_AT_M, sign * WING_HALF_SPAN_REAL_M);
+  const wide = r.own ? ownRide.tip : STANDARD_TIP;
+  const tip = sign => part({ ahead: wide.aheadM, up: -wide.droopM }, sign * wide.halfM);
   const spin = r.prop && r.prop.open > 0.5 ? {
     at: point(part(PROP_AT_M), d => propAir(r.prop.revs) * Math.max(0, Math.min(1, d / 0.1))),
-    angle: r.prop.angle, side, up, back: ahead.map(v => -v), radiusM: PROP.radius / 2
+    angle: r.prop.angle, side, up, back: ahead.map(v => -v), radiusM: PROP.radius / 2,
+    blades: r.own && boardState.setup.prop !== 'fixed' ? 2 : FIXED_BLADES
   } : null;
   const rise = Math.max(0.2, up[0] * n[0] + up[1] * n[1] + up[2] * n[2]);
   const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
@@ -4506,7 +4509,9 @@ let boardLiftT = 0;
 // at once up, which wobbles, follows throttle changes, rises to keep the low
 // rail clear, and sets a little of the top speed. A prop breach loses thrust
 // for RIDE_BREACH_HOLD_S; a touchdown scrubs speed for RIDE_TOUCH_HOLD_S.
-const rideHeight = createRideHeight((Math.random() * 4294967296) >>> 0);
+// The player's own wings set the numbers (foilSetup.js, applySetup).
+const rideTune = { ...RIDE_TUNING };
+const rideHeight = createRideHeight((Math.random() * 4294967296) >>> 0, rideTune);
 let rideHeightM = RIDE_NOMINAL_M;
 let rideSpeedScale = 1;
 let propBreachS = 0;
@@ -4767,7 +4772,7 @@ function stepRideHeight(dt) {
     throttle: ridePowerPct() / 100,
     leanDeg: Math.sign(bankAngleDeg) * carveDeg,
     kmh: speed * speedConversion,
-    liftKmh: BOARD_LIFT_KMH,
+    liftKmh: ownRide.liftKmh,
     foil,
     floorM: leanFloorM(absBank),
     clearM: railClearanceM(absBank, RAIL_CLEARANCE_REAL_M),
@@ -4784,7 +4789,7 @@ function stepRideHeight(dt) {
 }
 
 function stepBoardLift(dt) {
-  const up = (speed * speedConversion) > BOARD_LIFT_KMH;
+  const up = (speed * speedConversion) > ownRide.liftKmh;
   const step = (dt > 0 ? dt : 0) / (up ? BOARD_TAKEOFF_S : BOARD_TOUCHDOWN_S);
   boardLiftT = Math.max(0, Math.min(1, boardLiftT + (up ? step : -step)));
   const t = boardLiftT;
@@ -4960,8 +4965,10 @@ function pollPadButtons(dt, list) {
   if (rose('r3')) resetPadChase();
   if (rose('square') && !pro) return openBoardSetup();
   if (pro) {
-    if (rose('left') || rose('l1')) stepBoard(-1);
-    if (rose('right') || rose('r1')) stepBoard(1);
+    if (rose('l1')) boardSetup.stepTab(-1);
+    if (rose('r1')) boardSetup.stepTab(1);
+    if (rose('left') || rose('up')) stepBoard(-1);
+    if (rose('right') || rose('down')) stepBoard(1);
     if (rose('cross') || rose('circle') || rose('square')) boardSetup.set(false);
   } else if (!pro) {
     if (rose('up')) toggleGhostLabel();
@@ -4972,7 +4979,7 @@ function pollPadButtons(dt, list) {
 // The right stick flies the chase camera. Sideways orbits it round the
 // board. Pushing up lowers it and pulling down raises it, the way a
 // third-person game tips the view. R1 and L1, held, glide it in and out
-// (in the customizer they switch boards instead). In race zoom and the
+// (in the board setup they switch parts instead). In race zoom and the
 // overviews L1 and R1 zoom the view the same smooth way. Every move eases
 // in and out over PAD_EASE_S, so a run filmed off the screen is smooth.
 // Once moved, chase stays where the pad left it at any speed. A click on
@@ -5287,10 +5294,10 @@ function interpPiecewise(table, spd){
   return (last.radius !== undefined) ? last.radius : last.factor;
 }
 
-function getTurnRadius(speedKmh, angleDeg) {
+function getTurnRadius(speedKmh, angleDeg, rider = activeRider) {
   let ang = Math.max(0, Math.min(55, angleDeg));
-  const base30    = interpPiecewise(activeRider.baseline, speedKmh);
-  const factorMax = interpPiecewise(activeRider.reduce, speedKmh);
+  const base30    = interpPiecewise(rider.baseline, speedKmh);
+  const factorMax = interpPiecewise(rider.reduce, speedKmh);
   const radiusAt50= base30 * factorMax;
   
   if (ang < 30) {
@@ -5316,7 +5323,18 @@ let heading = 0;
 let speed   = 0;
 
 const boardState = loadBoardState();
-const activeRider = riderDynamics(STANDARD_TUNE);
+const standardRider = riderDynamics(STANDARD_TUNE);
+const activeRider = { ...standardRider };
+const STANDARD_TIP = wingTip(STANDARD_SETUP.front);
+const ownRide = { liftKmh: BOARD_LIFT_KMH, coast: 1, tip: STANDARD_TIP };
+/** Ride as the chosen wings and propeller do. */
+function applySetup() {
+  const ride = setupRide(boardState.setup);
+  Object.assign(activeRider, riderDynamics(ride.tune));
+  Object.assign(rideTune, ride.height);
+  Object.assign(ownRide, { liftKmh: ride.liftKmh, coast: ride.coast, tip: wingTip(boardState.setup.front) });
+}
+applySetup();
 setBoardSkin(colourById(boardState.colour).skin);
 
 const pos   = { x: 0, y: 0 };
@@ -6192,7 +6210,7 @@ function ridePowerPct() {
 function turnRateAt(speedKmh, leanDeg) {
   const absBank = Math.abs(leanDeg);
   const steerDeg = Math.min(absBank, BANK_ANGLE_MAX);
-  const radius = getTurnRadius(speedKmh, steerDeg);
+  const radius = getTurnRadius(speedKmh, steerDeg, standardRider);
   const steerRad = steerDeg * Math.PI / 180;
   return (steerRad * turnGain) * ((1 / radius) + lowFactor) / railRadiusScale(absBank);
 }
@@ -7406,7 +7424,7 @@ function updateRide(dt) {
     const power = keys['ArrowUp'] ? 1 : pad.connected ? pad.throttle : 0;
     const ms = speed * speedConversion / 3.6;
     const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
-    const drag = (1 - foil) * (0.35 + 0.09 * ms * ms) + foil * (0.32 + 0.0058 * ms * ms)
+    const drag = (1 - foil) * (0.35 + 0.09 * ms * ms) + foil * (0.32 + 0.0058 * ms * ms) * (0.55 + 0.45 * ownRide.coast)
       + surf.foam * 2.2 + Math.max(0, ms - 15 * Math.max(1, sea.surf.place.slow)) * 0.6;
     speed += (surf.push - Math.min(drag, ms * 4)) * 3.6 / speedConversion * dt;
     if (power > 0 && thrust) speed += surfThrust(power * top, drag * 3.6 / speedConversion) * dt;
@@ -7415,7 +7433,11 @@ function updateRide(dt) {
     // Holding the trigger holds the power, so a slope moves the speed it holds.
     const target = pad.throttle > 0 ? Math.max(0, pad.throttle * top + swellPush * SWELL_HOLD_S) : 0;
     if (speed < target) { if (thrust) speed = Math.min(target, speed + Math.max(0, activeRider.accelRate + swellPush) * dt); }
-    else if (speed > target) speed = Math.max(target, speed - Math.max(0, activeRider.decelRate - swellPush) * dt);
+    else if (speed > target) {
+      // Without power the propeller holds the board back, a folded one less.
+      const slow = activeRider.decelRate * (pad.throttle > 0 ? 1 : ownRide.coast);
+      speed = Math.max(target, speed - Math.max(0, slow - swellPush) * dt);
+    }
   } else {
     if (keys['ArrowUp'] && thrust) speed += activeRider.accelRate * dt;
     if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
@@ -8029,7 +8051,6 @@ function renderLapList(force) {
 
 // The foil in real metres. Every view draws the craft at real size.
 const MAST_REAL_M = 0.85;               // deck underside to the wing
-const WING_HALF_SPAN_REAL_M = 0.225;
 const BOARD_HALF_BEAM_REAL_M = 0.30;
 const RAIL_CLEARANCE_REAL_M = 0.07;
 const MAST_M = MAST_REAL_M;
@@ -8071,14 +8092,14 @@ function wingDepthRealM(rollRad, rideM = BOARD_LIFT_M) {
 // the inside of the turn, and the mast crosses the water between the wing and
 // the deck. Off the foil the board rolls flat on the water. Lengths are in
 // metres; sideways offsets are along the board's right, from the wing.
-function foilStance(liftM, rollRad, rideM = BOARD_LIFT_M) {
+function foilStance(liftM, rollRad, rideM = BOARD_LIFT_M, tip = STANDARD_TIP) {
   const rise = Math.min(1, Math.max(0, liftM) / BOARD_LIFT_M);
   const c = Math.cos(rollRad);
   const s = Math.sin(rollRad);
   const deckReal = rise * Math.max(0, MAST_REAL_M * c - wingDepthRealM(rollRad, rideM));
   const wingZ = deckReal - MAST_REAL_M * c;
   // The high tip is on the outside of the turn.
-  const tipZ = wingZ + WING_HALF_SPAN_REAL_M * Math.abs(s);
+  const tipZ = wingZ + tip.halfM * Math.abs(s) - tip.droopM * c;
   const absDeg = Math.abs(rollRad) * 180 / Math.PI;
   // The low rail, out past the mast, from the wing.
   const railSideM = (rollRad < 0 ? -1 : 1) * railLateralM(absDeg, MAST_REAL_M, BOARD_HALF_BEAM_REAL_M);
@@ -8086,7 +8107,7 @@ function foilStance(liftM, rollRad, rideM = BOARD_LIFT_M) {
     deckM: deckReal,
     deckSideM: rise * MAST_REAL_M * s,
     waterSideM: -wingZ * s / Math.max(0.2, c),
-    tipSideM: -Math.sign(s) * WING_HALF_SPAN_REAL_M * c,
+    tipSideM: -Math.sign(s) * tip.halfM * c,
     tipBreachM: rise > 0.98 ? Math.max(0, tipZ) : 0,
     railSideM,
     railAheadM: DECK_AHEAD_OF_MAST_M,
@@ -8232,7 +8253,7 @@ function stepWakes(dt) {
   rideOdoLast = { x: pos.x, y: pos.y };
   rideClockS += dt;
   const rollRad = bankAngleDeg * Math.PI / 180;
-  const stance = foilStance(shownBoardLiftM, rollRad, rideHeightM);
+  const stance = foilStance(shownBoardLiftM, rollRad, rideHeightM, ownRide.tip);
   const foil = Math.min(1, shownBoardLiftM / BOARD_LIFT_M);
   airSplash.t += dt;
   const quiet = offTheFlat();
@@ -8728,6 +8749,8 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
+    // A lap does not say yet what it was ridden with, so a ghost has the standard setup.
+    setup: ghost ? STANDARD_SETUP : boardState.setup,
     prop: ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
     ...(underWater() ? { under: boardUnder(showSpray == null ? !ghost : !!showSpray, x, y) } : null),
     spray: !underWater() && (showSpray == null ? !ghost : !!showSpray)
@@ -10628,16 +10651,27 @@ function pickBoard(id) {
   boardState.colour = colourById(id).id;
   setBoardSkin(colourById(id).skin);
   saveBoardState(boardState);
-  boardSetup.show(boardState.colour);
+  boardSetup.show(boardState);
+}
+
+/** A choice in the setup view: a colour, or a part. The wings stay as they are in a timed lap. */
+function pickPart(kind, id) {
+  if (kind === 'board') return pickBoard(id);
+  if (lapActive) return;
+  boardState.setup = cleanSetup({ ...boardState.setup, [kind]: partById(kind, id).id });
+  applySetup();
+  saveBoardState(boardState);
+  boardSetup.show(boardState);
 }
 
 function stepBoard(dir) {
-  pickBoard(colourAfter(boardState.colour, dir).id);
+  const { tab } = boardSetup;
+  pickPart(tab, tab === 'board' ? colourAfter(boardState.colour, dir).id : partAfter(tab, boardState.setup[tab], dir).id);
 }
 
 function openBoardSetup() {
   if (gamePaused || camFlight || atlas.anim || startHold) return;
-  boardSetup.set(true, atlas.open ? 'Done' : 'Ride it');
+  boardSetup.set(true, { done: atlas.open ? 'Done' : 'Ride it', locked: lapActive });
 }
 
 function handleSetupKey(e) {
@@ -10646,8 +10680,10 @@ function handleSetupKey(e) {
   if (e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('#boardSetup button'))) return true;
   const done = e.key === 'Escape' || e.key === 'Enter' || e.key === 'c' || e.key === 'C';
   if (done && !e.repeat) boardSetup.set(false);
-  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') stepBoard(-1);
-  else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') stepBoard(1);
+  else if (e.key === 'ArrowLeft') boardSetup.stepTab(-1);
+  else if (e.key === 'ArrowRight') boardSetup.stepTab(1);
+  else if (e.key === 'ArrowUp') stepBoard(-1);
+  else if (e.key === 'ArrowDown') stepBoard(1);
   // The other keys belong to the ride, which is waiting.
   e.preventDefault();
   return true;
@@ -10669,7 +10705,7 @@ boardSetup = createBoardSetup({
   root: document.getElementById('boardSetup'),
   draw: drawBoardPortrait,
   bindTap: bindChromeTap,
-  onPick: pickBoard,
+  onPick: pickPart,
   // The ride waits, a timed lap and its clock too.
   onOpen() {
     for (const key of Object.keys(keys)) keys[key] = false;
@@ -10682,7 +10718,7 @@ boardSetup = createBoardSetup({
   }
 });
 let setupPausedRide = false;
-boardSetup.show(boardState.colour);
+boardSetup.show(boardState);
 bindChromeTap(document.getElementById('boardSetupBtn'), openBoardSetup);
 bindChromeTap(document.getElementById('ghostLabelBtn'), toggleGhostLabel);
 bindChromeTap(document.getElementById('editTrackLink'), editCurrentTrack);

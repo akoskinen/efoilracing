@@ -5,13 +5,12 @@
 //   node tools/mastArt.mjs scan.glb foil.jpg
 //   node tools/fixFoil.mjs scan.glb [art.jpg or ''] [foil.jpg]
 //
-// Of the scan, a Lift X, only the foil is left: mast, motor body and wings. The game
+// Of the scan, a Lift X, only the mast and the motor body are left. The game
 // has the model's +X to starboard, which makes a glTF its own mirror image, so the
 // foil is turned over here and the Lift logos on the mast read the right way.
 //
-// - The front wing moves forward, so its leading edge is the foremost edge and
-//   the fuselage ends inside it (Antti, 25 December 2026: there is no tip ahead
-//   of the wing).
+// - The scan's wings and fuselage are cut off under the mast. The wings one can
+//   choose from, each with its own piece of fuselage, are made in foilShapes.js.
 // - The scan's folded propeller and the end of its motor are too rough to use. A
 //   new end, hub and blades are built here (propeller.js has their measures).
 //   The blades are drawn out, blade A up and B down, as the parts `hub`, `bladeA`
@@ -58,22 +57,7 @@ const index = read(prim.indices).map(v => v[0]);
 const tris = [];
 for (let i = 0; i < index.length; i += 3) tris.push([index[i], index[i + 1], index[i + 2]]);
 
-// --- The front wing ---
 const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
-const FORWARD = 0.164;     // 8.2 cm: the leading edge ends 1.5 cm ahead of where the tip was
-const WING_BACK = 0.115;   // where the wing's own skin starts, and its leading edge
-const WING_FRONT = 0.334;
-for (const p of pos) {
-  const [x, y, z] = p;
-  if (y > 0.12 || z < 0.1) continue;
-  if (y > 0.039) {
-    // The fuselage in front of the mast: its end sinks into the wing.
-    p[1] = y - 0.016 * smooth(0.2, 0.45, z);
-    p[2] = z - 0.007 * smooth(0.2, 0.467, z);
-  } else if (Math.abs(x) > 0.0145) p[2] = z + FORWARD;
-  // The strip under the fuselage, no wider than that, stays joined to it, and stretches.
-  else p[2] = z + FORWARD * Math.max(0, Math.min(1, (z - WING_BACK) / (WING_FRONT - WING_BACK)));
-}
 
 // --- The propeller ---
 // Off with the scan's, and the rounded end of the motor.
@@ -82,11 +66,13 @@ const isTail = i => pos[i][2] < END && pos[i][1] > 0.12 && pos[i][1] < 0.35;
 const dark = uv[tris.find(t => t.every(i => isTail(i) && pos[i][2] < -0.52))[0]];
 // Off with the scan's board too: cut the mast where the new one's flare takes over.
 const CUT = 1.655;
+// And at the foot, inside the new fuselage.
+const FOOT = 0.076;
 const cuts = new Map();
-const cutAt = (a, b) => {
-  const key = a < b ? `${a},${b}` : `${b},${a}`;
+const cutAt = (a, b, high) => {
+  const key = `${high}|${a < b ? `${a},${b}` : `${b},${a}`}`;
   if (!cuts.has(key)) {
-    const f = (CUT - pos[a][1]) / (pos[b][1] - pos[a][1]);
+    const f = (high - pos[a][1]) / (pos[b][1] - pos[a][1]);
     for (const list of [pos, nor, uv]) list.push(list[a].map((v, k) => v + (list[b][k] - v) * f));
     cuts.set(key, pos.length - 1);
   }
@@ -95,30 +81,15 @@ const cutAt = (a, b) => {
 const body = [];
 for (const t of tris) {
   if (t.some(isTail)) continue;
-  const poly = [];
-  t.forEach((a, k) => {
-    const b = t[(k + 1) % 3];
-    if (pos[a][1] <= CUT) poly.push(a);
-    if ((pos[a][1] - CUT) * (pos[b][1] - CUT) < 0) poly.push(cutAt(a, b));
-  });
+  let poly = t;
+  for (const [high, side] of [[CUT, 1], [FOOT, -1]]) {
+    const over = i => (pos[i][1] - high) * side;
+    poly = poly.flatMap((a, k) => {
+      const b = poly[(k + 1) % poly.length];
+      return [...(over(a) <= 0 ? [a] : []), ...(over(a) * over(b) < 0 ? [cutAt(a, b, high)] : [])];
+    });
+  }
   for (let k = 2; k < poly.length; k++) body.push([poly[0], poly[k - 1], poly[k]]);
-}
-// The scan's rear wing has the old board's turquoise on it, the front one specks of it.
-const blackened = new Map();
-for (const t of body) {
-  const mid = [0, 1, 2].map(k => (pos[t[0]][k] + pos[t[1]][k] + pos[t[2]][k]) / 3);
-  const rear = mid[2] < -0.5 && mid[1] < 0.12;
-  const front = mid[2] > 0.1 && mid[1] < 0.039;
-  if (!rear && !front) continue;
-  t.forEach((i, k) => {
-    if (!blackened.has(i)) {
-      blackened.set(i, pos.length);
-      pos.push([...pos[i]]);
-      nor.push([...nor[i]]);
-      uv.push(dark);
-    }
-    t[k] = blackened.get(i);
-  });
 }
 // Turned over, port to starboard.
 for (const i of new Set(body.flat())) { pos[i][0] *= -1; nor[i][0] *= -1; }

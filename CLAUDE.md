@@ -68,7 +68,7 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - Every pad camera move eases in and out (`PAD_EASE_S`). Antti wants smooth camera runs he can film for Instagram, so keep the moves granular and eased.
 - The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
 - Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
-- R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the customizer, L1 and R1 still switch boards.
+- R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the board setup, L1 and R1 change the part and the D-pad the choice.
 
 ## Just landed: globe gestures (waiting for Antti's check on iPad and iPhone)
 
@@ -302,7 +302,7 @@ Branch `cursor/underwater`, 25 December 2026. Details are in the roadmap under "
 - A wave lower than about half a metre no longer moves the board much, and one over 2.4 m carries it as before. White water gives way: on the foil it passes under the board while it is lower than the deck, and a hull in it sinks in, rolls and wallows (`cushion` in `waveRide.js`, numbers in `WAVE_TUNING`).
 - On a breaking wave the camera goes into the water when that is where it is. Do not bring back a push that keeps it out (Antti: "instead of fighting it, I think we should embrace it"). Anywhere else, the right stick up or a swipe up takes it down through the surface (`stepDive` in `engine.js`). Steered there, nothing may hold it at the surface or slow it on the way (Antti): `climbTo` in `chaseCam.js` is one pace all the way down, and it may rest half in.
 - `underwater.js` draws it: Snell's window, the mirror outside it, beams of light, the wave from inside, specks, bubbles rising under white water, and both pictures at once while the lens is half in. The water and the wave must take their light from the same function (`lightIn`), or the wave ends in a hard line. Keep the beams few, broad and slow (Antti: "way too busy and flickery"). `bubbles.js` lays the air from the wing tips and the mast. The board from below is in `chaseBoard3d.js` (`pose.under`).
-- The folding propeller opens, spins and blurs with the motor, 5000 rpm flat out (`propeller.js`), and leaves a spiral of bubbles. Its shape is from Antti's product pictures and it turns counterclockwise seen from behind. Its parts, and the front wing's place, come from `tools/fixFoil.mjs`, which makes `efoil.glb` from the scan. The wing's leading edge is the foremost edge: no fuselage tip ahead of it (Antti).
+- The folding propeller opens, spins and blurs with the motor, 5000 rpm flat out (`propeller.js`), and leaves a spiral of bubbles. Its shape is from Antti's product pictures and it turns counterclockwise seen from behind. Its parts come from `tools/fixFoil.mjs`, which makes `efoil.glb` from the scan. The front wing's leading edge is the foremost edge: no fuselage tip ahead of it (Antti).
 - Anything new drawn on the game canvas must be skipped while `underWater()`, or it floats over the picture.
 - The trails live 13 s. The older they are the more the eddies bend them, tear them open and spread them, until the sea has taken them back (Antti; `stray`, `torn`, `veils` in `bubbles.js`). They must never end in a cut: the board's picture sees 160 m under water (`TRAIL_SEEN_M` in `chaseBoard3d.js`).
 - Where the lip lands, clouds of bubbles shoot down, swirl and thin out (`PLUME_VERT` in `underwater.js`). Above, the foam a wave leaves behind it opens into lace (`leftFoam` in `shoreBreak.js`).
@@ -319,16 +319,20 @@ Same branch, `cursor/underwater`, 25 December 2026. Details are in the roadmap u
 
 Same branch, `cursor/underwater`, 25 December 2026. The board is Antti's own, a Lift5 Laird 5'2, built from product pictures by `tools/fixFoil.mjs` (shape in `lairdShape.mjs`, skin from `lairdArt.mjs`). Never edit `efoil.glb` by hand. In the model +X is starboard, so a scan or a normal glTF must be turned over first, or its logos read backwards. Its length and place over the mast are also in `engine.js` (`BOARD_LENGTH_M`, `DECK_AHEAD_OF_MAST_M`) and in `HULL_SLICES` in `rideHeight.js`: change them together.
 
-## Just landed: the board setup, step 1 (waiting for Antti's check in Safari, on the iPhone and with the pad)
+## Just landed: the board setup, steps 1 and 2 (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
 Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. Details and Antti's decisions for the next steps are in the roadmap under "Milestone: the board setup".
 
 - **C Board setup** fills the screen with the real 3D board (`boardSetup.js`, drawn by `drawBoardPortrait` in `chaseBoard3d.js`). Drag to turn it, pinch or scroll to come closer. The ride waits while it is open, and a timed lap's clock with it.
 - Three colours of the Laird 5'2 in `boards.js`: Blue Java (the standard), Off-White and Hex Black. **Colours never change how it rides** (Antti). The skins come from `tools/lairdArt.mjs`, never drawn by hand.
-- The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. Every board rides on `STANDARD_TUNE` in `riders.js` (48 km/h) until the wings and propellers have numbers.
+- The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. `STANDARD_TUNE` in `riders.js` (48 km/h) is the ride of the standard setup.
 - `body.setup-open` and `boardSetup.open` replace the old `pro-open`.
 - The mast's small white label is on the trailing edge on both sides (Antti). `tools/mastArt.mjs` moves it in the scan's picture, and `fixFoil.mjs` takes that picture as its last argument.
-- Antti likes the "How it rides" design in the concept pictures: bars per setup, with a white mark for the standard one. Keep to it.
+- Four front wings, five back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. It must ride exactly as before; `foilSetup.test.js` holds it to that.
+- **What each part does to the ride is my estimate until Antti corrects it.** Change the numbers in `foilSetup.js` and nowhere else.
+- "How it rides" is Antti's favourite part: a bar per value and a white mark for the standard setup. It must show what the ride really uses (`rideBars` reads `setupRide`), never numbers of its own.
+- Wings and propeller are locked while a lap is timed, colours are not. Ghosts wear the standard setup until laps store theirs.
+- **Laps don't store their setup yet**, so laps on different wings can't be told apart on the leaderboard. That step should come before this goes live.
 
 ## Next: commentary
 

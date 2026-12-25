@@ -94,7 +94,7 @@ test('the board is a Laird 5\'2: its size, and its middle ahead of the mast', ()
   assert.ok(Math.abs(max[0] + min[0]) < 1e-3, 'alike on both sides');
 });
 
-test('the board model has the propeller\'s parts, and the wing is its foremost edge', () => {
+test('the board model has the propeller\'s parts, and no wing of its own', () => {
   const file = fs.readFileSync(new URL('./assets/board/efoil.glb', import.meta.url));
   const len = file.readUInt32LE(12);
   const json = JSON.parse(file.subarray(20, 20 + len));
@@ -102,18 +102,10 @@ test('the board model has the propeller\'s parts, and the wing is its foremost e
   assert.deepEqual(prims.map(p => p.extras.part), ['body', 'hub', 'bladeA', 'bladeB', 'deck']);
   const a = json.accessors[prims[0].attributes.POSITION];
   const at = 28 + len + json.bufferViews[a.bufferView].byteOffset;
-  let front = [0, 0, -9];
-  let wing = -9;
-  let over = -9;
+  // Only the mast and motor are left of the scan: the wings come from foilShapes.js,
+  // so one left in here would show through every other. Model units are half a metre.
   for (let i = 0; i < a.count; i++) {
     const p = [0, 4, 8].map(o => file.readFloatLE(at + i * 12 + o));
-    if (p[1] > 0.12) continue;
-    if (p[2] > front[2]) front = p;
-    if (Math.abs(p[0]) > 0.03) wing = Math.max(wing, p[2]);
-    // Higher than the wing's own skin is thick there: the fuselage.
-    else if (p[1] > 0.029) over = Math.max(over, p[2]);
+    assert.ok(Math.abs(p[0]) < 0.15 && p[1] > 0.07, `part of a wing at ${p}`);
   }
-  // Model units are half a metre: at least a centimetre ahead.
-  assert.ok(front[1] < 0.02 && front[2] - wing < 0.01, `foremost ${front}, wing ${wing}`);
-  assert.ok(wing - over > 0.02, `wing ${wing}, fuselage ${over}`);
 });
