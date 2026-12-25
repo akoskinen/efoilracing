@@ -48,7 +48,8 @@ import { hazeThin } from "./chaseAir.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
-import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
+import { leftS } from './shoreBreak.js';
+import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfPast, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
 import { LENS_M, waterFog } from './underwater.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
@@ -847,7 +848,8 @@ function drawChaseGround(dim) {
     // The short bank lifts the satellite where there is no reality mesh.
     // On the Helsinki shore the mesh is the land, so the photo stays flat
     // and shows through only as water.
-    if (landFieldReady() && !elevationActive() && !realityMeshActive() && !townActive()) {
+    // Nor where the town stands in the ground's own picture (chaseLand.js).
+    if (landFieldReady() && !elevationActive() && !realityMeshActive() && !townActive() && !landDrawn()) {
       const ppm = pixelsPerMeter();
       // Lifted tiles are cached; a new land field or course starts afresh.
       const field = landField();
@@ -901,6 +903,7 @@ function drawChaseGround(dim) {
 // From high up the photo comes back, on the same fade as the city, so the
 // hand-over to and from the globe still shows the same picture.
 let lastScape = null;
+const landDrawn = () => !!lastScape?.town && !!surfSpotNear(lastScape.lat, lastScape.lng);
 function rideSceneAmount() {
   const cam = viewCamera();
   const eyeM = cam.eyeZ / pixelsPerMeter();
@@ -1025,6 +1028,7 @@ function stepSea(dt) {
   if (sea.surf) {
     sea.surf.time = sea.time;
     sea.surf.waves = surfWaves(sea.surf.place, sea.time);
+    sea.surf.past = surfPast(sea.surf.place, sea.time, leftS(sea.surf.place.slow));
   }
   sea.amount = settling ? Math.max(0, sea.amount - dt / SEA_SETTLE_S) : Math.min(venue.amount, sea.amount + dt / SEA_FADE_IN_S);
   const cam = viewCamera();
@@ -1094,7 +1098,7 @@ const DIVE_FAR_M = 1;
 // `off` is how far the eye is from where the pose has it, metres. `eye` is
 // what the picture needs to know, or null with the eye well clear of the water.
 const dive = { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null };
-const bubbles = createBubbles();
+const bubbles = createBubbles(fingerPointer.matches ? 0.55 : 1);
 let diveWarm = 0;
 let diveScape = null;
 
@@ -1177,7 +1181,8 @@ function boardUnder(own, x, y) {
   const ppm = pixelsPerMeter();
   return {
     fog: [waterFog(tint, -1), waterFog(tint, 1)],
-    bubbles: own ? out => bubbles.fill(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null
+    bubbles: own ? out => bubbles.fill(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null,
+    veils: own ? out => bubbles.veils(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null
   };
 }
 

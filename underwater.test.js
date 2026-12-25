@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SUN_UNDER, beamStep, tintLift, waterFog } from './underwater.js';
-import { BUBBLES_MAX, TRAIL_S, createBubbles, mastAir, tipAir } from './bubbles.js';
+import { BUBBLES_MAX, TRAIL_S, createBubbles, mastAir, tipAir, stray } from './bubbles.js';
 import { SURF_UNDER_VERT, SURF_VERT, SURF_SPOTS, placeSurf, surfAt, surfDepth, surfStart, surfWaves } from './surf.js';
 import { climbTo, makeCamera } from './chaseCam.js';
 import { underHz } from './waterSound.js';
@@ -105,9 +105,25 @@ test('a trail starts at the wing, opens behind it and stays under the surface', 
   }
   assert.ok(first > -0.3, `starts ${first} m behind`);
   assert.ok(wide[1] > wide[0], `${wide}`);
-  // Somewhere else it starts afresh.
+  // Somewhere else a new one starts, and the old one stays where it was. Nothing
+  // is drawn in between.
   b.step(t + 0.02, [[x + 500, 0, 0, 1, 1], [x + 500, 0, 0, 1, 1], [x + 500, 0, 0, 1, 0]]);
-  assert.equal(b.fill(out, t + 0.02, [x, 0, 0]), 0);
+  const m = b.fill(out, t + 0.02, [x, 0, 0]);
+  assert.ok(m > 500);
+  for (let i = 0; i < m; i++) assert.ok(out.alpha[i] < 0.02 || out.pos[i * 3] < x + 2 || out.pos[i * 3] > x + 498, `${out.pos[i * 3]}`);
+  // In the end the sea has taken it back.
+  b.step(t + TRAIL_S + 2, [[x + 500, 0, 0, 1, 0], [x + 500, 0, 0, 1, 0], [x + 500, 0, 0, 1, 0]]);
+  assert.equal(b.fill(out, t + TRAIL_S + 2, [x, 0, 0]), 0);
+});
+
+test('a trail wanders further from its path the older it is', () => {
+  const off = age => {
+    let far = 0;
+    for (let x = 0; x < 60; x += 0.5) far = Math.max(far, Math.hypot(...stray(x, 3, -0.6, age, [0, 0, 0])));
+    return far;
+  };
+  assert.ok(off(0) < 0.01, `${off(0)}`);
+  assert.ok(off(2) > off(0.5) && off(9) > 1.5 * off(2), `${off(0.5)} ${off(2)} ${off(9)}`);
 });
 
 test('going in leaves a cloud that is soon gone', () => {

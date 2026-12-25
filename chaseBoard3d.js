@@ -29,7 +29,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
-import { BUBBLES_MAX } from './bubbles.js';
+import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
 import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
@@ -536,13 +536,116 @@ void main() {
   float r = dot(c, c);
   if (r > 1.0) discard;
   float l = lump(gl_PointCoord * 5.0 + vOwn * 40.0) * 0.6 + lump(gl_PointCoord * 11.0 + vOwn * 70.0) * 0.4;
-  float a = vAlpha * smoothstep(0.0, 0.55, l + 0.35 - r * 0.9);
+  // Soft at the rim, or a row of them looks like beads.
+  float a = vAlpha * min(1.0, 1.5 * (1.0 - r)) * smoothstep(0.0, 0.7, l + 0.35 - r * 0.6);
   if (a < 0.01) discard;
   vec3 col = mix(vec3(0.66, 0.86, 0.90), vec3(1.0), clamp(0.35 - 0.35 * c.y + 0.6 * l, 0.0, 1.0));
   col = mix(uFogUp, col, exp(-0.075 * vWay));
   gl_FragColor = vec4(col * a, a);
 }`;
+
+// The bands of the finest air (veils in bubbles.js), always turned to the eye.
+const VEIL_VERTEX = `
+attribute vec3 aTan;
+attribute vec4 aLook; // half the width, how strong, how old, seconds along
+attribute float aSide;
+uniform float uPx;
+uniform float uPpm;
+varying vec4 vLook;
+varying float vSide;
+varying float vWay;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vec3 t = (modelViewMatrix * vec4(aTan, 0.0)).xyz;
+  vec3 side = cross(t, mv.xyz);
+  float l = length(side);
+  float way = max(1.0, -mv.z);
+  // Never thinner than a hair, but then fainter.
+  float wide = max(aLook.x * uPpm, 0.9 * way / uPx);
+  mv.xyz += l > 1e-4 ? side / l * aSide * wide : vec3(0.0);
+  gl_Position = projectionMatrix * mv;
+  vLook = aLook;
+  vLook.y *= min(1.0, aLook.x * uPpm / wide * 1.5);
+  // Seen end on it would be one thick white wall.
+  vLook.y *= mix(0.25, 1.0, l / max(length(t) * length(mv.xyz), 1e-4));
+  vSide = aSide;
+  vWay = way / uPpm;
+}`;
+const VEIL_FRAGMENT = `
+uniform vec3 uFogUp;
+varying vec4 vLook;
+varying float vSide;
+varying float vWay;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float lump(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
+}
+void main() {
+  float old = vLook.z;
+  // Strands that wind round each other, and come apart as it ages.
+  float bend = lump(vec2(vLook.w * 3.0, 3.7)) - 0.5;
+  float v = vSide + bend * 0.9 * smoothstep(0.02, 0.4, old);
+  float l = lump(vec2(vLook.w * 6.0, v * 1.8)) * 0.5 + lump(vec2(vLook.w * 17.0, v * 3.5 + 9.0)) * 0.3 + lump(vec2(vLook.w * 41.0, v * 6.0 + 5.0)) * 0.2;
+  float rim = 1.0 - vSide * vSide;
+  float a = vLook.y * rim * rim * smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l) * (0.62 * exp(-9.0 * old) + 0.34 * (1.0 - old));
+  a *= smoothstep(0.35, 1.5, vWay);
+  if (a < 0.004) discard;
+  vec3 col = mix(vec3(0.62, 0.86, 0.90), vec3(0.95, 1.0, 1.0), l);
+  col = mix(uFogUp, col, exp(-0.075 * vWay));
+  gl_FragColor = vec4(col * a, a);
+}`;
 let bubbleFx = null;
+function setupVeils(uniforms) {
+  const total = VEILS * VEIL_N;
+  const geo = new THREE.BufferGeometry();
+  const attr = (name, size) => {
+    const a = new THREE.BufferAttribute(new Float32Array(total * 2 * size), size);
+    a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, a);
+    return a;
+  };
+  const parts = { pos: attr('position', 3), tan: attr('aTan', 3), look: attr('aLook', 4) };
+  geo.setAttribute('aSide', new THREE.BufferAttribute(Float32Array.from({ length: total * 2 }, (_, i) => i % 2 ? 1 : -1), 1));
+  const index = [];
+  for (let k = 0; k < VEILS; k++) {
+    for (let i = 0; i < VEIL_N - 1; i++) {
+      const a = (k * VEIL_N + i) * 2;
+      index.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+    }
+  }
+  geo.setIndex(index);
+  const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, uniforms,
+    vertexShader: VEIL_VERTEX, fragmentShader: VEIL_FRAGMENT
+  }));
+  mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = 2.9;
+  mesh.visible = false;
+  gl.scene.add(mesh);
+  return { mesh, parts, out: { pos: new Float32Array(total * 3), tan: new Float32Array(total * 3), look: new Float32Array(total * 4) } };
+}
+
+/** Both edges of each band from its places, in scene units. */
+function syncVeils(pose, ppm) {
+  const v = bubbleFx.veils;
+  const on = !!(pose.under.veils && pose.under.veils(v.out));
+  v.mesh.visible = on;
+  if (!on) return;
+  const { pos, tan, look } = v.parts;
+  for (let i = 0; i < VEILS * VEIL_N; i++) {
+    for (let e = i * 2; e < i * 2 + 2; e++) {
+      pos.setXYZ(e, pose.x + v.out.pos[i * 3] * ppm, -(pose.y + v.out.pos[i * 3 + 1] * ppm), v.out.pos[i * 3 + 2] * ppm);
+      tan.setXYZ(e, v.out.tan[i * 3], -v.out.tan[i * 3 + 1], v.out.tan[i * 3 + 2]);
+      for (let c = 0; c < 4; c++) look.array[e * 4 + c] = v.out.look[i * 4 + c];
+    }
+  }
+  pos.needsUpdate = tan.needsUpdate = look.needsUpdate = true;
+}
+
 function setupBubbles() {
   const geo = new THREE.BufferGeometry();
   const attr = (name, size) => {
@@ -564,7 +667,7 @@ function setupBubbles() {
   points.renderOrder = 3;
   points.visible = false;
   gl.scene.add(points);
-  return { points, pos, size, alpha, uniforms, out: { pos: pos.array, size: size.array, alpha: alpha.array } };
+  return { points, pos, size, alpha, uniforms, veils: setupVeils(uniforms), out: { pos: pos.array, size: size.array, alpha: alpha.array } };
 }
 
 /** The bubbles round `pose`, in scene units. `under.bubbles(out)` fills them in metres from the board. */
@@ -1257,6 +1360,7 @@ function dressWet(cam, pose, ppm) {
   }
   const n = syncBubbles(pose, ppm);
   bubbleFx.points.visible = n > 0;
+  syncVeils(pose, ppm);
 }
 
 /** Build what the first dive needs, ahead of it. */
@@ -1266,20 +1370,23 @@ export function warmUnder() {
   if (!bubbleFx) bubbleFx = setupBubbles();
   craft.wet.forEach(g => { g.group.visible = true; });
   bubbleFx.points.visible = true;
+  bubbleFx.veils.mesh.visible = true;
   gl.renderer.compile(gl.scene, gl.camera);
   undressWet();
 }
 
 function undressWet() {
   for (const g of [...(craft.wet || []), ...(craft.ghostWet || [])]) g.group.visible = false;
-  if (bubbleFx) bubbleFx.points.visible = false;
+  if (bubbleFx) bubbleFx.points.visible = bubbleFx.veils.mesh.visible = false;
 }
 
+const TRAIL_SEEN_M = 160;
 function renderJob(cam, job, ppm) {
   const { renderer } = gl;
   const { box, pose, vw, vh } = job;
   const near = box.minD > 2 && !pose.under ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
-  const far = Math.max(near * 4, box.maxD * 1.15 + 4);
+  // Its trail runs on far behind the board, as far as one can see in there.
+  const far = Math.max(near * 4, box.maxD * 1.15 + 4, pose.under ? TRAIL_SEEN_M * ppm : 0);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
   setProp(pose.prop);
@@ -1329,7 +1436,7 @@ function renderJob(cam, job, ppm) {
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
  * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
  * `prop` { angle, open, sweep } is the propeller (propeller.js).
- * `under` { fog: [dark, light], bubbles(out) } is set with the eye under water. Returns false until the
+ * `under` { fog: [dark, light], bubbles(out), veils(out) } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {

@@ -23,7 +23,8 @@ import { AIR_GLSL, SKY_GLSL } from './chaseAir.js';
 import { WAVE_GLSL } from './chaseWaves.js';
 import { WATER_GLSL } from './chaseWater.js';
 import { SWELL_GLSL } from './swell.js';
-import { FOAM_GLSL, FOAM_N, foamTile } from './foam.js';
+import { foamTexture } from './foam.js';
+import { SURF_BEND_M as BEND_M, SURF_ROUND_M as ROUND_M } from './shoreBreak.js';
 import { underSurfFrag } from './underwater.js';
 
 /**
@@ -34,6 +35,7 @@ import { underSurfFrag } from './underwater.js';
  * wanders from wave to wave; `sideM` where the crest begins to drop on both
  * sides and where it is gone; `reef` whether the bottom shows. `heightM` is the
  * size those numbers are for, `usualM` the size the sim runs it at, if another.
+ * `sand` is the colour of its beach, if not the usual (shoreBreak.js).
  */
 export const SURF_SPOTS = [{
   name: 'Supertubos', lat: 39.3435, lng: -9.366,
@@ -45,7 +47,7 @@ export const SURF_SPOTS = [{
   // in from the south-west, and where it crosses the rest a peak stands up.
   name: 'Praia do Norte', lat: 39.6065, lng: -9.0895,
   peak: { east: -258, south: -168 }, fromDeg: 285,
-  heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
+  sand: [0.783, 0.70, 0.58], heightM: 15, everyS: 14, runM: 608, swell: { heightM: 2.2, periodS: 12, fromDeg: 290 },
   shape: 'peak', inM: 0.6, shiftM: 70, sideM: [15, 260], reef: false, waitSide: -1, waitLookDeg: 42
 }];
 
@@ -299,7 +301,7 @@ export function placeSurf(spot, origin, ppm, heightM = spot.heightM) {
   const runM = out.m + spot.runM + LAY_M - layM;
   return {
     spot, ppm, heightM: h, slow,
-    shape: spot.shape, reach: SHAPES[spot.shape].reach, spill: SHAPES[spot.shape].spill,
+    sand: spot.sand, shape: spot.shape, reach: SHAPES[spot.shape].reach, spill: SHAPES[spot.shape].spill,
     side: spot.sideM, shiftM: spot.shiftM * Math.sqrt(h / spot.heightM),
     // How much longer the crest is, and how gently it bends.
     wide: 1 + 0.8 * Math.max(0, slow - 1),
@@ -423,6 +425,17 @@ export function surfWaves(p, time) {
     const full = p.heightM * surfShare(i);
     const h = full * smooth(-p.comeS, -0.15 * p.comeS, t) * (1 - smooth(endS, last, t));
     if (h > 0.05) out.push({ i, t, h, full, off: surfShift(p, i) });
+  }
+  return out;
+}
+
+/** The same waves and those of the last `extraS` seconds that have died, oldest first: what they left is still there. */
+export function surfPast(p, time, extraS) {
+  const out = [];
+  const last = p.runM / p.speed + p.layS + extraS;
+  for (let i = Math.ceil((time - last) / p.everyS) - 1; (i - 1) * p.everyS < time; i++) {
+    const t = time - surfStart(p, i);
+    if (t > 0 && t <= last) out.push({ i, t, full: p.heightM * surfShare(i), off: surfShift(p, i) });
   }
   return out;
 }
@@ -611,8 +624,6 @@ export function lipShut(p, hit, x, y, eyeM) {
 
 // The crest bends back on both sides of the peak. All three grow with the
 // wave (`wide`).
-const BEND_M = 700;
-const ROUND_M = 3;
 const crestS = (s, r) => Math.sqrt(s * s + r * r) - r;
 
 /**
@@ -1107,7 +1118,6 @@ uniform vec4 u_surfWave;
 uniform float u_surfSlow;
 uniform float u_surfSpill;
 ${WATER_GLSL}
-${FOAM_GLSL}
 void main() {
   if (v_look.w <= 0.004) discard;
   vec2 on = v_on.xy;
@@ -1176,7 +1186,8 @@ void main() {
   float top_ = max(max(${f(FROM[1])} - v_row.x, v_row.x - ${f(FROM[3])}), 0.0);
   float strings = waveNoise(vec2(on.x * 1.3, u_time * 0.7)) * 0.55 + waveNoise(vec2(on.x * 5.0, on.y * 1.6 + u_time * 2.0)) * 0.45;
   float feather = smoothstep(-1.9, -0.1, v_on.z) * (1.0 - smoothstep(0.4, 1.2, v_on.z)) * smoothstep(0.30, 0.75, strings + 0.25 - top_ * 0.16);
-  float much = v_look.x;
+  // What it leaves behind it lies in the sea's own picture (leftFoam).
+  float much = v_look.x * (1.0 - 0.9 * smoothstep(0.7, 3.2, -on.y / v_on.w) * smoothstep(2.6, 4.2, v_on.z));
   if (much > 0.01 || feather > 0.01) {
     // The foam goes where the water goes. "lies" is water at rest: the wave
     // runs in under it, so behind the wave it is left lying and in front it
@@ -1444,14 +1455,7 @@ export function createSurfGpu(gl, link) {
     made[name] = { shape: texture(shape), look: texture(look), face: texture(face) };
     return made[name];
   };
-  const foamTex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, foamTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, FOAM_N, FOAM_N, 0, gl.RGBA, gl.UNSIGNED_BYTE, foamTile());
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+  const foamTex = foamTexture(gl);
 
   const cols = BROKEN + AHEAD + 1;
   const grid = new Float32Array(cols * SURF_Q * 2 * 3);

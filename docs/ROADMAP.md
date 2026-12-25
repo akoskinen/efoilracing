@@ -414,6 +414,20 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 
 **Bubbles** (`bubbles.js`) keep only the way each source went. A bubble's place is worked out from its number, so a trail is already there when the camera dives. More speed, more lean and a tip near the surface draw more air.
 
+**Trails that dissolve, and the churn under the lip** (25 December 2026, Antti: the trails "end too soon and abruptly")
+
+- They were cut by the far plane of the board's picture. It is 160 m under water now (`TRAIL_SEEN_M`).
+- A trail lasts 13 s (`TRAIL_S`). `stray` is how far three sizes of eddy have carried a place, from tables, growing with age; neighbours go nearly the same way, so the string bends and does not fall apart. `torn` opens holes in it. `veils` are soft ribbons along the same path, so the bends show from afar. About 1.9 ms a frame, half of that on touch (`createBubbles(0.55)`).
+- `PLUME_VERT` is the air the lip drives down: puffs and fine bubbles in a box round the eye, 9000 of them, a third on touch. Everything comes from how long ago the lip landed there, so nothing is stored. It goes down in jets, swirls wider with time, and the puffs fade before the fine bubbles. Sizes go by the wave's full height.
+
+## Milestone: the shorebreak (25 December 2026, waiting for Antti's check)
+
+- `SWASH_GLSL` in `shoreBreak.js` is one function for three grounds: the water (`waterFace`), a beach that is only a photo (`beachPhoto`) and the scanned land (`chaseTown.js`, `CLIFF`). All three go by the water map's distance from the shore, so a sheet has no seam. It keeps four sheets at a time (`SHORE_WAVES`).
+- A sheet's front is a throw up a slope: in at the wave's pace, stop, back (`frontAt`). How far goes by the wave (`runUp`). The foam moves with the water, up with the front and back with the drain, less further out, which draws it into strings.
+- `leftFoam` is the foam behind a passed wave: thick close behind, then lace, gone after some 16 s. The wave's own mesh gives its foam over to it behind the crest.
+- A map's shoreline can be far from the beach. At Nazaré a strip of photo with another day's surf showed between the two. `reshore` in `waterMask.js` moves the shore of the baked maps to the scan's.
+- The short raised bank of the photo (`liftGroundQuads`) is off where the scanned land is drawn in the ground's own picture.
+
 **The foil and its propeller** (25 December 2026)
 
 - The board is Antti's own, the Lift5 Laird 5'2 (25 December 2026): 1.575 m long, 59 cm wide, the mast 40 cm from the tail. `tools/lairdShape.mjs` has its outline, thickness, hull panels and pad, measured in Antti's straight-on product picture, and `tools/lairdArt.mjs` makes its skin from the same picture with the painted light taken out. Only the foil is left of the scanned Lift X. The game draws the model's +X to starboard, which mirrors a glTF, so the scan's logos read backwards until `fixFoil.mjs` turned it over. Keep new parts in that sense: +X is starboard.

@@ -302,6 +302,16 @@ Branch `cursor/underwater`, 25 December 2026. Details are in the roadmap under "
 - `underwater.js` draws it: Snell's window, the mirror outside it, beams of light, the wave from inside, specks, bubbles rising under white water, and both pictures at once while the lens is half in. The water and the wave must take their light from the same function (`lightIn`), or the wave ends in a hard line. Keep the beams few, broad and slow (Antti: "way too busy and flickery"). `bubbles.js` lays the air from the wing tips and the mast. The board from below is in `chaseBoard3d.js` (`pose.under`).
 - The folding propeller opens, spins and blurs with the motor, 5000 rpm flat out (`propeller.js`), and leaves a spiral of bubbles. Its shape is from Antti's product pictures and it turns counterclockwise seen from behind. Its parts, and the front wing's place, come from `tools/fixFoil.mjs`, which makes `efoil.glb` from the scan. The wing's leading edge is the foremost edge: no fuselage tip ahead of it (Antti).
 - Anything new drawn on the game canvas must be skipped while `underWater()`, or it floats over the picture.
+- The trails live 13 s. The older they are the more the eddies bend them, tear them open and spread them, until the sea has taken them back (Antti; `stray`, `torn`, `veils` in `bubbles.js`). They must never end in a cut: the board's picture sees 160 m under water (`TRAIL_SEEN_M` in `chaseBoard3d.js`).
+- Where the lip lands, clouds of bubbles shoot down, swirl and thin out (`PLUME_VERT` in `underwater.js`). Above, the foam a wave leaves behind it opens into lace (`leftFoam` in `shoreBreak.js`).
+
+## Just landed: the shorebreak (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Same branch, `cursor/underwater`, 25 December 2026. Details are in the roadmap under "Milestone: the shorebreak".
+
+- `shoreBreak.js` runs sheets of water up the beach and back: a foam edge in tongues, lace that is drawn out as it drains, wet dark sand and a thin line where it stopped. At a surf spot each wave brings its own sheet, elsewhere the swell does, only where swell gets in. Never on lakes.
+- The beach there is painted dry first, because the photo has the surf of another day on it (`drySand`). A spot's sand colour is `sand` in `SURF_SPOTS`.
+- Nazaré's shoreline is the laser scan's, not the map's, which lies some 60 m further out. `node tools/bakeShore.mjs <venue id>` moves it (`shoreFromLand` in `data/venues/index.json`, which `bakeVenues.mjs` keeps to).
 
 ## Just landed: the Lift5 Laird 5'2 (waiting for Antti's check in Safari and on the iPhone)
 

@@ -14,6 +14,7 @@ import { createTrails } from './chaseTrail.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { createReef } from './reef.js';
 import { createSurfGpu, surfAt } from './surf.js';
+import { createShore } from './shoreBreak.js';
 import { LENS_M, createUnderwater } from './underwater.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
@@ -82,7 +83,7 @@ void main() {
     return;
   }
   vec4 water = waterShade(photo, v_delta, v_z);
-  vec3 c = mix(photo, WASH, u_dim);
+  vec3 c = mix(beachPhoto(photo, v_delta, v_z), WASH, u_dim);
   // The board's waves light the washed water, so they read on the dark map.
   if (water.a < 1.0) c = waveShade(c, v_delta, v_z);
   c = mix(c, mix(water.rgb, WASH, u_dim), water.a);
@@ -227,6 +228,7 @@ export function createGroundRenderer(canvas) {
   let surf;
   let deep;
   const reef = createReef(gl);
+  const shore = createShore(gl);
   const skyBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -395,7 +397,9 @@ export function createGroundRenderer(canvas) {
         water.bind(p, 2, air ? venue : null, camera, air ? air.ppm : 1, air ? air.time : 0);
         swell.bind(p, 5, sea, camera);
         reef.bind(p, 7, sea && air ? sea.surf : null, camera, sea ? sea.amount : 0);
+        shore.bind(p, 12);
       };
+      shore.step(air && venue ? sea : null, camera, air ? air.ppm : 1);
       const view = p => {
         gl.useProgram(p);
         const at = name => uniformLoc(gl, p, name);
@@ -530,7 +534,10 @@ export function createGroundRenderer(canvas) {
       let ashore = false;
       if (air && venue && venue.land) {
         if (land === undefined) land = createLand(gl, link);
-        ashore = !!land && land.draw(venue, camera, air, view, 8);
+        ashore = !!land && land.draw(venue, camera, air, view, 8, p => {
+          water.bind(p, 2, venue, camera, air.ppm, air.time);
+          shore.bind(p, 12);
+        });
       }
       if (lifted) {
         // Water in front of the land covers it, and what lies behind is hidden.

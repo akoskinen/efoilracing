@@ -25,7 +25,7 @@ import { AIR_GLSL, SKY_GLSL, SUN_DIR } from './chaseAir.js';
 import { WAVE_GLSL } from './chaseWaves.js';
 import { SWELL_GLSL } from './swell.js';
 import { WATER_GLSL } from './chaseWater.js';
-import { FOAM_GLSL } from './foam.js';
+import { foamTexture } from './foam.js';
 
 /** This far under (or over) the surface the whole lens is. */
 export const LENS_M = 0.34;
@@ -226,7 +226,6 @@ ${SKY_GLSL}
 ${WAVE_GLSL}
 ${SWELL_GLSL}
 ${WATER_GLSL}
-${FOAM_GLSL}
 ${UNDER_GLSL}
 void main() {
   if (v_look.w <= 0.004) discard;
@@ -406,14 +405,111 @@ void main() {
   if (v_a < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 `;
+// What the falling lip drives down. Where it lands, and as long as the white
+// water rolls over a spot, plumes of air shoot down, billow out, are turned
+// about by the eddies they make, and come up again as they fade. Puffs are the
+// mass of it, and the fine bubbles hang on longest.
+const PLUME_VERT = `
+attribute vec4 a_speck;
+uniform float u_plane;
+uniform vec4 u_surfPlace;
+uniform vec4 u_surfWave;
+uniform float u_surfFull;
+uniform float u_surfSlow;
+uniform float u_surfWide;
+uniform float u_surfReach;
+uniform vec2 u_surfSide;
+${POINT_CAMERA}
+varying float v_own;
+void main() {
+  gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = 1.0;
+  v_a = 0.0;
+  v_own = a_speck.w;
+  float puff = step(a_speck.w, 0.45);
+  vec3 p = (fract(a_speck.xyz - u_box) - 0.5) * u_boxM;
+  vec2 rel = p.xy - u_surfPlace.xy / u_ppm;
+  vec2 way = u_surfPlace.zw;
+  float along = dot(rel, way);
+  float across = dot(rel, vec2(-way.y, way.x));
+  float s = abs(across);
+  float side = 1.0 - smoothstep(u_surfSide.x, u_surfSide.y, s / u_surfWide);
+  float h = u_surfWave.y * side;
+  if (h < 0.3) return;
+  float behind = (u_surfWave.x - s * s / (1400.0 * u_surfWide * u_surfWave.z)) - along / u_surfWave.z;
+  // The lip lands this far ahead of its crest.
+  float age = behind + u_surfReach * h / u_surfWave.z;
+  if (age < 0.0 || age > 9.0 * sqrt(u_surfSlow)) return;
+  float r3 = 3.0 * u_surfWide;
+  float T = (u_surfWave.x - behind - (sqrt(s * s + r3 * r3) - r3) / u_surfWave.w) / u_surfSlow;
+  float hit = smoothstep(0.35, 1.0, T);
+  // The first landing goes deepest.
+  hit *= 0.72 + 0.28 * exp(-max(T - 1.0, 0.0) * 0.7);
+  if (hit <= 0.0) return;
+  float slow = sqrt(u_surfSlow);
+  float old = age / slow;
+  // Jets a few metres apart: some go deep, between them little does.
+  vec2 c = vec2(across, along) / (0.55 * u_surfSlow + 0.45);
+  float jet = 0.5 + 0.28 * sin(c.x * 1.3 + 1.7 * sin(c.y * 0.6)) + 0.22 * sin(c.y * 1.6 - 1.5 * sin(c.x * 0.7) + 2.0);
+  float most = h * (0.35 + 0.75 * jet) + 0.5;
+  float r = pow(a_speck.z, 0.75);
+  float down = most * r * (1.0 - exp(-2.6 * old)) * (0.30 + 0.70 * exp(-old / 2.4));
+  // Up again: the big ones first.
+  down -= (0.10 + 0.35 * a_speck.x * puff) * max(old - 1.2, 0.0);
+  // Under white water the surface itself stands higher.
+  float ahead = -behind * u_surfWave.z;
+  float up = 0.42 * h * exp(-ahead * ahead / (2.4 * h * h));
+  p.z = u_plane + up - 0.05 - max(down, 0.0);
+  // Eddies: slow large ones and quick small ones, wider as time goes.
+  float far = 1.0 - exp(-old / 1.6);
+  vec3 q = vec3(rel, p.z);
+  p += far * slow * 0.75 * sin(q.yzx * (1.1 / slow) + vec3(0.0, 2.1, 4.2) + 0.7 * old + 1.3 * sin(q.zxy * (0.6 / slow)));
+  p += far * 0.28 * sin(q.zxy * 2.9 + vec3(1.0, 3.0, 5.0) - 1.5 * old);
+  p.z = min(p.z, u_plane + up);
+  float size = puff > 0.5 ? (0.16 + 0.30 * a_speck.y) * (1.0 + 1.6 * far) * max(slow, pow(u_boxM / 27.0, 1.35)) : 0.012 + 0.030 * a_speck.x * a_speck.x;
+  float px = size * seePoint(p);
+  gl_PointSize = clamp(px, 1.5, 0.35 * u_view.y);
+  float lasts = puff > 0.5 ? exp(-old / 2.1) : exp(-old / 3.6);
+  // Deep down there is less and less of it.
+  float thin = 1.0 - 0.75 * smoothstep(0.35, 1.0, r);
+  v_a = u_in * hit * lasts * thin * (0.25 + 0.75 * jet) * mix(0.95, 0.72, puff) * min(px / 1.5, 1.0) * smoothstep(0.0, 0.12, age)
+    * smoothstep(mix(0.3, 0.8, puff), mix(1.0, 3.2, puff), v_far) * (1.0 - smoothstep(0.36, 0.5, v_far / u_boxM));
+  if (v_a < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+`;
+const PLUME_FRAG = `
+precision highp float;
+uniform sampler2D u_foamTile;
+uniform vec3 u_deep; // the water's own light, for what is far off
+varying float v_a;
+varying float v_far;
+varying float v_own;
+void main() {
+  vec2 g = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(g, g);
+  if (r > 1.0) discard;
+  float a = v_a * (1.0 - r);
+  float light = 0.92;
+  if (v_own < 0.45) {
+    vec4 n = texture2D(u_foamTile, g * 0.16 + v_own * vec2(7.3, 4.1));
+    a *= smoothstep(0.05, 0.75, 1.1 * n.r + 0.35 * n.g + 0.20 - 0.7 * r);
+    light = 0.55 - 0.16 * g.y + 0.38 * n.r;
+  }
+  if (a < 0.01) discard;
+  vec3 c = mix(vec3(0.16, 0.56, 0.60), vec3(0.80, 1.0, 0.99), clamp(light, 0.0, 1.0));
+  gl_FragColor = vec4(mix(u_deep, c, exp(-0.045 * v_far)), a);
+}
+`;
 const RISES = 9000;
 const RISE_BOX_M = [24, 56];
+const PLUME_BOX_M = [30, 84];
 
 /** Everything here in the ground renderer's context. `link` builds a program. */
 export function createUnderwater(gl, link) {
   const full = link(FULL_VERT, UNDER_FRAG);
   const specks = link(SPECK_VERT, SPECK_FRAG);
   const rise = link(RISE_VERT, SPECK_FRAG);
+  const plume = link(PLUME_VERT, PLUME_FRAG);
   const coarse = !!globalThis.matchMedia?.('(pointer: coarse)').matches;
   const quad = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -502,16 +598,26 @@ export function createUnderwater(gl, link) {
       for (const w of surf ? surf.waves : []) {
         if (w.t < 0 || w.h < 0.3) continue;
         const p = surf.place;
-        const at = hang(rise, Math.max(RISE_BOX_M[0], Math.min(RISE_BOX_M[1], w.full * 5)));
         const off = w.off * p.ppm;
-        gl.uniform1f(at('u_plane'), eye.plane);
-        gl.uniform4f(at('u_surfPlace'), p.x - p.dy * off - camera.eyeX, p.y + p.dx * off - camera.eyeY, p.dx, p.dy);
-        gl.uniform4f(at('u_surfWave'), w.t, w.h, p.speed, p.peel);
-        gl.uniform1f(at('u_surfFull'), w.full);
-        gl.uniform1f(at('u_surfSlow'), p.slow);
-        gl.uniform1f(at('u_surfWide'), p.wide);
-        gl.uniform2f(at('u_surfSide'), p.side[0], p.side[1]);
-        points(rise, 'a_speck', speckBuf, 4, gl.POINTS, coarse ? RISES / 3 : RISES);
+        for (const kind of [rise, plume]) {
+          const [least, most] = kind === plume ? PLUME_BOX_M : RISE_BOX_M;
+          const at = hang(kind, Math.max(least, Math.min(most, w.full * (kind === plume ? 7 : 5))));
+          gl.uniform1f(at('u_plane'), eye.plane);
+          gl.uniform4f(at('u_surfPlace'), p.x - p.dy * off - camera.eyeX, p.y + p.dx * off - camera.eyeY, p.dx, p.dy);
+          gl.uniform4f(at('u_surfWave'), w.t, w.h, p.speed, p.peel);
+          gl.uniform1f(at('u_surfFull'), w.full);
+          gl.uniform1f(at('u_surfSlow'), p.slow);
+          gl.uniform1f(at('u_surfWide'), p.wide);
+          gl.uniform2f(at('u_surfSide'), p.side[0], p.side[1]);
+          if (kind === plume) {
+            gl.uniform1f(at('u_surfReach'), p.reach);
+            gl.uniform3fv(at('u_deep'), waterFog(tint, 0.1));
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, foamTexture(gl));
+            gl.uniform1i(at('u_foamTile'), 0);
+          }
+          points(kind, 'a_speck', speckBuf, 4, gl.POINTS, coarse ? RISES / 3 : RISES);
+        }
       }
       gl.depthMask(true);
       gl.disable(gl.DEPTH_TEST);
