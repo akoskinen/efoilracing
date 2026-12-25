@@ -71,7 +71,7 @@ export function createBubbles() {
    * Where the sources are at `t` seconds: `points` [[x, y, z, strength, depth], ...]
    * in the order left, right, mast, all metres. `flowMs` is how the water there
    * moves (up a wave's wall). `prop` { at (as a point), angle, side, up, back, radiusM } is the
-   * propeller: a blade points to `side` at angle 0 and turns from `up` to `side`.
+   * propeller: a blade points to `up` at angle 0 and turns from there away from `side`.
    */
   function step(t, points, flowMs, prop) {
     if (held && (t < at[head] || t - at[head] > 0.5)) clear();
@@ -170,11 +170,11 @@ export function createBubbles() {
         // The thread wavers, and then comes apart.
         far += 0.55 * age * Math.sin(angle * 0.37 + 5 * age);
       }
-      const side = Math.cos(angle) * far;
-      const up = -Math.sin(angle) * far;
-      const stray = wash ? 0.02 : 0.002 + 0.13 * age ** 1.3;
+      const side = -Math.sin(angle) * far;
+      const up = Math.cos(angle) * far;
+      const stray = wash ? 0.015 : 0.0015 + 0.13 * age ** 1.3;
       const run = JET_MS * force * 0.45 * (1 - Math.exp(-age / 0.45));
-      const size = (wash ? 0.012 + 0.10 * age : 0.011 + 0.045 * age) * (0.55 + 0.7 * noise(id + 4));
+      const size = (wash ? 0.012 + 0.10 * age : 0.0085 + 0.045 * age) * (0.55 + 0.7 * noise(id + 4));
       const s = n * 3;
       for (let c = 0; c < 3; c++) {
         const drift = c === 2 ? 0.12 * age : 0;

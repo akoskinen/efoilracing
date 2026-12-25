@@ -1,11 +1,13 @@
 ////////////////////////////////////////////////////////////
 // propeller.js — the folding propeller behind the motor.
 //
-// Two blades that lie folded back along the hub while the board glides, and
-// swing out as the motor turns them. Its revs come from the same motor as the
-// hum (motorSound.js), but without power the blades fold and stop instead of
-// running along with the water. Flat out it turns 5000 times a minute: at
-// 50 km/h that is 17 cm of way per turn, right for a propeller this size.
+// Two wide blades in a fork behind a bullet-shaped hub, shaped after two product
+// pictures from Antti (25 December 2026). They lie folded back against each other while
+// the board glides, and swing out as the motor turns them. Its revs come from
+// the same motor as the hum (motorSound.js), but without power the blades fold
+// and stop instead of running along with the water. Flat out it turns 5000
+// times a minute: at 50 km/h that is 17 cm of way per turn, and the blades are
+// set for 17.5. Seen from behind it turns counterclockwise.
 //
 // At that speed a blade goes round more than once in a frame. A camera sees
 // a faint disc then, not blades, so `bladeCover` works out how much of
@@ -16,14 +18,30 @@ import { createMotor } from './motorSound.js';
 
 /** Where it sits in the model of the board (model units, half a metre each). */
 export const PROP = {
-  x: -0.001, y: 0.2295, z: -0.5,
-  hinge: 0.034,        // from the shaft out to a blade's hinge
-  radius: 0.19         // from the shaft to an open blade's tip
+  x: -0.001, y: 0.2295, z: -0.545,   // on the shaft, level with the hinges
+  hinge: 0.0115,        // from the shaft out to a blade's hinge
+  radius: 0.12         // from the shaft to an open blade's tip
 };
 export const FULL_RPM = 5000;
-/** How far a blade swings out, and how it is set against its way round. */
-export const SWING_RAD = 88 * Math.PI / 180;
-export const PITCH_RAD = 28 * Math.PI / 180;
+/** How far a blade folds back: a little past straight, so the two meet at their tips. */
+export const FOLD_RAD = 96.5 * Math.PI / 180;
+// Way per turn the blades are set for, model units.
+const PITCH = 0.35;
+// How wide a blade is, by its place from the shaft (0) to the tip (1).
+const CHORD = [[0.19, 0.030], [0.25, 0.037], [0.33, 0.049], [0.42, 0.0605], [0.5, 0.0675], [0.58, 0.071], [0.66, 0.0715], [0.74, 0.0685],
+  [0.81, 0.0625], [0.87, 0.0545], [0.92, 0.0440], [0.955, 0.0335], [0.98, 0.0225], [0.993, 0.0130], [1, 0.001]];
+/** The blade's width at `f` of the way from the shaft to the tip, model units. */
+export function bladeChord(f) {
+  if (f <= CHORD[0][0]) return CHORD[0][1];
+  for (let i = 1; i < CHORD.length; i++) {
+    const [b, w] = CHORD[i];
+    const [a, v] = CHORD[i - 1];
+    if (f <= b) return v + (w - v) * (f - a) / (b - a);
+  }
+  return 0;
+}
+/** How far a blade is turned out of its way round there (radians): steep at the hub, flat at the tip. */
+export const bladeSet = f => Math.atan(PITCH / (2 * Math.PI * Math.max(0.5, f) * PROP.radius));
 const SHUTTER_S = 1 / 120;
 /** Beyond this much turning in one shutter time the blades are a blur. */
 export const BLUR_FROM_RAD = 0.3;

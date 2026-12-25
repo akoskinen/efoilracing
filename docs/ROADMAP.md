@@ -412,8 +412,9 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 
 **The foil and its propeller** (25 December 2026)
 
-- `node tools/fixFoil.mjs` reshaped `assets/board/efoil.glb` once: the front wing went 8.2 cm forward, so its leading edge is about 2 cm ahead of the fuselage's end, which now lies inside the wing. It also cut the propeller out as the parts `hub`, `bladeR` and `bladeL`. To change it, take the file from before that commit and run it again.
-- `propeller.js`: the revs come from the motor model of the hum, 5000 a minute flat out. That is 17 cm of way per turn at 50 km/h, right for its 19 cm. Without power the blades fold and stop. A ghost's power is guessed from its speed.
+- `tools/fixFoil.mjs` makes `assets/board/efoil.glb` from the scan (the file in commit `774b00b`; the top of the script has the commands). The front wing goes 8.2 cm forward, so its leading edge is about 2 cm ahead of the fuselage's end, which lies inside the wing. The scan's rough propeller and motor end go, and new ones are built, as the parts `hub`, `bladeA` and `bladeB`.
+- The shape comes from two product pictures Antti sent (open and folded, 25 December 2026), compared from the same camera angle: wide oval blades, 12 cm across, in a fork behind a bullet-shaped hub, folding back against each other. The twist in the pictures says it turns counterclockwise seen from behind. The measures are in `propeller.js` (`PROP`, `CHORD`, `bladeSet`), and both the script and the blur use them.
+- The revs come from the motor model of the hum, 5000 a minute flat out: 17 cm of way per turn at 50 km/h, with blades set for 17.5. Without power the blades fold and stop. A ghost's power is guessed from its speed.
 - All copies of the board share the parts' matrices (`setProp` in `chaseBoard3d.js`). Past about 340 rpm the blades give way to a disc: how much of a 1/120 s shutter time a blade covers each spot (`bladeCover`).
 - In `bubbles.js` each blade tip leaves a string that winds like a screw thread and breaks up into the rough water behind it, from about a quarter of full revs. 4,250 bubbles in all, 1 ms a frame on the Mac.
 - The wing tips' trails start at the tips themselves now, not beside the mast.

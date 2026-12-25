@@ -29,7 +29,7 @@ import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
 import { BUBBLES_MAX } from './bubbles.js';
-import { BLUR_FROM_RAD, bladeCover, PITCH_RAD, PROP, SWING_RAD } from './propeller.js';
+import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
@@ -655,11 +655,11 @@ export function plainRipples(out, x, y, ppm, time) {
 }
 
 // --- The propeller ---
-const partMatrix = { hub: new THREE.Matrix4(), bladeR: new THREE.Matrix4(), bladeL: new THREE.Matrix4(), blur: new THREE.Matrix4() };
+const partMatrix = { hub: new THREE.Matrix4(), bladeA: new THREE.Matrix4(), bladeB: new THREE.Matrix4(), blur: new THREE.Matrix4() };
 const GONE = new THREE.Matrix4().makeScale(0, 0, 0);
 const BLUR_RINGS = 7;
 const BLUR_STEPS = 60;
-const BLUR_IN = 0.036;   // the disc's inner edge, model units
+const BLUR_IN = 0.024;   // the disc's inner edge, model units
 let blurColor = null;
 let propShown = false;
 
@@ -685,7 +685,7 @@ function blurGeometry() {
     const rad = BLUR_IN + (PROP.radius - BLUR_IN) * i / BLUR_RINGS;
     for (let k = 0; k < BLUR_STEPS; k++) {
       const a = k / BLUR_STEPS * 2 * Math.PI;
-      pos.push(Math.cos(a) * rad, -Math.sin(a) * rad, 0);
+      pos.push(-Math.sin(a) * rad, Math.cos(a) * rad, 0);
       nor.push(0, 0, -1);
       uv.push(0, 0);
       const n = (k + 1) % BLUR_STEPS;
@@ -714,29 +714,28 @@ function setProp(prop) {
   const angle = (prop?.angle || 0) % (2 * Math.PI);
   const sweep = prop?.sweep || 0;
   const blurred = open > 0.6 && sweep > BLUR_FROM_RAD;
-  // Seen from behind it turns clockwise.
-  const turn = propA.copy(toShaft).multiply(propB.makeRotationZ(-angle));
+  // Blade A points up at 0. Seen from behind it turns counterclockwise.
+  const turn = propA.copy(toShaft).multiply(propB.makeRotationZ(angle));
   partMatrix.hub.copy(turn).multiply(propB.makeTranslation(-PROP.x, -PROP.y, -PROP.z));
-  for (const [part, sign] of [['bladeR', 1], ['bladeL', -1]]) {
+  for (const [part, sign] of [['bladeA', 1], ['bladeB', -1]]) {
     if (blurred) { partMatrix[part].copy(GONE); continue; }
-    // Out about its hinge, then set at an angle to its way round.
+    // Folded back about its hinge.
     partMatrix[part].copy(turn)
-      .multiply(propB.makeTranslation(sign * PROP.hinge, 0, 0))
-      .multiply(propB.makeRotationX(-sign * open * PITCH_RAD))
-      .multiply(propB.makeRotationY(-sign * open * SWING_RAD))
-      .multiply(propB.makeTranslation(-PROP.x - sign * PROP.hinge, -PROP.y, -PROP.z));
+      .multiply(propB.makeTranslation(0, sign * PROP.hinge, 0))
+      .multiply(propB.makeRotationX(-sign * (1 - open) * FOLD_RAD))
+      .multiply(propB.makeTranslation(-PROP.x, -PROP.y - sign * PROP.hinge, -PROP.z));
   }
   if (!blurred) { partMatrix.blur.copy(GONE); return; }
   partMatrix.blur.copy(toShaft);
   const c = blurColor.array;
   for (let i = 0; i <= BLUR_RINGS; i++) {
     const f = i / BLUR_RINGS;
-    // Half the blade's width, as an angle seen from the shaft. The tip is round.
-    const half = 0.021 * Math.cos(PITCH_RAD) / (BLUR_IN + (PROP.radius - BLUR_IN) * f);
+    // Half the blade's width, as an angle seen from the shaft.
+    const out = (BLUR_IN + (PROP.radius - BLUR_IN) * f) / PROP.radius;
+    const half = bladeChord(out) / 2 * Math.cos(bladeSet(out)) / (out * PROP.radius);
     const edge = f === 1 ? 0 : 1;
     for (let k = 0; k < BLUR_STEPS; k++) {
-      // Blades and water between them flicker: more than their share.
-      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 2.4 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half));
+      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 1.25 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half));
     }
   }
   blurColor.needsUpdate = true;
@@ -772,7 +771,7 @@ function buildMesh(json, bin, textures, water, below) {
       if (prim.indices != null) geo.setIndex(new THREE.BufferAttribute(accessorArray(json, bin, prim.indices), 1));
       const mat = materials[prim.material] || materials[0];
       const mesh = partMesh({ geometry: geo, userData: { part: prim.extras?.part } }, mat);
-      if (mesh.userData.part === 'bladeR') propShown = true;
+      if (mesh.userData.part === 'bladeA') propShown = true;
       root.add(mesh);
     }
   }

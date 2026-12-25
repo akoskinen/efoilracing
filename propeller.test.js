@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { bladeCover, createPropeller, FULL_RPM, PROP, propAir } from './propeller.js';
+import { bladeChord, bladeCover, bladeSet, createPropeller, FULL_RPM, PROP, propAir } from './propeller.js';
 import { BUBBLES_MAX, createBubbles } from './bubbles.js';
 
 const run = (p, seconds, ride) => { for (let t = 0; t < seconds; t += 1 / 60) p.step(1 / 60, ride); return p; };
@@ -42,6 +42,14 @@ test('the blur holds as much blade as there is', () => {
   assert.equal(bladeCover(1 + Math.PI / 2, 1, 0, 0.1), 0);
 });
 
+test('the blades bite at top speed: set for a little more way than the board makes', () => {
+  const way = 50 / 3.6 / (FULL_RPM / 60);
+  const set = 2 * Math.PI * 0.7 * PROP.radius / 2 * Math.tan(bladeSet(0.7));
+  assert.ok(set > way && set < way * 1.25, `set for ${set} m a turn, makes ${way}`);
+  // Wide ovals, widest well out, and closed at the tip.
+  assert.ok(bladeChord(0.62) > 1.8 * bladeChord(0.25) && bladeChord(1) < 0.002);
+});
+
 test('its bubbles wind round its way, a blade\'s length out, and stay under water', () => {
   const b = createBubbles();
   const p = createPropeller();
@@ -67,7 +75,7 @@ test('its bubbles wind round its way, a blade\'s length out, and stay under wate
     if (ahead < -0.7 || out.alpha[i] < 0.2) continue;
     near++;
     const r = Math.hypot(side, up + 0.4);
-    if (r > 0.07 && r < 0.11) ring++;
+    if (r > PROP.radius * 0.4 && r < PROP.radius * 0.6) ring++;
   }
   assert.ok(near > 200 && ring / near > 0.9, `${ring} of ${near}`);
 });
@@ -77,7 +85,7 @@ test('the board model has the propeller\'s parts, and the wing is its foremost e
   const len = file.readUInt32LE(12);
   const json = JSON.parse(file.subarray(20, 20 + len));
   const prims = json.meshes[0].primitives;
-  assert.deepEqual(prims.map(p => p.extras.part), ['body', 'hub', 'bladeR', 'bladeL']);
+  assert.deepEqual(prims.map(p => p.extras.part), ['body', 'hub', 'bladeA', 'bladeB']);
   const a = json.accessors[prims[0].attributes.POSITION];
   const at = 28 + len + json.bufferViews[a.bufferView].byteOffset;
   let front = [0, 0, -9];
