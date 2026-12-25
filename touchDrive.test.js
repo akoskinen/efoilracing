@@ -1,93 +1,78 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTouchDrive, STEER_REACH_PX, GAS_REACH_PX, RAIL_ON_PX } from './touchDrive.js';
+import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX, RAIL_ON_PX, REST_PX } from './touchDrive.js';
 
-const W = 400;
-const H = 700;
-const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
+const near = (a, b, d = 1e-6) => assert.ok(Math.abs(a - b) <= d, `${a} vs ${b}`);
+const UP = driveLayout(402, 874);
+const SIDE = driveLayout(874, 402);
 
-test('landing on the left steers nothing until the thumb slides', () => {
+/** One thumb, given from the middle of the no-power line. */
+function hold(L) {
   const d = createTouchDrive();
-  d.update([{ id: 1, x: 80, y: 500 }], W, H);
-  assert.equal(d.steer, 0);
-  d.update([{ id: 1, x: 80 + STEER_REACH_PX, y: 500 }], W, H);
-  near(d.steer, 1);
-  d.update([], W, H);
-  assert.equal(d.steer, 0);
-});
+  return Object.assign((dx, up) => { d.update([{ id: 1, x: L.x + dx, y: L.bottom - up }], L); return d; }, { d });
+}
 
-test('the stick stays where it landed when the thumb slides past the end', () => {
-  const d = createTouchDrive();
-  d.update([{ id: 1, x: 90, y: 500 }], W, H);
-  for (const [x, steer] of [[260, 1], [90, 0], [2, -1], [90 + STEER_REACH_PX, 1]]) {
-    d.update([{ id: 1, x, y: 520 }], W, H);
-    near(d.steer, steer);
-    assert.equal(d.stickAt.x, 90);
-    assert.equal(d.stickAt.y, 500);
+test('upright it sits in the middle, sideways in the middle of the right half', () => {
+  assert.equal(UP.x, 201);
+  assert.equal(SIDE.x, 874 * 0.75);
+  assert.equal(SIDE.zone.x, 437, 'the left half is the camera\'s');
+  for (const [w, h] of [[402, 874], [874, 402], [320, 568], [667, 331], [820, 1180], [1180, 820], [1366, 1024]]) {
+    const L = driveLayout(w, h);
+    assert.ok(L.x - RAIL_PX * L.k >= 15 && L.x + RAIL_PX * L.k <= w - 15, `${w}x${h}: both rail arrows fit`);
+    assert.ok(L.top > 60 && L.bottom < h - 40 && L.bottom - L.top >= 100, `${w}x${h}: room for the power`);
+    if (w > 600) assert.ok(w - L.x <= 220, `${w}x${h}: within a thumb's reach`);
   }
 });
 
-test('past a full lean is the rail turn, and it ends a little further back', () => {
-  const d = createTouchDrive();
-  const at = dx => { d.update([{ id: 1, x: 95 + dx, y: 500 }], W, H); return d.rail; };
-  assert.equal(at(0), false);
-  assert.equal(at(STEER_REACH_PX), false, 'a full lean alone is no rail turn');
-  assert.equal(at(RAIL_ON_PX - 1), false);
-  assert.equal(at(RAIL_ON_PX), true);
-  assert.equal(at(RAIL_ON_PX - 6), true, 'a trembling thumb keeps it');
-  assert.equal(at(STEER_REACH_PX), false);
-  near(d.steer, 1);
-  assert.equal(at(-RAIL_ON_PX - 10), true);
-  near(d.steer, -1);
-  d.update([], W, H);
-  assert.equal(d.rail, false);
-});
-
-test('a thumb near the edge can still reach a full lean and the rail turn', () => {
-  const d = createTouchDrive();
-  d.update([{ id: 1, x: 45, y: 500 }], W, H);
-  d.update([{ id: 1, x: 5, y: 500 }], W, H);
-  near(d.steer, -1);
-  assert.equal(d.rail, true);
-});
-
-test('the right thumb is a trigger: full on landing, less sliding down', () => {
-  const d = createTouchDrive();
-  d.update([{ id: 7, x: 340, y: 400 }], W, H);
-  assert.equal(d.throttle, 1);
-  d.update([{ id: 7, x: 340, y: 400 + GAS_REACH_PX / 2 }], W, H);
-  near(d.throttle, 0.5);
-  d.update([{ id: 7, x: 340, y: 660 }], W, H);
-  near(d.throttle, 0);
-  d.update([], W, H);
-  assert.equal(d.throttle, 0);
-});
-
-test('the trigger stays where it landed when the thumb slides past an end', () => {
-  const d = createTouchDrive();
-  d.update([{ id: 7, x: 340, y: 400 }], W, H);
-  const landed = d.gasAt;
-  for (const [y, power] of [[660, 0], [400 + GAS_REACH_PX / 2, 0.5], [300, 1], [400 + GAS_REACH_PX / 4, 0.75]]) {
-    d.update([{ id: 7, x: 310, y }], W, H);
-    near(d.throttle, power);
-    assert.deepEqual({ ...d.gasAt, power: 1 }, landed);
+test('up is power, sideways is lean, and letting go drops both', () => {
+  for (const L of [UP, SIDE]) {
+    const at = hold(L);
+    const travel = L.bottom - L.top;
+    near(at(0, 0).throttle, 0);
+    near(at(0, travel / 2).throttle, 0.5);
+    near(at(0, travel).throttle, 1);
+    near(at(0, travel + 60).throttle, 1);
+    near(at(0, -40).throttle, 0);
+    near(at(REST_PX, 50).steer, 0);
+    near(at(LEAN_PX, 50).steer, 1);
+    near(at(-LEAN_PX, travel + 30).steer, -1);
+    near(at.d.throttle, 1);
+    near(at((LEAN_PX + REST_PX) / 2, 50).steer, 0.5);
+    at.d.update([], L);
+    assert.deepEqual([at.d.steer, at.d.throttle, at.d.rail, at.d.at], [0, 0, false, null]);
   }
 });
 
-test('a finger low on the screen can still slide to no power', () => {
-  const d = createTouchDrive();
-  d.update([{ id: 7, x: 340, y: 640 }], W, H);
-  d.update([{ id: 7, x: 340, y: H - 14 }], W, H);
-  near(d.throttle, 0);
+test('the rail turn lies between the two arrows and does not flicker', () => {
+  const at = hold(UP);
+  assert.equal(at(LEAN_PX + 10, 90).rail, false);
+  assert.equal(at(RAIL_ON_PX, 90).rail, true);
+  assert.equal(at(RAIL_ON_PX - 6, 90).rail, true);
+  assert.equal(at(LEAN_PX, 90).rail, false);
+  assert.equal(at(-RAIL_PX, 90).rail, true);
+  near(at.d.steer, -1);
 });
 
-test('each thumb keeps its job when it crosses the middle or the other lifts', () => {
+test('a spot means the same wherever the thumb landed', () => {
   const d = createTouchDrive();
-  d.update([{ id: 1, x: 180, y: 500 }, { id: 2, x: 340, y: 400 }], W, H);
-  d.update([{ id: 1, x: 230, y: 500 }, { id: 2, x: 340, y: 400 }], W, H);
-  assert.ok(d.steer > 0.9);
-  assert.equal(d.throttle, 1);
-  d.update([{ id: 1, x: 230, y: 500 }], W, H);
+  d.update([{ id: 1, x: UP.x - 60, y: UP.bottom - 20 }], UP);
+  d.update([{ id: 1, x: UP.x + LEAN_PX, y: UP.top }], UP);
+  near(d.steer, 1);
+  near(d.throttle, 1);
+});
+
+test('other fingers are the camera\'s, also when they wander onto the control', () => {
+  const d = createTouchDrive();
+  const cam = { id: 5, x: 200, y: 300 };
+  assert.deepEqual(d.update([cam], UP), [cam]);
+  const low = { id: 5, x: 200, y: 780 };
+  assert.deepEqual(d.update([low], UP), [low]);
   assert.equal(d.throttle, 0);
-  assert.ok(d.steer > 0.9);
+  const thumb = { id: 6, x: UP.x, y: UP.top };
+  assert.deepEqual(d.update([low, thumb], UP), [low]);
+  near(d.throttle, 1);
+  assert.deepEqual(d.update([low], UP), [low], 'the camera finger does not take over the throttle');
+  assert.equal(d.throttle, 0);
+  assert.deepEqual(createTouchDrive().update([{ id: 1, x: 200, y: 350 }], SIDE).length, 1, 'left half');
+  assert.equal(createTouchDrive().update([thumb], null).length, 1, 'nothing to steer');
 });

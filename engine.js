@@ -23,7 +23,8 @@ import {
   CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
-import { createTouchDrive, GAS_REACH_PX, STEER_REACH_PX } from "./touchDrive.js";
+import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
+import { createTouchView } from "./touchView.js";
 import { buzz } from "./haptics.js";
 import { drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
@@ -2205,20 +2206,6 @@ function atlasPointerCenterAndDist() {
     x: (a.x + b.x) / 2,
     y: (a.y + b.y) / 2
   };
-}
-
-function contactsAreViewPinch(points) {
-  if (!points || points.length !== 2) return false;
-  const w = window.innerWidth;
-  const a = points[0], b = points[1];
-  const left = w * 0.25;
-  const right = w * 0.75;
-  if (a.x < left || a.x > right || b.x < left || b.x > right) return false;
-  // Two-thumb racing sits on opposite halves and is far apart — never a pinch.
-  const split = (a.x - w / 2) * (b.x - w / 2) < 0;
-  const dist = Math.hypot(a.x - b.x, a.y - b.y);
-  if (split && dist > w * 0.28) return false;
-  return true;
 }
 
 // Globe gestures work like Google Earth. One finger holds the ground point
@@ -4420,7 +4407,7 @@ function alongWave(hd) {
 function stepSurfHold(dt, w, caught) {
   const h = surfHold;
   if (camFlight || !isChaseZoom()) { h.wave = false; dropSurfHold(); return; }
-  const turned = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit;
+  const turned = Math.abs(chaseOrbit()) > 0.15 || padCamVel.orbit || touchView.turning;
   if (h.wave) {
     const still = w && speed * speedConversion > 7 && w.T > -10 && w.T < 5 && w.u > -2.2 * w.waveM && w.u < 7 * w.waveM;
     h.off = still ? 0 : h.off + dt;
@@ -4710,6 +4697,7 @@ function padButtonDown(button) {
 }
 
 const touchDrive = createTouchDrive();
+const touchView = createTouchView();
 
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -4730,7 +4718,7 @@ function racingPad() {
     // The click under the left stick, same as Shift.
     rail = rail || padButtonDown(pad.buttons[10]);
   }
-  // Two thumbs on the glass are the same stick and trigger.
+  // A thumb on the glass is the same stick and trigger.
   if (!connected && ridingByTouch()) {
     return { steer: touchDrive.steer, steerOn: touchDrive.steer !== 0, throttle: touchDrive.throttle, rail: rail || touchDrive.rail, connected: true };
   }
@@ -4940,15 +4928,82 @@ function stepPadCamera(dt, list) {
     padViewZoom = Math.max(1 / PAD_VIEW_ZOOM_MAX, Math.min(PAD_VIEW_ZOOM_MAX, padViewZoom * Math.exp(-padCamVel.zoom * dt)));
     return;
   }
+  moveChase(padCamVel.orbit * dt, padCamVel.climb * dt, padCamVel.zoom * dt);
+}
+
+/** Move the chase camera: radians round the board, e-folds of height and of distance. */
+function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   if (!padChase) padChase = padChaseFromBlend();
-  padChase.orbit = angleDelta(0, padChase.orbit + padCamVel.orbit * dt);
+  padChase.orbit = angleDelta(0, padChase.orbit + orbit);
   const [hLo, hHi] = CHASE_LIMITS.heightM;
-  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(padCamVel.climb * dt)));
+  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(climb)));
   // A glide keeps the angle down to the board and changes the distance.
   const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
-  const want = Math.max(PAD_CHASE_NEAR_M, Math.min(PAD_CHASE_FAR_M, d * Math.exp(padCamVel.zoom * dt)));
+  const want = Math.max(PAD_CHASE_NEAR_M, Math.min(Math.max(farM, d), d * Math.exp(zoom)));
   padChase.behindM *= want / d;
   padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * want / d));
+}
+
+// Fingers move the same camera as the right stick. The picture follows the
+// finger, as on the globe: a swipe across a phone held upright goes half way
+// round the board, and a swipe down lifts the camera. A pinch glides in and
+// out. Past TOUCH_FAR_M it goes on to the overviews and the World Map, one
+// stop for each pinch.
+const TOUCH_ORBIT_PER_PX = 0.0078;
+const TOUCH_CLIMB_PER_PX = 0.007;
+const TOUCH_FAR_M = 120;
+const TOUCH_STOP_PINCH = Math.log(1.18);
+const TOUCH_RESET_S = 0.25;
+let touchPinch = 0;            // the pinch so far that could not move the camera
+let touchPinchDone = false;    // one stop a pinch: lift the fingers for the next
+let touchResetting = false;
+
+/** Two quick taps: glide back behind the board, to the camera that goes by speed. */
+function resetTouchChase() {
+  if (camFlight) return;
+  touchView.stop();
+  if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: false });
+  if (isChaseZoom()) {
+    touchResetting = !!padChase;
+    return;
+  }
+  resetPadChase();
+  padChase = null;
+}
+
+function stepTouchCamera(dt) {
+  if (!(dt > 0)) return;
+  if (!touchView.fingers) { touchPinch = 0; touchPinchDone = false; }
+  if (camFlight || atlas.open || document.body.classList.contains('pro-open')) {
+    touchView.stop();
+    return;
+  }
+  const move = touchView.step(dt);
+  if (move) touchResetting = false;
+  if (touchResetting) {
+    if (!padChase || !isChaseZoom()) { touchResetting = false; return; }
+    const to = padChaseFromBlend();
+    const a = 1 - Math.exp(-dt / TOUCH_RESET_S);
+    padChase.orbit -= padChase.orbit * a;
+    for (const key of ['behindM', 'heightM']) padChase[key] += (to[key] - padChase[key]) * a;
+    if (Math.abs(padChase.orbit) < 0.004 && Math.abs(padChase.behindM - to.behindM) + Math.abs(padChase.heightM - to.heightM) < 0.05) {
+      padChase = null;
+      touchResetting = false;
+    }
+    return;
+  }
+  if (!move) return;
+  if (isChaseZoom() && !touchPinchDone) {
+    moveChase(-move.x * TOUCH_ORBIT_PER_PX, move.y * TOUCH_CLIMB_PER_PX, -move.zoom, TOUCH_FAR_M);
+    const far = Math.hypot(padChase.behindM, padChase.heightM) >= TOUCH_FAR_M * 0.99;
+    if (!far || move.zoom > 0) { touchPinch = 0; return; }
+  }
+  if (touchPinchDone) return;
+  touchPinch += move.zoom;
+  if (Math.abs(touchPinch) < TOUCH_STOP_PINCH) return;
+  touchPinchDone = true;
+  if (touchPinch > 0) nudgeZoomStop(-1);
+  else if (!nudgeZoomStop(1)) requestAtlas();
 }
 
 // The pad pose as chase settings: the same pose at every speed. The look
@@ -9105,6 +9160,7 @@ function gameLoop(timestamp) {
   const pads = navigator.getGamepads?.() || [];
   pollPadButtons(dt, pads);
   stepPadCamera(dt, pads);
+  stepTouchCamera(dt);
 
   const settleReveal = (rideOverlayPending && rideOverlayTo > rideOverlayFrom) || rideIntroPending;
   stepRideOverlay(timestamp);
@@ -9939,13 +9995,6 @@ ghostControlsDiv.addEventListener('drop', async (e) => {
 
 // Add near other initialization code
 const touchControls = {
-    pinchStartDist: 0,
-    pinchFired: false,
-    // Latched until every finger is up. Two-thumb racing must not become a
-    // pinch when one thumb lifts and lands again nearby.
-    gestureMode: null,
-    raceLocked: false,
-
     init() {
         canvas.addEventListener('touchstart', this.handleTouch.bind(this), { passive: false });
         canvas.addEventListener('touchmove', this.handleTouch.bind(this), { passive: false });
@@ -9953,71 +10002,22 @@ const touchControls = {
         canvas.addEventListener('touchcancel', this.handleTouchEnd.bind(this), { passive: false });
     },
 
-    pinchDistance(touches) {
-        if (touches.length < 2) return 0;
-        const a = touches[0], b = touches[1];
-        return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-    },
-
-    resetPinch() {
-        this.pinchStartDist = 0;
-        this.pinchFired = false;
-    },
-
-    latchGesture(touches) {
-        if (this.raceLocked) {
-            this.gestureMode = 'race';
-            return;
-        }
-        if (touches && touches.length >= 2) {
-            if (this.isViewPinch(touches)) {
-                this.gestureMode = 'pinch';
-            } else {
-                this.gestureMode = 'race';
-                this.raceLocked = true;
-            }
-            return;
-        }
-        if (!this.gestureMode) this.gestureMode = 'race';
-    },
-
-    isViewPinch(touches) {
-        if (!touches || touches.length !== 2) return false;
-        return contactsAreViewPinch([
-            { x: touches[0].clientX, y: touches[0].clientY },
-            { x: touches[1].clientX, y: touches[1].clientY }
-        ]);
-    },
-
-    handlePinch(e) {
-        const dist = this.pinchDistance(e.touches);
-        if (dist < 8) return true;
-        if (this.pinchStartDist < 8) {
-            this.pinchStartDist = dist;
-            return true;
-        }
-        // One zoom stop per two-finger gesture; lift fingers to pinch again.
-        if (this.pinchFired) return true;
-        const ratio = dist / this.pinchStartDist;
-        // Map-style: spread → zoom in toward race; pinch together → zoom out to overview.
-        if (ratio > 1.18) {
-            nudgeZoomStop(-1);
-            this.pinchFired = true;
-        } else if (ratio < 1 / 1.18) {
-            // Already at 5 km: pinch out further opens the world atlas.
-            if (!nudgeZoomStop(1)) requestAtlas();
-            this.pinchFired = true;
-        }
-        return true;
-    },
-
-    applyRacingTouches(touches) {
+    // The thumb on the control rides. Every other finger moves the camera.
+    applyRideTouches(touches) {
         const rail = touchDrive.rail;
-        touchDrive.update(
+        const steering = ridingByTouch() && !ghostReplay && !document.body.classList.contains('pro-open');
+        const others = touchDrive.update(
             Array.from(touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY })),
-            window.innerWidth, window.innerHeight
+            steering ? driveLayout(window.innerWidth, window.innerHeight) : null
         );
-        if (touchDrive.rail && !rail && ridingByTouch()) buzz();
+        if (touchDrive.rail && !rail) buzz();
+        if (touchView.update(others, performance.now())) resetTouchChase();
+    },
+
+    dropRideTouches() {
+        touchDrive.update([], null);
+        touchView.update([], performance.now());
+        touchView.stop();
     },
 
     // Touch events drive the globe only in a browser without pointer
@@ -10072,38 +10072,22 @@ const touchControls = {
         e.preventDefault();
 
         if (atlas.open) {
+            this.dropRideTouches();
             this.handleAtlasTouch(e);
             return;
         }
 
-        this.latchGesture(e.touches);
-
-        if (this.gestureMode === 'pinch') {
-            touchDrive.release();
-            if (e.touches.length === 2) this.handlePinch(e);
-            return;
-        }
-
-        this.resetPinch();
-        this.applyRacingTouches(e.touches);
+        this.applyRideTouches(e.touches);
     },
 
     handleTouchEnd(e) {
         if (atlas.open) {
+            // The map can open under a held thumb.
+            this.dropRideTouches();
             this.handleAtlasTouchEnd(e);
             return;
         }
-        if (e.touches.length < 2) {
-            this.resetPinch();
-        }
-        if (e.touches.length === 0) {
-            this.gestureMode = null;
-            this.raceLocked = false;
-            this.resetPinch();
-            touchDrive.release();
-        } else {
-            this.handleTouch(e);
-        }
+        this.applyRideTouches(e.touches);
     }
 };
 
@@ -10159,13 +10143,15 @@ function ridingByTouch() {
 
 const touchEls = {
     host: document.getElementById('touchControls'),
-    steer: document.getElementById('touchSteer'),
-    gas: document.getElementById('touchGas')
+    dot: document.getElementById('touchDot'),
+    lean: document.getElementById('touchLean'),
+    power: document.getElementById('touchPower')
 };
 let touchShown = null;
+let touchPlaced = '';
 
-// The stick and the trigger wait faintly in the bottom corners, and move
-// under the thumb that lands. They stay there until it lifts (touchDrive.js).
+// The arrows and the power line never move. The circle follows the thumb and
+// waits at no power without one, and the numbers show only under a thumb.
 function syncTouchControls() {
     const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
         !document.body.classList.contains('pro-open');
@@ -10174,24 +10160,26 @@ function syncTouchControls() {
         touchShown = show;
     }
     if (!show) return;
-    const place = (el, at, knobX, knobY) => {
-        el.classList.toggle('held', !!at);
-        el.style.left = at ? `${at.x}px` : '';
-        el.style.top = at ? `${at.y}px` : '';
-        el.style.bottom = at ? 'auto' : '';
-        el.style.right = at ? 'auto' : '';
-        el.firstElementChild.style.transform = `translate(${knobX}px, ${knobY}px)`;
-    };
-    const stick = touchDrive.stickAt;
-    const gas = touchDrive.gasAt;
-    // Past a full lean the knob stands out of its track, in blue: a rail turn.
-    place(touchEls.steer, stick, stick ? stick.dx : 0, 0);
-    touchEls.steer.classList.toggle('rail', !!stick && stick.rail);
-    touchEls.steer.style.setProperty('--reach', `${stick ? stick.reach : STEER_REACH_PX}px`);
-    // With no thumb on it there is no power, so the knob waits at the bottom.
-    const reach = gas ? gas.reach : GAS_REACH_PX;
-    place(touchEls.gas, gas, 0, (1 - touchDrive.throttle) * reach);
-    touchEls.gas.style.setProperty('--reach', `${reach}px`);
+    const size = `${window.innerWidth}x${window.innerHeight}`;
+    const L = driveLayout(window.innerWidth, window.innerHeight);
+    const style = touchEls.host.style;
+    if (size !== touchPlaced) {
+        touchPlaced = size;
+        style.setProperty('--x', `${L.x}px`);
+        style.setProperty('--y', `${L.bottom}px`);
+        style.setProperty('--lean', `${LEAN_PX * L.k}px`);
+        style.setProperty('--rail', `${RAIL_PX * L.k}px`);
+    }
+    const at = touchDrive.at;
+    const classes = touchEls.host.classList;
+    classes.toggle('held', !!at);
+    classes.toggle('rail-left', touchDrive.rail && touchDrive.steer < 0);
+    classes.toggle('rail-right', touchDrive.rail && touchDrive.steer > 0);
+    touchEls.dot.style.transform = at ? `translate(${at.x - L.x}px, ${at.y - L.bottom}px)` : '';
+    if (!at) return;
+    const lean = touchDrive.rail ? RAIL_BANK_MAX : Math.abs(touchDrive.steer) * BANK_ANGLE_MAX;
+    setTextIfChanged(touchEls.lean, `${Math.round(lean)}°`);
+    setTextIfChanged(touchEls.power, `${Math.round(touchDrive.throttle * 100)}%`);
 }
 
 function handleLapTiming() {
