@@ -184,7 +184,7 @@ Branch `cursor/foil-wake`, on top of `cursor/menton-town`. Details are in the ro
 - The turn buoys reflect in the water (`chaseBuoys3d.js`), with the board's plain ripples.
 - The mast throws a dense plume of fine drops at speed, like Antti's photo of Kai (up to 8,000 a second, half on touch). It is in the air only: almost no rings. The camera hears it from inside 6 m (`sprayAround`), from the hull recording.
 - The wind goes by speed (`windInEars`): it blows from about 30 km/h, as Antti asked.
-- The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed. Keep it a smooth, near-pure tone: overtones or a detuned twin make it a drill (Antti). It fades with the camera's distance and is barely audible at 12 m, as he asked.
+- The motor hum is made in code (`motorSound.js`). The trigger asks for revs and the motor winds up to them against the water. It sits just under the wind at speed. Keep it a smooth tone with a subtle mechanical grain (Antti, 26 December 2026: without it, it is whiny). The grain is irregular noise (`grain`, `whirr` in `MOTOR_TUNING`): overtones, a detuned twin or a regular buzz make it a drill (Antti). It fades with the camera's distance and is barely audible at 12 m, as he asked.
 - The lean follows the keys or stick like a weight on a damped spring, about 0.1 s behind (`followLean`), so no roll starts or stops with a corner.
 - The rail splashes while it touches (`createSplash` in `waterSound.js`), from the hull recording: as recorded up to 20 km/h, quicker and brighter up to 45 (`splashPace`).
 
