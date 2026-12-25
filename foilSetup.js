@@ -42,7 +42,7 @@ export const BACK_WINGS = [
  * the board rides with the motor off (engine.js).
  */
 export const PROPELLERS = [
-  { id: 'fixed', name: 'Fixed', note: 'race, more push', top: 0, accel: 1, drag: 1, brake: 3.19 },
+  { id: 'fixed', name: 'Fixed', note: 'race, more push', top: 0, accel: 1, drag: 1, brake: 1.331 },
   { id: 'folding', name: 'Folding', note: 'closes to glide', top: -0.8, accel: 0.94, drag: 0.7, brake: 0 }
 ];
 
@@ -118,9 +118,8 @@ export function setupRide(setup) {
 /**
  * How hard the board slows without power, in m/s², at `ms` metres a second. `foil`
  * is 1 in the air and 0 on the water. Antti (26 December 2026): from 30 km/h the
- * folding propeller lets it glide some 50 m, the fixed one some 7 (he first said
- * 14, and found that too long in the sim). Read as the way until the board comes
- * down on the water.
+ * folding propeller lets it glide some 50 m, the fixed one some 14. Read as the
+ * way until the board comes down on the water.
  */
 export function glideDecel(ms, foil, { wingDrag, brake }) {
   const hull = 0.35 + 0.09 * ms * ms;

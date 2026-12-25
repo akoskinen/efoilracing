@@ -15,9 +15,9 @@ test('the standard setup rides exactly as every board did before', () => {
   assert.deepEqual(setupRide(undefined), r);
 });
 
-test('without power the fixed propeller glides 7 m from 30 km/h, the folding one 50', () => {
+test('without power the fixed propeller glides 14 m from 30 km/h, the folding one 50', () => {
   const far = more => glideM(setupRide({ ...STANDARD_SETUP, ...more }));
-  assert.ok(Math.abs(far({}) - 7) < 0.3, far({}));
+  assert.ok(Math.abs(far({}) - 14) < 0.5, far({}));
   assert.ok(Math.abs(far({ prop: 'folding' }) - 50) < 1, far({ prop: 'folding' }));
   assert.ok(far({ prop: 'folding', front: 'vario90' }) > far({ prop: 'folding' }));
   // It always slows, in the air and on the water, and stops.
