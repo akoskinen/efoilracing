@@ -8,6 +8,10 @@
 // only the way each source went is kept (cheap), and every bubble's place is
 // worked out from its number when it is needed: born at a fixed moment, it
 // stays where the source was then, spreads, and rises slowly.
+//
+// The propeller boils the water at its blade tips. Each leaves a string that
+// winds round the propeller's way like a screw thread, and breaks up into the
+// rough water it throws back.
 ////////////////////////////////////////////////////////////
 
 export const TRAIL_S = 2.6;
@@ -20,9 +24,16 @@ const SOURCES = [
   { name: 'right', count: 900, wide: 0.004, open: 0.12, size: 0.016, grow: 0.075 },
   { name: 'mast', count: 800, wide: 0.025, open: 0.16, size: 0.04, grow: 0.12 }
 ];
+/** The propeller: bubbles in its two spirals, and in the rough water behind it. */
+const SPIRAL = 1300;
+const WASH = 420;
+const SPIRAL_S = 0.42;
+const WASH_S = 1.3;
+// How fast the water it throws runs back, at most (m/s).
+const JET_MS = 3.5;
 const PLUNGE = 240;
 const PLUNGE_S = 1.5;
-export const BUBBLES_MAX = SOURCES.reduce((n, s) => n + s.count, PLUNGE);
+export const BUBBLES_MAX = SOURCES.reduce((n, s) => n + s.count, PLUNGE + SPIRAL + WASH);
 
 const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
 const noise = n => { const v = Math.sin(n * 127.1 + 11.7) * 43758.5453; return v - Math.floor(v); };
@@ -45,6 +56,10 @@ export function createBubbles() {
   const at = new Float64Array(KEEP);
   const way = SOURCES.map(() => new Float64Array(KEEP * 5));
   const flow = new Float32Array(KEEP * 3);
+  // The propeller: place, strength, depth, how far it has turned, and the
+  // ways across it (to the side and up) and back.
+  const PROP_N = 15;
+  const turns = new Float64Array(KEEP * PROP_N);
   let head = -1;
   let held = 0;
   let plungeT = -9;
@@ -55,9 +70,10 @@ export function createBubbles() {
   /**
    * Where the sources are at `t` seconds: `points` [[x, y, z, strength, depth], ...]
    * in the order left, right, mast, all metres. `flowMs` is how the water there
-   * moves (up a wave's wall).
+   * moves (up a wave's wall). `prop` { at (as a point), angle, side, up, back, radiusM } is the
+   * propeller: a blade points to `side` at angle 0 and turns from `up` to `side`.
    */
-  function step(t, points, flowMs) {
+  function step(t, points, flowMs, prop) {
     if (held && (t < at[head] || t - at[head] > 0.5)) clear();
     // A jump to somewhere else starts a new trail.
     if (held) {
@@ -74,13 +90,25 @@ export function createBubbles() {
     at[head] = t;
     points.forEach((p, k) => way[k].set(p, head * 5));
     flow.set(flowMs || [0, 0, 0], head * 3);
+    const o = head * PROP_N;
+    if (prop) {
+      turns.set(prop.at, o);
+      turns[o + 5] = prop.angle;
+      for (let c = 0; c < 3; c++) {
+        turns[o + 6 + c] = prop.side[c] * prop.radiusM;
+        turns[o + 9 + c] = prop.up[c] * prop.radiusM;
+        turns[o + 12 + c] = prop.back[c];
+      }
+    } else turns[o + 3] = 0;
   }
 
   /** The eye goes in at x, y, z (metres), and takes a cloud of air along. */
   function dive(t, x, y, z) { plungeT = t; plunge = [x, y, z]; }
 
   const spot = [0, 0, 0, 0, 0];
-  function whereAt(k, t, now) {
+  // The two samples round the moment `t`, and how far it is between them.
+  const span = { i: 0, j: 0, f: 0 };
+  function seek(t) {
     // How many samples back the last one before `t` is.
     let n = 0;
     let old = held - 1;
@@ -90,10 +118,17 @@ export function createBubbles() {
       else old = mid;
     }
     const i = (head + KEEP - n) % KEEP;
-    if (at[i] > t) return null;
+    if (at[i] > t) return false;
     const j = n ? (i + 1) % KEEP : i;
-    const span = at[j] - at[i];
-    const f = span > 0 ? Math.min(1, (t - at[i]) / span) : 0;
+    const long = at[j] - at[i];
+    span.i = i;
+    span.j = j;
+    span.f = long > 0 ? Math.min(1, (t - at[i]) / long) : 0;
+    return true;
+  }
+  function whereAt(k, t, now) {
+    if (!seek(t)) return null;
+    const { i, j, f } = span;
     const w = way[k];
     const age = now - t;
     // Water runs on a while after the board is by.
@@ -101,6 +136,57 @@ export function createBubbles() {
     for (let c = 0; c < 5; c++) spot[c] = w[i * 5 + c] + (w[j * 5 + c] - w[i * 5 + c]) * f;
     for (let c = 0; c < 3; c++) spot[c] += flow[i * 3 + c] * carried;
     return spot;
+  }
+
+  // Whether the propeller has torn the water at all in a while.
+  function spins() {
+    for (let k = 0; k < Math.min(held, KEEP); k += 2) if (turns[((head + KEEP - k) % KEEP) * PROP_N + 3] > 0.02) return true;
+    return false;
+  }
+
+  const q = new Float64Array(PROP_N);
+  function fillProp(out, now, o, n) {
+    for (let j = 0; j < SPIRAL + WASH; j++) {
+      const wash = j >= SPIRAL;
+      const key = j * 2.3 + 500;
+      // The spiral is dense right behind the blades, where it is still whole.
+      const life = wash ? WASH_S * (0.25 + 0.75 * noise(key)) : SPIRAL_S * (0.05 + 0.95 * noise(key) ** 3);
+      const phase = noise(key + 1);
+      const turn = Math.floor(now / life + phase);
+      const age = now - (turn - phase) * life;
+      if (!seek(now - age)) continue;
+      const a = span.i * PROP_N;
+      const b = span.j * PROP_N;
+      if (!(turns[a + 3] > 0.02)) continue;
+      for (let c = 0; c < PROP_N; c++) q[c] = turns[a + c] + (turns[b + c] - turns[a + c]) * span.f;
+      const force = q[3];
+      const id = key + turn * 13.9;
+      let angle = q[5] + (j & 1) * Math.PI;
+      let far = 0.97 - 0.1 * Math.min(1, age / 0.12);
+      if (wash) {
+        angle = noise(id + 2) * 6.2832;
+        far = Math.sqrt(noise(id + 3)) * (0.7 + 1.3 * age);
+      } else {
+        // The thread wavers, and then comes apart.
+        far += 0.55 * age * Math.sin(angle * 0.37 + 5 * age);
+      }
+      const side = Math.cos(angle) * far;
+      const up = -Math.sin(angle) * far;
+      const stray = wash ? 0.02 : 0.002 + 0.13 * age ** 1.3;
+      const run = JET_MS * force * 0.45 * (1 - Math.exp(-age / 0.45));
+      const size = (wash ? 0.012 + 0.10 * age : 0.011 + 0.045 * age) * (0.55 + 0.7 * noise(id + 4));
+      const s = n * 3;
+      for (let c = 0; c < 3; c++) {
+        const drift = c === 2 ? 0.12 * age : 0;
+        out.pos[s + c] = q[c] + q[6 + c] * side + q[9 + c] * up + q[12 + c] * run + stray * (noise(id + 5 + c) * 2 - 1) + drift - o[c];
+      }
+      out.pos[s + 2] = Math.min(out.pos[s + 2], q[2] + q[4] - size * 0.35 - o[2]);
+      const left = 1 - age / life;
+      out.size[n] = size;
+      out.alpha[n] = force * (wash ? 0.13 * left * Math.min(1, age / 0.08) : 0.75 * left ** 0.7);
+      n++;
+    }
+    return n;
   }
 
   /**
@@ -142,6 +228,7 @@ export function createBubbles() {
         }
       });
     }
+    if (held > 1 && spins()) n = fillProp(out, now > at[head] && now - at[head] < 0.1 ? at[head] : now, o, n);
     const gone = now - plungeT;
     if (plunge && gone >= 0 && gone < PLUNGE_S) {
       for (let j = 0; j < PLUNGE; j++) {

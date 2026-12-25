@@ -19,6 +19,9 @@
 // With the eye under water (`pose.under`) three others take over: what is in the
 // water as it is, its mirror image in the surface from below, and what stands
 // in the air, bent through the surface into Snell's window.
+//
+// The propeller is parts of its own (tools/fixFoil.mjs, propeller.js). Every copy
+// of the board shares the parts' matrices, so setProp turns them all at once.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
@@ -26,6 +29,7 @@ import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
 import { BUBBLES_MAX } from './bubbles.js';
+import { BLUR_FROM_RAD, bladeCover, PITCH_RAD, PROP, SWING_RAD } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
@@ -332,7 +336,7 @@ outgoingLight *= 0.8 + 0.9 * net * smoothstep(0.02, 0.25, vWayM);
 // Red goes first, and the water itself shines in between.
 outgoingLight *= exp(-vec3(0.95, 0.24, 0.20) * vWayM);
 outgoingLight = mix(vec3(0.012, 0.16, 0.17), outgoingLight, exp(-0.55 * vWayM));
-diffuseColor.a = uClear * vThrough * exp(-0.22 * vWayM);
+diffuseColor.a *= uClear * vThrough * exp(-0.22 * vWayM);
 #include <opaque_fragment>`);
 }
 
@@ -364,9 +368,9 @@ function sunkGroup(source, below) {
   depth.customProgramCacheKey = () => 'board-under-water-depth';
   source.children.forEach(child => {
     for (const [mat, order] of [[depth, -2], [sunkMaterial(child.material, below), -1]]) {
-      const mesh = new THREE.Mesh(child.geometry, mat);
-      mesh.matrixAutoUpdate = false;
-      mesh.renderOrder = order;
+      if (mat === depth && isBlur(child)) continue;
+      const mesh = partMesh(child, mat);
+      mesh.renderOrder = order + (isBlur(child) ? 0.5 : 0);
       group.add(mesh);
     }
   });
@@ -426,7 +430,7 @@ gl_Position = projectionMatrix * mvPosition;
 
 function wetMaterial(src, kind, planes, solid = false) {
   const mat = src.clone();
-  mat.transparent = kind !== WET.direct;
+  mat.transparent = kind !== WET.direct || src.transparent;
   mat.forceSinglePass = true;
   if (solid) {
     mat.colorWrite = false;
@@ -467,7 +471,7 @@ vec2 n_ = vSpot * 7.0;
 n_ += vec2(sin(n_.y * 0.7 + uTime * 1.3), sin(n_.x * 0.8 - uTime * 1.1)) * 1.3;
 float net_ = pow(1.0 - abs(sin(n_.x * 0.6 + uTime) * cos(n_.y * 0.55 - uTime * 0.8)), 5.0);
 outgoingLight *= ${kind === WET.over ? '0.42' : '0.30 + 0.34 * smoothstep(-0.5, 0.8, top_) + 0.75 * net_ * smoothstep(-0.35, 0.5, top_)'};
-diffuseColor.a = vShow;
+diffuseColor.a *= vShow;
 #include <opaque_fragment>`).replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
 gl_FragColor.rgb = mix(mix(uFog, uFogUp, clamp(vRise * 0.5 + 0.5, 0.0, 1.0)), gl_FragColor.rgb, exp(-vec3(0.30, 0.10, 0.085) * vWay));`);
   };
@@ -484,9 +488,8 @@ function wetGroups(source) {
     source.children.forEach(child => {
       // What shows through is half clear, so its depth goes first, or the deck
       // would show through the hull.
-      for (const solid of kind === WET.direct ? [false] : [true, false]) {
-        const mesh = new THREE.Mesh(child.geometry, wetMaterial(child.material, kind, planes, solid));
-        mesh.matrixAutoUpdate = false;
+      for (const solid of kind === WET.direct || isBlur(child) ? [false] : [true, false]) {
+        const mesh = partMesh(child, wetMaterial(child.material, kind, planes, solid));
         mesh.renderOrder = order + (solid ? 0 : 0.5);
         group.add(mesh);
       }
@@ -590,12 +593,12 @@ function mirrorGroup(source, below) {
   group.visible = false;
   const depth = reflectionDepthMaterial(below);
   source.children.forEach(child => {
-    const solid = new THREE.Mesh(child.geometry, depth);
-    solid.matrixAutoUpdate = false;
-    solid.renderOrder = 1;
-    group.add(solid);
-    const mesh = new THREE.Mesh(child.geometry, reflectionMaterial(child.material, below));
-    mesh.matrixAutoUpdate = false;
+    if (!isBlur(child)) {
+      const solid = partMesh(child, depth);
+      solid.renderOrder = 1;
+      group.add(solid);
+    }
+    const mesh = partMesh(child, reflectionMaterial(child.material, below));
     mesh.renderOrder = 2;
     group.add(mesh);
   });
@@ -651,6 +654,94 @@ export function plainRipples(out, x, y, ppm, time) {
   });
 }
 
+// --- The propeller ---
+const partMatrix = { hub: new THREE.Matrix4(), bladeR: new THREE.Matrix4(), bladeL: new THREE.Matrix4(), blur: new THREE.Matrix4() };
+const GONE = new THREE.Matrix4().makeScale(0, 0, 0);
+const BLUR_RINGS = 7;
+const BLUR_STEPS = 60;
+const BLUR_IN = 0.036;   // the disc's inner edge, model units
+let blurColor = null;
+let propShown = false;
+
+/** A copy of one part of the board. The parts that turn share their matrix. */
+function partMesh(child, mat) {
+  const mesh = new THREE.Mesh(child.geometry, mat);
+  mesh.matrixAutoUpdate = false;
+  const part = child.userData.part;
+  mesh.userData.part = part;
+  if (partMatrix[part]) mesh.matrix = partMatrix[part];
+  return mesh;
+}
+// The blur is half clear, so it must never hide what is behind it.
+const isBlur = child => child.userData.part === 'blur';
+
+// The disc the blades blur into. How clear it is goes into its colours, every frame.
+function blurGeometry() {
+  const pos = [];
+  const nor = [];
+  const uv = [];
+  const index = [];
+  for (let i = 0; i <= BLUR_RINGS; i++) {
+    const rad = BLUR_IN + (PROP.radius - BLUR_IN) * i / BLUR_RINGS;
+    for (let k = 0; k < BLUR_STEPS; k++) {
+      const a = k / BLUR_STEPS * 2 * Math.PI;
+      pos.push(Math.cos(a) * rad, -Math.sin(a) * rad, 0);
+      nor.push(0, 0, -1);
+      uv.push(0, 0);
+      const n = (k + 1) % BLUR_STEPS;
+      if (i) index.push((i - 1) * BLUR_STEPS + k, (i - 1) * BLUR_STEPS + n, i * BLUR_STEPS + k, (i - 1) * BLUR_STEPS + n, i * BLUR_STEPS + n, i * BLUR_STEPS + k);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  blurColor = new THREE.BufferAttribute(new Float32Array(pos.length / 3 * 4).fill(1), 4);
+  blurColor.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('color', blurColor);
+  geo.setIndex(index);
+  return geo;
+}
+
+const toShaft = new THREE.Matrix4().makeTranslation(PROP.x, PROP.y, PROP.z);
+const propA = new THREE.Matrix4();
+const propB = new THREE.Matrix4();
+
+/** Set the propeller as `prop` { angle, open, sweep } has it (propeller.js), or folded and still. */
+function setProp(prop) {
+  if (!propShown) return;
+  const open = prop?.open || 0;
+  const angle = (prop?.angle || 0) % (2 * Math.PI);
+  const sweep = prop?.sweep || 0;
+  const blurred = open > 0.6 && sweep > BLUR_FROM_RAD;
+  // Seen from behind it turns clockwise.
+  const turn = propA.copy(toShaft).multiply(propB.makeRotationZ(-angle));
+  partMatrix.hub.copy(turn).multiply(propB.makeTranslation(-PROP.x, -PROP.y, -PROP.z));
+  for (const [part, sign] of [['bladeR', 1], ['bladeL', -1]]) {
+    if (blurred) { partMatrix[part].copy(GONE); continue; }
+    // Out about its hinge, then set at an angle to its way round.
+    partMatrix[part].copy(turn)
+      .multiply(propB.makeTranslation(sign * PROP.hinge, 0, 0))
+      .multiply(propB.makeRotationX(-sign * open * PITCH_RAD))
+      .multiply(propB.makeRotationY(-sign * open * SWING_RAD))
+      .multiply(propB.makeTranslation(-PROP.x - sign * PROP.hinge, -PROP.y, -PROP.z));
+  }
+  if (!blurred) { partMatrix.blur.copy(GONE); return; }
+  partMatrix.blur.copy(toShaft);
+  const c = blurColor.array;
+  for (let i = 0; i <= BLUR_RINGS; i++) {
+    const f = i / BLUR_RINGS;
+    // Half the blade's width, as an angle seen from the shaft. The tip is round.
+    const half = 0.021 * Math.cos(PITCH_RAD) / (BLUR_IN + (PROP.radius - BLUR_IN) * f);
+    const edge = f === 1 ? 0 : 1;
+    for (let k = 0; k < BLUR_STEPS; k++) {
+      // Blades and water between them flicker: more than their share.
+      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 2.4 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half));
+    }
+  }
+  blurColor.needsUpdate = true;
+}
+
 function buildMesh(json, bin, textures, water, below) {
   const materials = json.materials.map((_, i) => materialFor(json, bin, textures, i, water));
   const root = new THREE.Group();
@@ -680,10 +771,22 @@ function buildMesh(json, bin, textures, water, below) {
       }
       if (prim.indices != null) geo.setIndex(new THREE.BufferAttribute(accessorArray(json, bin, prim.indices), 1));
       const mat = materials[prim.material] || materials[0];
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.matrixAutoUpdate = false;
+      const mesh = partMesh({ geometry: geo, userData: { part: prim.extras?.part } }, mat);
+      if (mesh.userData.part === 'bladeR') propShown = true;
       root.add(mesh);
     }
+  }
+  if (propShown) {
+    const mat = materials[0].clone();
+    mat.map = null;
+    mat.color.set(0x1b1e20);
+    mat.userData.baseColor = mat.color.clone();
+    mat.transparent = true;
+    mat.depthWrite = false;
+    mat.vertexColors = true;
+    mat.side = THREE.DoubleSide;
+    root.add(partMesh({ geometry: blurGeometry(), userData: { part: 'blur' } }, mat));
+    setProp(null);
   }
   const ghost = new THREE.Group();
   ghost.matrixAutoUpdate = false;
@@ -693,7 +796,7 @@ function buildMesh(json, bin, textures, water, below) {
     const mat = src.clone();
     mat.color.copy(src.userData.baseColor).lerp(pink, 0.82);
     mat.emissive.copy(pink).multiplyScalar(0.15);
-    ghost.add(new THREE.Mesh(child.geometry, mat));
+    ghost.add(partMesh(child, mat));
   }
   const reflect = mirrorGroup(root, below);
   const ghostReflect = mirrorGroup(ghost, below);
@@ -1179,6 +1282,7 @@ function renderJob(cam, job, ppm) {
   const far = Math.max(near * 4, box.maxD * 1.15 + 4);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
+  setProp(pose.prop);
   placeWater(pose, ppm);
   const clear = pose.clear || 0;
   waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
@@ -1224,6 +1328,7 @@ function renderJob(cam, job, ppm) {
  * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
  * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
+ * `prop` { angle, open, sweep } is the propeller (propeller.js).
  * `under` { fog: [dark, light], bubbles(out) } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */

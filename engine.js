@@ -51,6 +51,7 @@ import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./wa
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
 import { LENS_M, waterFog } from './underwater.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
+import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { HighScoreManager } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
@@ -1171,6 +1172,21 @@ function boardUnder(own, x, y) {
   };
 }
 
+// The propellers: the rider's, and the one on the pink ghost or the replayed lap.
+const ownProp = createPropeller();
+const ghostProp = createPropeller();
+function stepOwnProp(dt) {
+  ownProp.step(dt, {
+    throttle: ridePowerPct() / 100, kmh: speed * speedConversion, topKmh: activeRider.maxSpeed * speedConversion,
+    // Out of the water nothing holds it back.
+    wet: propBreachS > 0 || waveRide.busy() ? 0.12 : 1
+  });
+}
+
+// The model's parts from the wing under the mast, in metres.
+const WING_TIP_AT_M = { ahead: 0.155, up: -0.006 };
+const PROP_AT_M = { ahead: PROP.z / 2, up: PROP.y / 2 };
+
 /** Lay the air the wing tips and the mast drag down, for whichever board the camera is on. */
 function stepBubbles(r) {
   const ppm = pixelsPerMeter();
@@ -1182,6 +1198,7 @@ function stepBubbles(r) {
   let wing;
   let side;
   let up;
+  let ahead;
   let n = [0, 0, 1];
   let base = [0, 0, 0];
   if (own) {
@@ -1189,6 +1206,7 @@ function stepBubbles(r) {
     wing = c.wingAt;
     side = c.axes.r;
     up = c.axes.u;
+    ahead = c.axes.f;
     if (c.water) { n = c.water.n; base = c.water.at; }
   } else {
     const c = Math.cos(s.rollRad);
@@ -1196,7 +1214,12 @@ function stepBubbles(r) {
     const right = [-Math.sin(r.heading), Math.cos(r.heading)];
     wing = [0, 0, s.wingZM];
     side = [right[0] * c, right[1] * c, -q];
-    up = [right[0] * q, right[1] * q, c];
+    const bow = Math.cos(r.pitchRad || 0);
+    const rise = Math.sin(r.pitchRad || 0);
+    const f = [Math.cos(r.heading), Math.sin(r.heading), 0];
+    const u = [right[0] * q, right[1] * q, c];
+    up = u.map((v, i) => v * bow - f[i] * rise);
+    ahead = f.map((v, i) => v * bow + u[i] * rise);
   }
   const under = v => (base[0] - v[0]) * n[0] + (base[1] - v[1]) * n[1] + (base[2] - v[2]) * n[2];
   const quiet = r.own && waveRide.busy() ? 0 : 1;
@@ -1204,14 +1227,19 @@ function stepBubbles(r) {
     const d = under(v);
     return [x + v[0], y + v[1], level + v[2], quiet * pull(d), Math.max(0, d)];
   };
-  const tip = sign => wing.map((v, i) => v + side[i] * sign * WING_HALF_SPAN_REAL_M);
+  const part = (at, out = 0) => wing.map((v, i) => v + side[i] * out + up[i] * at.up + ahead[i] * at.ahead);
+  const tip = sign => part(WING_TIP_AT_M, sign * WING_HALF_SPAN_REAL_M);
+  const spin = r.prop && r.prop.open > 0.5 ? {
+    at: point(part(PROP_AT_M), d => propAir(r.prop.revs) * Math.max(0, Math.min(1, d / 0.1))),
+    angle: r.prop.angle, side, up, back: ahead.map(v => -v), radiusM: PROP.radius / 2
+  } : null;
   const rise = Math.max(0.2, up[0] * n[0] + up[1] * n[1] + up[2] * n[2]);
   const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
   const cut = wing.map((v, i) => v + up[i] * far);
   const air = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
   bubbles.step(rideNowMs() / 1000,
     [point(tip(-1), air), point(tip(1), air), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
-    r.flowMs);
+    r.flowMs, spin);
 }
 
 /** The water at a point, metres above still. */
@@ -8250,7 +8278,7 @@ function stepWakes(dt) {
   const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
   layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
   const wave = sprayOnWave();
-  if (!quiet || !waveRide.busy()) stepBubbles({ own: true, x: pos.x, y: pos.y, heading, ms: speed * speedConversion / 3.6, stance, flowMs: wave?.wave?.flowMs });
+  if (!quiet || !waveRide.busy()) stepBubbles({ own: true, x: pos.x, y: pos.y, heading, ms: speed * speedConversion / 3.6, stance, flowMs: wave?.wave?.flowMs, pitchRad: boardPitchRad, prop: ownProp });
   // The mast throws its plume on a wall too, however steep.
   const wall = !!(wave && wave.wave);
   stepSpray(dt, {
@@ -8275,7 +8303,10 @@ function stepReplaySpray(dt) {
   const stance = foilStance(replay.liftM, replay.roll, replay.rideM);
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
-  if (dt > 0) stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: speedMs, stance });
+  if (dt > 0) {
+    ghostProp.follow(dt, replay.speedKmh || 0, activeRider.maxSpeed * speedConversion);
+    stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: speedMs, stance, pitchRad: (replay.pitchDeg || 0) * Math.PI / 180, prop: ghostProp });
+  }
   const extreme = recordedRideSpray(replay, cut, stance);
   stepSplash(riderSplash, dt, boardHullDip(stance, replay.leanDeg || 0, replay.liftM, replay.pitchDeg), stance, replay.x, replay.y, replay.heading);
   let tip = null;
@@ -8336,6 +8367,7 @@ function stepGhostSpray(dt) {
     };
   }
   const tracing = lapActive || isGhostPreviewPlaying();
+  if (tracing) ghostProp.follow(dt, world.speedKmh || 0, activeRider.maxSpeed * speedConversion);
   layTrail(ghostTrail, tracing ? dt : 0, {
     x: cut.x, y: cut.y, heading: world.heading, speedMs, ppm,
     foil: world.liftM / BOARD_LIFT_M,
@@ -8714,6 +8746,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
+    prop: ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
     ...(underWater() ? { under: boardUnder(showSpray == null ? !ghost : !!showSpray, x, y) } : null),
     spray: !underWater() && (showSpray == null ? !ghost : !!showSpray)
   }], ppm);
@@ -9341,6 +9374,7 @@ function gameLoop(timestamp) {
       stepGhostSpray(dt);
     } else {
       wakeTrail.push({ ...wakeOrigin(), foil: Math.min(1, shownBoardLiftM / BOARD_LIFT_M) });
+      stepOwnProp(dt);
       stepWakes(dt);
       stepGhostSpray(dt);
       const targetWakeLength = (speed / activeRider.maxSpeed) * 200;

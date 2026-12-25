@@ -54,6 +54,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
 | `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
+| `propeller.js` | The folding propeller: revs, folding and blur |
 | `bubbles.js` | The air the wing tips and the mast drag down, seen from under water |
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
@@ -408,6 +409,14 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 - The place's water colour carries over (`tintLift`).
 
 **Bubbles** (`bubbles.js`) keep only the way each source went. A bubble's place is worked out from its number, so a trail is already there when the camera dives. More speed, more lean and a tip near the surface draw more air.
+
+**The foil and its propeller** (25 December 2026)
+
+- `node tools/fixFoil.mjs` reshaped `assets/board/efoil.glb` once: the front wing went 8.2 cm forward, so its leading edge is about 2 cm ahead of the fuselage's end, which now lies inside the wing. It also cut the propeller out as the parts `hub`, `bladeR` and `bladeL`. To change it, take the file from before that commit and run it again.
+- `propeller.js`: the revs come from the motor model of the hum, 5000 a minute flat out. That is 17 cm of way per turn at 50 km/h, right for its 19 cm. Without power the blades fold and stop. A ghost's power is guessed from its speed.
+- All copies of the board share the parts' matrices (`setProp` in `chaseBoard3d.js`). Past about 340 rpm the blades give way to a disc: how much of a 1/120 s shutter time a blade covers each spot (`bladeCover`).
+- In `bubbles.js` each blade tip leaves a string that winds like a screw thread and breaks up into the rough water behind it, from about a quarter of full revs. 4,250 bubbles in all, 1 ms a frame on the Mac.
+- The wing tips' trails start at the tips themselves now, not beside the mast.
 
 **Sound**: everything of the ride goes through one low-pass filter that closes to 420 Hz under water (`underHz`).
 
