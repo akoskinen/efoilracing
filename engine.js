@@ -892,9 +892,9 @@ function drawChaseGround(dim) {
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
     air && sea.swell ? sea : null, air ? dive.eye : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
-  if (wave && !READ_WAVES && isChaseZoom()) {
-    setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000);
-  } else setReflectionWaves(probe);
+  if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000, wave.heading);
+  else setReflectionRipple();
+  setReflectionWaves(probe);
   if (perf && probe) perf.refl = (perf.refl || 0) + 1;
   return air;
 }
@@ -1617,12 +1617,14 @@ function waveInput() {
   const sources = [];
   let cx;
   let cy;
+  let way = heading;
   if (ghostReplay && !lapActive) {
     const r = ghostReplaySample;
     if (!r) return null;
     if (!isGhostPreviewPlaying()) dt = 0;
     cx = r.x;
     cy = r.y;
+    way = r.heading;
     pushWaveSources(sources, r.x, r.y, r.heading, r.liftM, r.roll, r.leanDeg, (r.speedKmh || 0) / 3.6, r.rideM);
   } else {
     if (gamePaused || rideSimPaused) dt = 0;
@@ -1641,7 +1643,7 @@ function waveInput() {
   if (!ghostReplay) pushSplashWave(sources, ghostSplash);
   // The reflection ripples with the water under the board, close up only.
   const probe = READ_WAVES && isChaseZoom() ? { x: cx, y: cy } : null;
-  return { centerX: cx, centerY: cy, ppm, dt, sources, probe };
+  return { centerX: cx, centerY: cy, heading: way, ppm, dt, sources, probe };
 }
 
 // Use the rendered eye, including transitions, gamepad overrides and top-down zoom.

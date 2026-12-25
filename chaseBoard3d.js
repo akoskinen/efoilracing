@@ -166,33 +166,47 @@ const waveUniforms = {
   uWaveOn: { value: 0 },
   uWaveMax: { value: 0.6 },
   uSway: { value: 1 }, // REFLECT_SWAY_M in world px
-  // Three plain ripples instead, where reading the sim back costs too much:
-  // wave number x and y (per metre), phase, slope (setReflectionRipple).
+  // The ripples that are always there: wave number x and y (per metre), phase,
+  // slope (setReflectionRipple), and where they are counted from and px a metre.
+  uRippleAt: { value: new THREE.Vector4(0, 0, 1, 0) },
+  uRippleWay: { value: [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()] }, // which way each shifts, times its slope
   uRipple: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
 };
 // Direction (radians), length (m) and slope of each plain ripple.
 const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
+// The board's own: angle to the hull, length (m) and slope. They run nearly
+// along it, so they bend it from side to side and leave its width alone (one
+// that runs across makes it fat and thin by turns). The short one ruffles the edge.
+export const HULL_RIPPLES = [[0.42, 1.9, 0.055], [-0.5, 1.15, 0.036], [0.4, 0.62, 0.032]];
+// How much of the shift along the hull is kept: it stretches the drawing on it.
+const RIPPLE_ALONG = 0.4;
+// Rad/s a ripple may pass the board with. At speed it would be a shiver.
+export const RIPPLE_PASS = 4;
 
 // A point mirrored h below a surface tilted by slope g appears 2·h·g along
 // the slope, so the reflection wobbles most where it is deepest. Only as long
 // as the shift is small, though: the board's own wake slopes away on both sides
 // under the tail, and pulled the reflection apart into a wide delta (Antti: a
-// "space shuttle"). So no point goes further than REFLECT_SWAY_M.
+// "space shuttle"). So the sim moves no point further than REFLECT_SWAY_M, and
+// what one sees waver is HULL_RIPPLES.
 const REFLECT_SWAY_M = 0.055;
 const REFLECT_PROJECT = `
 vec4 wp = modelMatrix * vec4(transformed, 1.0);
 float d = max(0.0, -dot(wp.xyz - uWaterAt, uWaterN));
-if (uWaveOn > 1.5) {
-  vec2 m = vec2(wp.x - uWaveRect.x, -wp.y - uWaveRect.y) / uWaveRect.z;
+vec2 bend = vec2(0.0);
+if (uRippleAt.w > 0.5) {
+  vec2 m = vec2(wp.x - uRippleAt.x, -wp.y - uRippleAt.y) / uRippleAt.z;
   vec2 g = vec2(0.0);
-  for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
-  wp.xy += sway(2.0 * d * g);
-} else if (uWaveOn > 0.5) {
+  for (int i = 0; i < 3; i++) g += uRippleWay[i] * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
+  bend = 2.0 * d * vec2(g.x, -g.y);
+}
+if (uWaveOn > 0.5) {
   vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
   vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
-  wp.xy += sway(2.0 * d * g);
+  bend += sway(2.0 * d * g);
 }
+wp.xy += bend;
 vReflectZ = dot(wp.xyz - uWaterAt, uWaterN);
 // Looked down on, clear water mirrors little and shows what is under it.
 vMirror = mix(1.0, 0.15 + 0.85 * pow(1.0 - clamp(dot(normalize(uEye - wp.xyz), uWaterN), 0.0, 1.0), 2.0), uClear);
@@ -202,7 +216,7 @@ gl_Position = projectionMatrix * mvPosition;
 
 function patchReflectVertex(shader) {
   Object.assign(shader.uniforms, waveUniforms, waterUniforms);
-  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\nuniform float uSway;\nvec2 sway(vec2 v) { return vec2(v.x, -v.y) * uSway / (uSway + length(v)); }\n'
+  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRippleAt;\nuniform vec4 uRipple[3];\nuniform vec2 uRippleWay[3];\nuniform float uSway;\nvec2 sway(vec2 v) { return vec2(v.x, -v.y) * uSway / (uSway + length(v)); }\n'
     + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
 }
 
@@ -740,14 +754,42 @@ export function setReflectionWaves(probe) {
 }
 
 /**
- * Ripple the reflection without the sim: world px (x, y) near the board, px
- * per metre and seconds. A phone uses this, because reading the sim back
- * makes it wait for everything the GPU still has to do.
+ * Ripple the reflection, or hold it still with no arguments: world px (x, y) of
+ * the board, px per metre, seconds and where it heads. A phone has only these, because reading
+ * the sim back makes it wait for everything the GPU still has to do.
  */
-export function setReflectionRipple(x, y, ppm, time) {
-  plainRipples(waveUniforms.uRipple.value, x, y, ppm, time);
-  waveUniforms.uWaveRect.value.set(x, y, ppm, 0);
-  waveUniforms.uWaveOn.value = 2;
+export function setReflectionRipple(x, y, ppm, time, heading) {
+  waveUniforms.uRippleAt.value.set(x || 0, y || 0, ppm || 1, ppm ? 1 : 0);
+  if (!ppm) return;
+  stepHullRipples(hullPhase, x / ppm, y / ppm, time, heading);
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  HULL_RIPPLES.forEach(([off, lengthM, slope], i) => {
+    const k = Math.PI * 2 / lengthM;
+    waveUniforms.uRipple.value[i].set(Math.cos(heading + off) * k, Math.sin(heading + off) * k, hullPhase.at[i], slope);
+    const along = slope * RIPPLE_ALONG * Math.cos(off);
+    const side = slope * Math.sin(off);
+    waveUniforms.uRippleWay.value[i].set(along * c - side * s, along * s + side * c);
+  });
+}
+
+const hullPhase = { at: HULL_RIPPLES.map(() => 0), x: 0, y: 0, time: -1 };
+
+/** Moves each ripple on past a board now at (x, y) metres, never quicker than RIPPLE_PASS. */
+export function stepHullRipples(state, x, y, time, heading) {
+  const dt = time - state.time;
+  if (state.time >= 0 && dt > 0 && dt < 0.5) {
+    HULL_RIPPLES.forEach(([off, lengthM], i) => {
+      const dir = heading + off;
+      const k = Math.PI * 2 / lengthM;
+      const pass = k * (Math.cos(dir) * (x - state.x) + Math.sin(dir) * (y - state.y)) / dt - Math.sqrt(9.81 * k);
+      state.at[i] = (state.at[i] + RIPPLE_PASS * Math.tanh(pass / RIPPLE_PASS) * dt) % (Math.PI * 2);
+    });
+  }
+  state.x = x;
+  state.y = y;
+  state.time = time;
+  return state;
 }
 
 /** Fills three Vector4s with the plain ripples as they are at world px (x, y). */
