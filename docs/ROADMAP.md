@@ -495,7 +495,7 @@ Done: the three colours, and the full-screen view they are chosen in.
 
 **Step 2: wings, propellers and "How it rides"** (26 December 2026)
 
-- `foilShapes.js` builds each wing from its outline, measured in Lift's product pictures, scaled to the real span. The droop at the tips and which way the 31 Flow's and 33 Carve's tips bend are by eye. `chaseBoard3d.js` puts them on the board, its reflection, the parts under water and the ghost (`wearWings`).
+- `foilShapes.js` builds each wing from its outline, measured in Lift's product pictures, scaled to the real span. The 33 Carve's winglets point up (Antti, 26 December 2026). The droop at the tips and the 31 Flow's downward tips are by eye. `chaseBoard3d.js` puts them on the board, its reflection, the parts under water and the ghost (`wearWings`).
 - The scan's fuselage was 1.2 cm wide against 2.8 and its wing 45 cm against 69, so only the mast and motor are left of it.
 - `setupRide` gives the tune, the speed it lifts at, how it glides without power and the ride height's springs. The estimates come from each wing's drag at 48 km/h, its lift at take-off, and for pitch the back wing's area times its distance.
 - Full throttle from rest in Munich, headless Chrome: standard lifts at 15.3 km/h and reaches 48.9; 72 LCX with 25 Glide 19.4 and 51.8; 100 Surf V2 with 38 Surf V2 and the folding propeller 14.3 and 46.5. (Top speed on the bar is before the bonus for riding high.)

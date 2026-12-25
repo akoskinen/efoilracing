@@ -68,6 +68,17 @@ test('every wing is a solid of its real span, its front edge the foremost point'
   }
 });
 
+test('the 33 Carve has its winglets up', () => {
+  const { pos } = backWingShape('carve33');
+  const half = WING_SIZES.carve33.span / 100;   // model units
+  let [tip, mid] = [-9, -9];
+  for (let i = 0; i < pos.length; i += 3) {
+    if (Math.abs(pos[i]) > half * 0.92) tip = Math.max(tip, pos[i + 1]);
+    else if (Math.abs(pos[i]) > half * 0.2 && Math.abs(pos[i]) < half * 0.4) mid = Math.max(mid, pos[i + 1]);
+  }
+  assert.ok(tip - mid > 0.02, `tip ${tip}, wing ${mid}`);
+});
+
 test('the fixed propeller fills its circle, and three blades blur a third of the way round', () => {
   const s = fixedPropShape();
   assert.ok(volume(s) > volume(fixedPropShape(false)));

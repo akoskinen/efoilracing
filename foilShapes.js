@@ -47,7 +47,8 @@ const OUTLINES = {
 /**
  * Span and how far the tips hang (cm), how thick against its chord, `stem`
  * from the joint to the back wing's leading edge, and `fold`, the height of
- * turned-down tips (cm).
+ * bent tips (cm). They bend down, or with `up` the whole wing is the other way
+ * up and they are winglets, as on the 33 Carve (Antti has one).
  */
 export const WING_SIZES = {
   havoc105: { span: 68.9, droop: 4.2, thick: 0.115 },
@@ -56,7 +57,7 @@ export const WING_SIZES = {
   vario90: { span: 80.5, droop: 3.6, thick: 0.115 },
   glide25: { span: 33.5, droop: 1, thick: 0.09, stem: 18.2 },
   flow31: { span: 37.9, droop: 0.8, thick: 0.09, stem: 23.7, fold: 1.3 },
-  carve33: { span: 36, droop: 0.8, thick: 0.09, stem: 16.2, fold: 1.3 },
+  carve33: { span: 36, droop: 0.8, thick: 0.09, stem: 16.2, fold: 1.3, up: true },
   glide36: { span: 40.3, droop: 1.1, thick: 0.09, stem: 21.9 },
   surf38: { span: 41.8, droop: 1.3, thick: 0.095, stem: 20.4 }
 };
@@ -157,7 +158,8 @@ function section(chord, thick, camber) {
 
 const HALF_STEPS = 26;
 function wing(s, id, nose, y) {
-  const { span, droop, thick, fold = 0 } = WING_SIZES[id];
+  const { span, droop, thick, fold = 0, up = false } = WING_SIZES[id];
+  const way = up ? 1 : -1;
   const [lead, trail] = OUTLINES[id];
   const size = span * CM;
   const rings = [];
@@ -174,8 +176,8 @@ function wing(s, id, nose, y) {
     const t = thick * (1 + 0.35 * Math.exp(-((u * span / 2.6) ** 2))) * mix(0.25, 1, end) * mix(1, 0.8, u);
     const f = fold ? smooth(0.86, 1, u) ** 1.5 : 0;
     const side = Math.sign(i) * (u * size / 2 - f * fold * CM * 0.45);
-    const high = y - droop * CM * u ** 2.2 - f * fold * CM;
-    rings.push(section(chord, t, 0.018).map(([c, h]) => [side, high + h, front - c]));
+    const high = y + way * (droop * CM * u ** 2.2 + f * fold * CM);
+    rings.push(section(chord, t, -way * 0.018).map(([c, h]) => [side, high + h, front - c]));
   }
   s.loft(rings);
 }
