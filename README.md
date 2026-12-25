@@ -26,6 +26,8 @@ Then open http://127.0.0.1:8081/ and http://127.0.0.1:8081/designer.html
 
 ### World Map with a PS4 controller
 
+Press **R** to replay: your last lap, your best and last lap together, or any laps picked on the leaderboard, all on the water at the same time. On the leaderboard **↑/↓** move, **Space** picks and **Return** starts after a 3, 2, 1. With a pad, **D-pad left** opens the menu, the **D-pad** moves, **□** picks, **✕** starts and **○** cancels. In a replay **Space** or **✕** pauses, and **↑/↓** or **D-pad left/right** change the rider you follow.
+
 Tap **Triangle** to cycle cameras. Hold it for **1.5 seconds** to fly out to the World Map. Release it once the flight starts. During a timed lap, **✕** confirms leaving and **○** keeps you racing.
 
 On the map, tap **Triangle** again to fly back to your board in chase view, just like pressing **T**. The highlighted track stays unselected.

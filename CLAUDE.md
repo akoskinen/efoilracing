@@ -337,6 +337,17 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - **The live board can't store setups yet.** It needs `cloudflare/migrate-2026-12-26-lap-setup.sql` first and then the new worker, both only with Antti's OK. Until then a setup is known only on the device that rode the lap. The old simulator laps may go at the same time: back them up and ask him once more. Real laps from the app are not on that board and stay.
 - The mast's leading edge has a clean piece over a dent in the scan (Antti, 26 December 2026), made in `fixFoil.mjs`.
 
+## Just landed: replaying several laps, and the buoys from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/replay-race`, on top of `cursor/board-setup`, 26 December 2026. Details are in the roadmap under "Milestone: the group replay".
+
+- **R** (or D-pad left) asks what to replay: the last lap, the best and last lap together, laps picked from the leaderboard, or the ghost you race. **R** or ○ goes back to riding, Space or ✕ is pause and play, ↑/↓ or D-pad left/right move the camera to another rider.
+- Picking on the leaderboard: ↑/↓, Space, Return, or D-pad, □, ✕, ○. A race replay starts with 3, 2, 1 while the boards run in to the line (`COUNT_S`).
+- Up to 20 laps on one clock (`replayCast.js`). In a replay every board is solid, in the colour and setup its lap was ridden on, never the pink ghost.
+- The three numbers round the rider (speed, power, lean) are gone. Do not bring them back (Antti: not helpful).
+- A lap also stores its colour now. The live board can't yet: the same migration as for the setups adds the column.
+- The buoys show from under water: the sunken hull straight (`drawBuoysFromBelow`), and what stands over the surface bent and broken up by the ripples (`buoyAt` in `underwater.js`, from pictures made in `buoyViews`).
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

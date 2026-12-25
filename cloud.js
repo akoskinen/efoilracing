@@ -8,6 +8,7 @@
 ////////////////////////////////////////////////////////////
 
 import { cleanCountry } from './countries.js';
+import { colourFrom } from './boards.js';
 import { setupFrom } from './foilSetup.js';
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
@@ -91,6 +92,8 @@ export function normalizeLap(raw) {
     country: cleanCountry(raw.country),
     // Wings and propeller. Null for laps from before they could be chosen.
     setup: setupFrom(raw.setup),
+    // The board's colour, for the replay. Null for older laps too.
+    colour: colourFrom(raw.colour),
     ghostData: ghost,
     hasGhost: !!(raw.hasGhost || raw.has_ghost || (ghost && ghost.length > 1))
   };

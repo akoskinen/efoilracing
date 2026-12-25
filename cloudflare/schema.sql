@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS laps (
   ghost_json TEXT,
   top_kmh REAL,
   country TEXT,
-  setup TEXT
+  setup TEXT,
+  colour TEXT
 );
 
 CREATE INDEX IF NOT EXISTS laps_track_time ON laps (track_key, time_s);

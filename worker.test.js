@@ -32,14 +32,14 @@ function board(...sql) {
 
 const lap = {
   id: 'lap-00000001', trackKey: 'munich', nickname: 'Test', time: 61.5, distance: 700, date: '2026-12-26T10:00:00Z', kind: 'sim',
-  brand: 'Lift Foils', board: "Lift5 Laird 5'2", topKmh: 48, country: 'FI', setup: 'lcx72/glide36/folding',
+  brand: 'Lift Foils', board: "Lift5 Laird 5'2", topKmh: 48, country: 'FI', setup: 'lcx72/glide36/folding', colour: 'white',
   ghostData: [{ time: 0, x: 0, y: 0 }, { time: 1, x: 1, y: 0 }]
 };
 
 for (const [name, sql] of [
   ['a new board', [read('schema.sql')]],
   // The live one has had the first change already.
-  ['the live board after the change', [read('schema.sql').replace(',\n  setup TEXT', ''), read('migrate-2026-12-26-lap-setup.sql')]]
+  ['the live board after the change', [read('schema.sql').replace(',\n  setup TEXT,\n  colour TEXT', ''), read('migrate-2026-12-26-lap-setup.sql')]]
 ]) test(`${name} keeps a lap's setup, in the list and with its ghost`, async () => {
   const { ask } = board(...sql);
   assert.equal((await ask('/laps', lap)).ok, true);
@@ -48,6 +48,8 @@ for (const [name, sql] of [
   assert.deepEqual(normalizeLap(laps[0]).setup, { front: 'lcx72', back: 'glide36', prop: 'folding' });
   const full = normalizeLap((await ask('/laps/lap-00000001')).lap);
   assert.equal(setupCode(full.setup), lap.setup);
+  assert.equal(normalizeLap(laps[0]).colour, 'white');
+  assert.equal(full.colour, 'white');
   assert.equal(full.country, 'FI');
   assert.equal(full.topKmh, 48);
   assert.equal(full.ghostData.length, 2);
@@ -60,10 +62,14 @@ test('a lap without a setup, or with nonsense for one, is kept without', async (
   await ask('/laps', { ...lap, id: 'lap-00000003', setup: { front: 'lcx72' } });
   const { laps } = await ask('/laps?track=munich');
   assert.deepEqual(laps.map(l => l.setup), ['', '', '']);
+  await ask('/laps', { ...lap, id: 'lap-00000004', colour: 'x"onload' });
+  const odd = (await ask('/laps/lap-00000004')).lap;
+  assert.equal(odd.colour, '');
+  assert.equal(normalizeLap({ ...odd, colour: 'purple' }).colour, null);
 });
 
 test('laps saved before the change stay, without a setup', () => {
-  const { db } = board(read('schema.sql').replace(',\n  setup TEXT', ''),
+  const { db } = board(read('schema.sql').replace(',\n  setup TEXT,\n  colour TEXT', ''),
     `INSERT INTO laps (id, track_key, nickname, time_s, ridden_at, kind, brand, board) VALUES ('old-000001', 'munich', 'Old', 60, 'x', 'sim', 'a', 'b')`,
     read('migrate-2026-12-26-lap-setup.sql'));
   assert.equal(db.prepare('SELECT setup FROM laps').get().setup, null);

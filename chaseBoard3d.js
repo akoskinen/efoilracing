@@ -1071,26 +1071,29 @@ function loadTextures(json, bin) {
 // --- The board's colour ---
 // The rider's board, its reflection and what is under water share materials' maps,
 // and each copy keeps its own. The ghost stays as it is: it is pink anyway.
-const skins = new Map();   // file name → texture, ready to wear
-let skinAsked = null;
+const skins = new Map();   // file name → texture, ready to wear; '' is the model's own
+const skinsAsked = new Set();
+let skinAsked = null;      // the rider's own
+let skinWorn = '';
 
-function wearSkin() {
-  if (!craft) return;
-  const wear = skinAsked ? skins.get(skinAsked) : null;
-  if (skinAsked && !wear) return;
+// Put one on. Until its picture is in, the board stays as it was.
+function wearSkin(file) {
+  const want = file || '';
+  if (!craft || want === skinWorn) return;
+  if (want && !skins.has(want)) return loadSkin(want);
   for (const group of [craft.root, craft.reflect, craft.sunk, ...(craft.wet || []).map(g => g.group)]) {
     for (const { material } of group.children) {
       if (!material.map?.userData.skin) continue;
       if (!skins.has('')) skins.set('', material.map);
-      material.map = wear || skins.get('');
+      material.map = skins.get(want);
     }
   }
+  skinWorn = want;
 }
 
-/** Paint the board: a picture in assets/board, or null for the model's own blue. */
-export function setBoardSkin(file) {
-  skinAsked = file || null;
-  if (!skinAsked || skins.has(skinAsked)) { wearSkin(); return; }
+function loadSkin(file) {
+  if (!file || skinsAsked.has(file)) return;
+  skinsAsked.add(file);
   const img = new Image();
   img.onload = () => {
     const tex = new THREE.Texture(img);
@@ -1100,11 +1103,16 @@ export function setBoardSkin(file) {
     tex.userData.skin = true;
     tex.needsUpdate = true;
     skins.set(file, tex);
-    wearSkin();
   };
   // Without the picture the board stays the colour it was.
   img.onerror = () => console.warn('Board colour: could not load', file);
   img.src = new URL(file, SKIN_URL).href;
+}
+
+/** Paint the rider's board: a picture in assets/board, or null for the model's own blue. */
+export function setBoardSkin(file) {
+  skinAsked = file || null;
+  loadSkin(skinAsked);
 }
 
 function loadModel() {
@@ -1133,7 +1141,7 @@ function loadModel() {
       craft.ghost.visible = false;
       craft.reflect.visible = false;
       craft.ghostReflect.visible = false;
-      return Promise.all(pending).then(() => { wearSkin(); return craft; });
+      return Promise.all(pending).then(() => craft);
     })
     .catch((err) => {
       console.warn('Chase board: model failed to load', err);
@@ -1445,6 +1453,8 @@ function scenePoint(pose, ppm, x, y, z) {
   };
 }
 
+const sprayOf = pose => pose.cloud || (pose.ghost ? ghostSpray : spray);
+
 function screenBox(cam, pose, ppm) {
   const { min, max } = craft;
   const water = waterPlane(pose, ppm);
@@ -1480,7 +1490,7 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  const cloud = pose.ghost ? ghostSpray : spray;
+  const cloud = sprayOf(pose);
   const b = pose.spray && cloud.count ? cloud.bounds : null;
   if (b) {
     for (const x of [b.minX, b.maxX]) {
@@ -1560,6 +1570,7 @@ function renderJob(cam, job, ppm) {
   const ghost = !!pose.ghost;
   const worn = pose.setup || STANDARD_SETUP;
   setProp(pose.prop, worn.prop);
+  if (!ghost) wearSkin(pose.skin === undefined ? skinAsked : pose.skin);
   for (const group of ghost ? [craft.ghost, craft.ghostReflect, craft.ghostSunk] : [craft.root, craft.reflect, craft.sunk]) wearWings(group, worn);
   placeWater(pose, ppm);
   const clear = pose.clear || 0;
@@ -1583,9 +1594,12 @@ function renderJob(cam, job, ppm) {
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
   place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
   const pink = !!ghost;
-  setCloudVisible(sprayFx, !!(pose.spray && !pink && spray.count));
-  setCloudVisible(ghostSprayFx, !!(pose.spray && pink && ghostSpray.count));
+  const cloud = sprayOf(pose);
+  const wetAir = !!(pose.spray && cloud.count);
+  setCloudVisible(sprayFx, wetAir && !pink);
+  setCloudVisible(ghostSprayFx, wetAir && pink);
   const fx = pink ? ghostSprayFx : sprayFx;
+  if (wetAir) syncCloud(fx, cloud);
   if (fx) {
     const px = cam.f * vh / box.bh;
     fx.drops.material.uniforms.uPx.value = px;
@@ -1607,7 +1621,9 @@ function renderJob(cam, job, ppm) {
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
  * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
  * `prop` { angle, open, sweep } is the propeller (propeller.js), `setup` { front, back, prop }
- * the wings and which propeller (foilSetup.js), the standard ones without.
+ * the wings and which propeller (foilSetup.js), the standard ones without. `skin` is its
+ * colour's picture, null for the model's own blue; without it the board has the rider's.
+ * `cloud` is its own spray, for a board among many.
  * `under` { fog: [dark, light], bubbles(out), veils(out) } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
@@ -1625,18 +1641,44 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     .filter(job => job.box);
   if (!jobs.length) return false;
 
-  let width = 0;
   for (const job of jobs) {
     const area = job.box.bw * job.box.bh;
     // Under water all is soft, and the box is the whole screen: fewer pixels do.
     const ss = job.pose.under ? Math.min(1, Math.sqrt(WET_PIXELS / area)) : area < 50000 ? 2 : 1;
     job.vw = Math.min(maxSide, Math.ceil(job.box.bw * ss));
     job.vh = Math.min(maxSide, Math.ceil(job.box.bh * ss));
-    width = Math.max(width, job.vw);
   }
+  reflectFade.value = REFLECT_FADE_M * ppm;
+  waveUniforms.uSway.value = REFLECT_SWAY_M * ppm;
+  setupSpray();
+  // A field of boards close by would need a huge picture, so it is drawn in turns.
+  let from = 0;
+  while (from < jobs.length) {
+    let to = from + 1;
+    let size = packJobs(jobs.slice(from, to), maxSide);
+    while (to < jobs.length) {
+      const more = packJobs(jobs.slice(from, to + 1), maxSide);
+      if (more.width * more.height > PASS_PIXELS || more.height > maxSide) break;
+      size = more;
+      to++;
+    }
+    const pass = jobs.slice(from, to);
+    // The last try may have moved them.
+    packJobs(pass, maxSide);
+    drawPass(ctx, pass, size, maxSide, ppm);
+    from = to;
+  }
+  return true;
+}
+
+const PASS_PIXELS = 4e6;
+
+// Lay the jobs out in rows, and say how much room they take.
+function packJobs(jobs, maxSide) {
   let x = 0;
   let y = 0;
   let row = 0;
+  let width = 0;
   for (const job of jobs) {
     if (x > 0 && x + job.vw > maxSide) {
       x = 0;
@@ -1646,26 +1688,24 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     job.sx = x;
     job.sy = y;
     x += job.vw;
+    width = Math.max(width, x);
     row = Math.max(row, job.vh);
   }
-  width = Math.min(maxSide, Math.max(width, x));
-  const height = Math.min(maxSide, y + row);
+  return { width, height: y + row };
+}
 
+function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
+  const { renderer } = gl;
   const needW = Math.min(maxSide, Math.ceil(width / 256) * 256);
   const needH = Math.min(maxSide, Math.ceil(height / 256) * 256);
   const grow = needW > gl.bufW || needH > gl.bufH;
-  const shrink = gl.bufW * gl.bufH > 4 * needW * needH && performance.now() > portraitAt + 500;
+  const shrink = gl.bufW * gl.bufH > 4 * needW * needH && performance.now() > Math.max(portraitAt, fullAt) + 500;
+  if (!shrink && gl.bufW * gl.bufH <= 4 * needW * needH) fullAt = performance.now();
   if (grow || shrink) {
     gl.bufW = shrink ? needW : Math.max(gl.bufW, needW);
     gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
-
-  reflectFade.value = REFLECT_FADE_M * ppm;
-  waveUniforms.uSway.value = REFLECT_SWAY_M * ppm;
-  setupSpray();
-  if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
-  if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
   for (const job of jobs) renderJob(job.cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
@@ -1687,11 +1727,12 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     ctx.drawImage(gl.canvas, job.sx, job.sy, job.vw, job.vh, job.box.x0, job.box.y0, job.box.bw, job.box.bh);
   }
   ctx.restore();
-  return true;
 }
 
 // --- The board on its own (boardSetup.js) ---
 let portraitAt = -1e9;
+// When the picture was last near its full size. Passes differ, and resizing it between them is slow.
+let fullAt = -1e9;
 let portraitEye = null;
 const PORTRAIT_FOV = 26;
 const PORTRAIT_PIXELS = 2.6e6;
@@ -1739,6 +1780,7 @@ export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near, at = [0, 0, 0], 
   eye.updateMatrixWorld(true);
 
   setProp(prop, worn.prop);
+  wearSkin(skinAsked);
   const { root } = craft;
   wearWings(root, worn);
   place(root, { x: 0, y: 0, heading: Math.PI / 2 }, 1, false);

@@ -11,6 +11,7 @@ import {
 } from './trackSchema.js';
 import { fetchRealLaps, fetchRealLap } from './realLaps.js';
 import { setupCode, setupNames } from './foilSetup.js';
+import { CAST_MAX } from './replayCast.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -79,15 +80,18 @@ function padConnected() {
   return false;
 }
 
-// Cross (button 0) and circle (button 1) on any connected pad.
+// The buttons a dialog reads, on any connected pad.
 function padFaceButtons() {
-  const out = { cross: false, circle: false };
+  const out = { cross: false, circle: false, square: false, up: false, down: false };
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
     const on = (i) => !!(pad.buttons[i] && (pad.buttons[i].pressed || pad.buttons[i].value > 0.5));
     out.cross = out.cross || on(0);
     out.circle = out.circle || on(1);
+    out.square = out.square || on(2);
+    out.up = out.up || on(12);
+    out.down = out.down || on(13);
   }
   return out;
 }
@@ -160,7 +164,7 @@ function sortLaps(laps, sort) {
 // field either copy has.
 function mergeLap(a, b) {
   const out = { ...a };
-  for (const key of ['distance', 'topKmh', 'country', 'setup', 'riderName']) {
+  for (const key of ['distance', 'topKmh', 'country', 'setup', 'colour', 'riderName']) {
     if (!out[key] && b[key]) out[key] = b[key];
   }
   if (!(out.ghostData && out.ghostData.length > 1) && b.ghostData && b.ghostData.length > 1) {
@@ -189,8 +193,19 @@ const PERIOD_CHOICES = [
 ];
 
 export class HighScoreManager {
-  /** `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could. */
-  constructor({ mySetup, trySetup } = {}) {
+  /**
+   * `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could.
+   * `replayBlocked()` says why nothing can be replayed now, and `startReplay(ghosts)` does it.
+   */
+  constructor({ mySetup, trySetup, replayBlocked, startReplay } = {}) {
+    this.replayBlocked = replayBlocked;
+    this.startReplay = startReplay;
+    // Picking laps to replay together: id → lap, kept as the filters change.
+    this.picking = false;
+    this.picked = new Map();
+    this.pickLoading = '';
+    // The line the arrow keys and the D-pad are on. A finger needs none.
+    this.cursor = null;
     this.mySetup = mySetup;
     this.trySetup = trySetup;
     this.injectStyles();
@@ -578,10 +593,43 @@ export class HighScoreManager {
       .lb-edit-all { background: rgba(255,255,255,0.1); color: #fff; }
       .lb-edit-delete { margin-left: auto; background: #c4524a; color: #fff; font-weight: 650; }
       .lb-edit-delete:disabled { opacity: 0.4; cursor: default; }
-      .lb.editing .lb-row { cursor: pointer; }
-      .lb.editing .lb-row.is-selected,
-      .lb.editing .lb-row.is-selected .lb-lead { background: var(--lb-row-picked); }
-      .lb.editing .lb-row.is-selected { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28); }
+      .lb-actions { display: flex; align-items: center; gap: 10px; }
+      .lb-replay {
+        min-height: 44px;
+        padding: 0 8px;
+        border: none;
+        background: none;
+        color: #7fd4ff;
+        font: inherit;
+        font-size: 15px;
+        cursor: pointer;
+      }
+      .lb-replay:hover { color: #fff; }
+      .lb-replay[hidden] { display: none; }
+      .lb-edit .lb-pick-go { background: #fff; color: #10181f; }
+      .lb-pick {
+        position: relative;
+        flex: 0 0 24px;
+        height: 24px;
+        margin: 0 calc(1.8rem - 24px) 0 0;
+        padding: 0;
+        border: 1.5px solid rgba(255,255,255,0.5);
+        border-radius: 7px;
+        background: none;
+        cursor: pointer;
+      }
+      .lb-pick-keys { font-size: 13px; color: rgba(255,255,255,0.5); }
+      .lb-row { scroll-margin: 56px 0 12px; }
+      .lb.picking .lb-row.lb-row.at { box-shadow: inset 0 0 0 2px #7fd4ff; }
+      .lb.picking .lb-row.lb-row.at .lb-lead { box-shadow: inset 2px 0 0 #7fd4ff, inset 0 2px 0 #7fd4ff, inset 0 -2px 0 #7fd4ff; }
+      @media (max-width: 700px) { .lb-pick-keys { display: none; } }
+      .lb-pick::after { content: ''; position: absolute; inset: -11px; }
+      .lb-pick[aria-pressed="true"] { background: #fff; border-color: #fff; color: #10181f; font-weight: 700; }
+      .lb.picking .lb-row.no-ride { opacity: 0.45; }
+      .lb:is(.editing, .picking) .lb-row:not(.no-ride) { cursor: pointer; }
+      .lb:is(.editing, .picking) .lb-row.is-selected,
+      .lb:is(.editing, .picking) .lb-row.is-selected .lb-lead { background: var(--lb-row-picked); }
+      .lb:is(.editing, .picking) .lb-row.is-selected { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28); }
       @media (max-width: 720px) {
         .lb-table {
           --lb-cols: minmax(150px, 150fr) minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
@@ -639,7 +687,11 @@ export class HighScoreManager {
     const close = el('button', 'lb-close', document.body.classList.contains('phone') ? 'Close' : 'Esc');
     close.type = 'button';
     close.setAttribute('aria-label', 'Close leaderboard');
-    head.append(close);
+    const replay = el('button', 'lb-replay', 'Replay laps together');
+    replay.type = 'button';
+    const actions = el('div', 'lb-actions');
+    actions.append(replay, close);
+    head.append(actions);
     board.append(head);
 
     const filters = el('div', 'lb-filters');
@@ -664,6 +716,15 @@ export class HighScoreManager {
     remove.disabled = true;
     edit.append(all, remove);
     board.append(edit);
+    const pick = el('div', 'lb-edit lb-pickbar');
+    pick.hidden = true;
+    pick.append(el('span', 'lb-edit-count lb-pick-count'), el('span', 'lb-pick-keys'));
+    const pickAll = el('button', 'lb-edit-all lb-pick-all', 'All');
+    const pickNone = el('button', 'lb-edit-all lb-pick-cancel', 'Cancel');
+    const pickGo = el('button', 'lb-edit-delete lb-pick-go', 'Replay');
+    for (const btn of [pickAll, pickNone, pickGo]) btn.type = 'button';
+    pick.append(pickAll, pickNone, pickGo);
+    board.append(pick);
     const scroll = el('div', 'lb-scroll');
     const table = el('div', 'lb-table');
     const header = el('div', 'lb-header');
@@ -692,6 +753,8 @@ export class HighScoreManager {
     board.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
       if (!btn || !board.contains(btn)) return;
+      // Clicked with a mouse, it must not take the next Space or Return.
+      if (this.picking && e.detail) btn.blur();
       if (btn.classList.contains('lb-choice')) {
         this.filters[btn.dataset.filter] = btn.dataset.value;
         this.render();
@@ -705,6 +768,17 @@ export class HighScoreManager {
         this.render();
       } else if (btn.classList.contains('lb-close')) {
         this.hideOverlay();
+      } else if (btn.classList.contains('lb-replay')) {
+        this.setPicking(true);
+      } else if (btn.classList.contains('lb-pick')) {
+        this.cursor = btn.closest('.lb-row').dataset.id;
+        this.togglePicked(this.cursor);
+      } else if (btn.classList.contains('lb-pick-all')) {
+        this.pickAllShown();
+      } else if (btn.classList.contains('lb-pick-cancel')) {
+        this.setPicking(false);
+      } else if (btn.classList.contains('lb-pick-go')) {
+        this.replayPicked();
       } else if (btn.classList.contains('lb-race')) {
         this.raceLap(btn.dataset.id);
       } else if (btn.classList.contains('lb-try')) {
@@ -720,10 +794,14 @@ export class HighScoreManager {
       return;
     });
     board.addEventListener('click', (e) => {
-      if (!this.editing || e.target.closest('button')) return;
+      if (!(this.editing || this.picking) || e.target.closest('button')) return;
       const row = e.target.closest('.lb-row');
       if (!row || !board.contains(row)) return;
-      this.toggleSelected(row.dataset.id);
+      if (this.picking) {
+        if (!row.classList.contains('no-ride')) this.cursor = row.dataset.id;
+        this.togglePicked(row.dataset.id);
+      }
+      else this.toggleSelected(row.dataset.id);
     });
     return board;
   }
@@ -745,7 +823,8 @@ export class HighScoreManager {
 
   setupListeners() {
     document.addEventListener('keydown', (e) => {
-      if (this.onEditChord(e)) return;
+      // The Return that opened the list from the Replay menu is not for the list.
+      if (this.onEditChord(e) || e.defaultPrevented || this.pickKey(e)) return;
       if (e.key.toLowerCase() === 'b' && !this.overlay.contains(document.activeElement)) {
         this.toggleScoreList();
       }
@@ -787,6 +866,7 @@ export class HighScoreManager {
 
   setEditing(on) {
     this.editing = !!on;
+    if (this.editing) this.setPicking(false);
     if (!this.editing) this.selected.clear();
     this.board.classList.toggle('editing', this.editing);
     const bar = this.board.querySelector('.lb-edit');
@@ -800,6 +880,158 @@ export class HighScoreManager {
     if (this.selected.has(id)) this.selected.delete(id);
     else this.selected.add(id);
     this.render();
+  }
+
+  // --- Several laps replayed at the same time ---
+  setPicking(on) {
+    if (on && this.replayBlocked?.()) {
+      showNote(this.replayBlocked(), 3000);
+      on = false;
+    }
+    if (on && this.editing) this.setEditing(false);
+    this.picking = !!on;
+    this.picked.clear();
+    this.pickLoading = '';
+    this.board.classList.toggle('picking', this.picking);
+    this.cursor = null;
+    this.keysUsed = padConnected() || !matchMedia('(pointer: coarse)').matches;
+    if (this.picking) this.watchPadForPicking();
+    else if (this.padPicking) this.stopPadWatch();
+    if (this.boardIsOpen()) this.render();
+  }
+
+  /** The laps that can be picked, in the order they are listed. */
+  pickRows() {
+    return sortLaps(this.visibleLaps(), this.sort).filter(lap => lap.hasGhost);
+  }
+
+  stepCursor(dir) {
+    const ids = this.pickRows().map(lap => lap.id);
+    if (!ids.length) return;
+    const at = ids.indexOf(this.cursor);
+    // The first press on a touch screen only shows where it is.
+    const to = at < 0 ? 0 : this.keysUsed ? at + dir : at;
+    this.keysUsed = true;
+    this.cursor = ids[Math.max(0, Math.min(ids.length - 1, to))];
+    this.render();
+    this.board.querySelector('.lb-row.at')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // Return with nothing picked replays the line it is on.
+  replayFromKeys() {
+    if (!this.picked.size && this.cursor) this.togglePicked(this.cursor);
+    this.replayPicked();
+  }
+
+  // Up and down move, Space picks, Return starts. A button reached with Tab
+  // keeps Space and Return for itself.
+  pickKey(e) {
+    if (!this.picking || !this.boardIsOpen() || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const onButton = this.board.contains(document.activeElement) && document.activeElement.tagName === 'BUTTON';
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      document.activeElement?.blur?.();
+      this.stepCursor(e.key === 'ArrowUp' ? -1 : 1);
+    } else if (onButton) return false;
+    else if (e.key === ' ') {
+      if (!e.repeat && this.cursor) this.togglePicked(this.cursor);
+    } else if (e.key === 'Enter') {
+      if (!e.repeat) this.replayFromKeys();
+    } else return false;
+    e.preventDefault();
+    return true;
+  }
+
+  // D-pad moves, square picks, cross starts, circle leaves. A held D-pad runs on.
+  watchPadForPicking() {
+    this.stopPadWatch();
+    this.padPicking = true;
+    let held = padFaceButtons();
+    let had = padConnected();
+    let next = 0;
+    const tick = () => {
+      this.padWatch = requestAnimationFrame(tick);
+      if (had !== padConnected()) {
+        had = !had;
+        if (had) this.keysUsed = true;
+        this.render();
+      }
+      const now = padFaceButtons();
+      const rose = name => now[name] && !held[name];
+      const t = performance.now();
+      const dir = now.down ? 1 : now.up ? -1 : 0;
+      if (dir && (rose('up') || rose('down') || t > next)) {
+        next = t + (rose('up') || rose('down') ? 400 : 90);
+        this.stepCursor(dir);
+      }
+      const square = rose('square');
+      const cross = rose('cross');
+      const circle = rose('circle');
+      held = now;
+      if (square && this.cursor) this.togglePicked(this.cursor);
+      if (circle) this.hideOverlay();
+      else if (cross) this.replayFromKeys();
+    };
+    this.padWatch = requestAnimationFrame(tick);
+  }
+
+  togglePicked(id) {
+    if (this.pickLoading) return;
+    const lap = this.visibleLaps().find(l => l.id === id);
+    if (this.picked.has(id)) this.picked.delete(id);
+    else if (!lap || !lap.hasGhost) return;
+    else if (this.picked.size >= CAST_MAX) showNote(`${CAST_MAX} laps at most.`, 2500);
+    else this.picked.set(id, lap);
+    this.render();
+  }
+
+  // Every lap in the list, the fastest ones when there are too many. Again: none.
+  pickAllShown() {
+    if (this.pickLoading) return;
+    const shown = this.visibleLaps().filter(lap => lap.hasGhost);
+    const some = shown.slice(0, CAST_MAX);
+    const all = some.length && some.every(lap => this.picked.has(lap.id));
+    this.picked = new Map(all ? [] : some.map(lap => [lap.id, lap]));
+    if (!all && shown.length > CAST_MAX) showNote(`${CAST_MAX} laps at most: the fastest ones are picked.`, 3500);
+    this.render();
+  }
+
+  async replayPicked() {
+    const laps = [...this.picked.values()];
+    if (!laps.length || this.pickLoading) return;
+    const trackKey = this.trackKey;
+    let done = 0;
+    const say = () => { this.pickLoading = `Loading ${done} of ${laps.length}\u2026`; this.renderPickBar(); };
+    say();
+    const ghosts = (await Promise.all(laps.map(lap => this.loadGhost(lap).catch(err => {
+      console.warn('Replay: could not load a lap', err);
+      return null;
+    }).then(ghost => {
+      done++;
+      if (this.pickLoading) say();
+      return ghost;
+    })))).filter(Boolean);
+    // Closed or cancelled while they came in.
+    if (!this.pickLoading || !this.boardIsOpen() || this.trackKey !== trackKey) return;
+    this.pickLoading = '';
+    const missing = laps.length - ghosts.length;
+    if (!ghosts.length) {
+      showNote('Couldn\u2019t load those laps. Try again in a moment.', 3500);
+      this.render();
+      return;
+    }
+    this.hideOverlay();
+    this.startReplay(ghosts, { count: true });
+    if (missing) showNote(`${missing === 1 ? 'One lap' : `${missing} laps`} couldn\u2019t be loaded.`, 3500);
+  }
+
+  /** The rider's own saved lap on this course, 'latest' or 'best', ready to replay, or null. */
+  savedGhost(kind) {
+    const key = window.currentTrackKey;
+    const laps = this.getScores(key).map(normalizeLap).filter(lap => lap && lap.kind === 'sim' && lap.hasGhost && lap.ghostData);
+    if (!laps.length) return null;
+    laps.sort(kind === 'best' ? (a, b) => a.time - b.time : (a, b) => String(b.date).localeCompare(String(a.date)));
+    const ghost = this.ghostOf(laps[0], key);
+    return ghost && Object.assign(ghost, { own: true });
   }
 
   deleteLocalLaps(ids) {
@@ -875,7 +1107,8 @@ export class HighScoreManager {
         riderName: lap.riderName,
         topKmh: lap.topKmh,
         country: lap.country,
-        setup: setupCode(lap.setup)
+        setup: setupCode(lap.setup),
+        colour: lap.colour
       };
       if (entry.ghostData && Array.isArray(entry.ghostData)) {
         stored.ghostData = sampleGhostFrames(entry.ghostData).map(packLeaderboardGhostFrame);
@@ -900,7 +1133,7 @@ export class HighScoreManager {
         scores.push({
           id: lap.id, nickname: lap.nickname, time: lap.time, date: lap.date,
           kind: lap.kind, brand: lap.brand, board: lap.board,
-          topKmh: lap.topKmh, country: lap.country, setup: setupCode(lap.setup)
+          topKmh: lap.topKmh, country: lap.country, setup: setupCode(lap.setup), colour: lap.colour
         });
         localStorage.setItem(`highscores_${trackKey}`, JSON.stringify(retainLaps(scores)));
         return true;
@@ -923,6 +1156,7 @@ export class HighScoreManager {
       board: meta.board || SIM_BOARD,
       riderName: meta.riderName || '',
       setup: meta.setup || null,
+      colour: meta.colour || null,
       topKmh: ghostTopKmh(ghostData)
     };
     this.cancelPendingTransitions();
@@ -1025,6 +1259,7 @@ export class HighScoreManager {
   }
 
   stopPadWatch() {
+    this.padPicking = false;
     if (this.padWatch) cancelAnimationFrame(this.padWatch);
     this.padWatch = 0;
   }
@@ -1040,7 +1275,8 @@ export class HighScoreManager {
     return total;
   }
 
-  showScoreList(trackKey = null) {
+  /** `pick` opens it ready to choose laps to replay together. */
+  showScoreList(trackKey = null, { pick = false } = {}) {
     this.trackKey = trackKey || window.currentTrackKey;
     this.courseKeys = layoutCourseKeys(this.trackKey);
     const track = window.trackConfigs && window.trackConfigs[this.trackKey];
@@ -1051,6 +1287,7 @@ export class HighScoreManager {
     this.board.classList.remove('editing');
     const editBar = this.board.querySelector('.lb-edit');
     if (editBar) editBar.hidden = true;
+    this.setPicking(pick);
     this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
     this.realLaps = [];
@@ -1072,7 +1309,7 @@ export class HighScoreManager {
         : '';
     }
     this.render();
-    setTimeout(() => {
+    this.openTimer = setTimeout(() => {
       this.overlay.classList.add('highscore-overlay-visible');
       this.board.classList.add('highscore-content-visible');
       pauseGame();
@@ -1173,6 +1410,8 @@ export class HighScoreManager {
     const rows = this.board.querySelector('.lb-rows');
     rows.innerHTML = '';
     const laps = this.visibleLaps();
+    if (this.picking && !laps.some(lap => lap.hasGhost && lap.id === this.cursor)) this.cursor = this.pickRows()[0]?.id ?? null;
+    this.renderPickBar(laps);
     if (!laps.length) {
       const li = el('li', 'lb-empty');
       li.textContent = this.filters.kind === 'real'
@@ -1197,12 +1436,20 @@ export class HighScoreManager {
     // The place is always the lap's place by time, whichever column sorts.
     const rank = new Map(laps.map((lap, index) => [lap.id, index + 1]));
     for (const lap of sortLaps(laps, this.sort)) {
-      const picked = this.editing && this.selected.has(lap.id);
-      const li = el('li', `lb-row is-${lap.kind}${picked ? ' is-selected' : ''}`);
+      const picked = (this.editing && this.selected.has(lap.id)) || (this.picking && this.picked.has(lap.id));
+      const li = el('li', `lb-row is-${lap.kind}${picked ? ' is-selected' : ''}${this.picking && !lap.hasGhost ? ' no-ride' : ''}${this.picking && this.keysUsed && lap.id === this.cursor ? ' at' : ''}`);
       li.dataset.id = lap.id;
 
       const lead = el('div', 'lb-lead');
-      lead.append(el('span', 'lb-rank', picked ? '✓' : String(rank.get(lap.id))));
+      if (this.picking && lap.hasGhost) {
+        const box = el('button', 'lb-rank lb-pick', picked ? '✓' : '');
+        box.type = 'button';
+        box.setAttribute('aria-pressed', String(picked));
+        box.setAttribute('aria-label', `Replay ${lap.nickname}, ${formatLap(lap.time)}`);
+        lead.append(box);
+      } else {
+        lead.append(el('span', 'lb-rank', picked ? '✓' : String(rank.get(lap.id))));
+      }
       const who = el('div', 'lb-who');
       who.append(el('span', 'lb-name', lap.nickname));
       const when = formatWhen(lap.date);
@@ -1258,7 +1505,7 @@ export class HighScoreManager {
       li.append(timeCell);
 
       const raceCell = el('div', 'lb-racecell');
-      if (lap.hasGhost) {
+      if (lap.hasGhost && !this.picking) {
         const race = el('button', 'lb-race', 'Race');
         race.type = 'button';
         race.dataset.id = lap.id;
@@ -1269,54 +1516,81 @@ export class HighScoreManager {
     }
   }
 
+  renderPickBar(laps = this.visibleLaps()) {
+    const get = name => this.board.querySelector(name);
+    get('.lb-pickbar').hidden = !this.picking;
+    get('.lb-replay').hidden = this.picking || this.editing || !laps.some(lap => lap.hasGhost);
+    const n = this.picked.size;
+    get('.lb-pick-count').textContent = this.pickLoading || (n ? `${n} picked` : 'Pick the laps to replay together');
+    get('.lb-pick-keys').textContent = padConnected() ? '\u25a1 pick \u00b7 \u2715 replay \u00b7 \u25cb cancel'
+      : this.keysUsed ? '\u2191\u2193 move \u00b7 Space pick \u00b7 Return replay' : '';
+    const go = get('.lb-pick-go');
+    go.textContent = n > 1 ? `Replay ${n} laps` : 'Replay';
+    go.disabled = !n || !!this.pickLoading;
+  }
+
+  // A lap's ride, ready for this course. Real laps are asked for again each time,
+  // so one withdrawn a minute ago is not shown.
+  async loadGhost(lap, rank = 0) {
+    if (lap.realRef) {
+      lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[this.trackKey]);
+      if (!lap) throw new Error('no such course');
+    } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
+      const full = await fetchLap(lap.id);
+      if (full && full.ghostData) {
+        lap = { ...full, setup: full.setup || lap.setup, colour: full.colour || lap.colour, trackKey: lap.trackKey };
+      }
+    }
+    return this.ghostOf(lap, this.trackKey, rank);
+  }
+
+  ghostOf(lap, trackKey, rank = 0) {
+    // A lap ridden on another copy of the layout moves onto this course.
+    const shift = ghostShift(lap.trackKey, trackKey);
+    const frames = (lap.ghostData || []).map(frame => ({
+      time: frame.time || 0,
+      x: (frame.x || 0) + shift.x,
+      y: (frame.y || 0) + shift.y,
+      heading: frame.heading || 0,
+      headingSpace: frame.headingSpace,
+      speedKmh: frame.speedKmh,
+      leanDeg: frame.leanDeg,
+      liftM: frame.liftM,
+      rideM: frame.rideM,
+      pitchDeg: frame.pitchDeg,
+      power: frame.power,
+      finalLapTime: lap.time
+    })).sort((a, b) => a.time - b.time);
+    if (frames.length < 2) return null;
+    return {
+      trackKey,
+      distance: lap.distance,
+      time: lap.time,
+      frames,
+      riderName: lap.nickname,
+      setup: lap.setup || null,
+      colour: lap.colour || null,
+      real: !!lap.realRef,
+      // Shown under the name in the ride HUD: "#1 · Martinchel".
+      // A real lap says so: "on water · 11 Apr".
+      sourceNote: (lap.realRef
+        ? ['on water', formatWhen(lap.date)]
+        : [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)]).filter(Boolean).join(' · ')
+    };
+  }
+
   async raceLap(id) {
     const laps = this.visibleLaps();
-    let lap = laps.find(item => item.id === id);
+    const lap = laps.find(item => item.id === id);
     if (!lap) return;
     const rank = laps.indexOf(lap) + 1;
     this.hideOverlay();
     try {
-      if (lap.realRef) {
-        // Asked for again, so a lap withdrawn a minute ago is not raced.
-        lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[this.trackKey]);
-        if (!lap) throw new Error('no such course');
-      } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
-        const full = await fetchLap(id);
-        if (full && full.ghostData) lap = { ...full, setup: full.setup || lap.setup };
-      }
-      // A lap ridden on another copy of the layout moves onto this course.
-      const shift = ghostShift(lap.trackKey, this.trackKey);
-      const ghostFrames = (lap.ghostData || []).map(frame => ({
-        time: frame.time || 0,
-        x: (frame.x || 0) + shift.x,
-        y: (frame.y || 0) + shift.y,
-        heading: frame.heading || 0,
-        headingSpace: frame.headingSpace,
-        speedKmh: frame.speedKmh,
-        leanDeg: frame.leanDeg,
-        liftM: frame.liftM,
-        rideM: frame.rideM,
-        pitchDeg: frame.pitchDeg,
-        power: frame.power,
-        finalLapTime: lap.time
-      })).sort((a, b) => a.time - b.time);
-      if (ghostFrames.length < 2) {
+      const formattedGhost = await this.loadGhost(lap, rank);
+      if (!formattedGhost) {
         console.warn('No ghost data available for this score');
         return;
       }
-      const formattedGhost = {
-        trackKey: this.trackKey,
-        distance: lap.distance,
-        time: lap.time,
-        frames: ghostFrames,
-        riderName: lap.nickname,
-        setup: lap.setup || null,
-        // Shown under the name in the ride HUD: "#1 · Martinchel".
-        // A real lap says so: "on water · 11 Apr".
-        sourceNote: (lap.realRef
-          ? ['on water', formatWhen(lap.date)]
-          : [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)]).filter(Boolean).join(' · ')
-      };
       window.ghostDataMap.set(this.trackKey, formattedGhost);
       window.currentGhost = formattedGhost;
       window.showGhost = true;
@@ -1336,9 +1610,11 @@ export class HighScoreManager {
 
   hideOverlay() {
     this.stopPadWatch();
+    clearTimeout(this.openTimer);
     this.cancelPendingTransitions();
     this.editing = false;
     this.selected.clear();
+    this.setPicking(false);
     this.editArm = 0;
     this.loadSeq++;
     this.realSeq++;

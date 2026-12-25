@@ -26,11 +26,12 @@ import { WAVE_GLSL } from './chaseWaves.js';
 import { SWELL_GLSL } from './swell.js';
 import { WATER_GLSL } from './chaseWater.js';
 import { foamTexture } from './foam.js';
+import { VIEW, VIEWS } from './chaseBuoys3d.js';
 
 /** This far under (or over) the surface the whole lens is. */
 export const LENS_M = 0.34;
 // How far in front of the eye the waterline is cut.
-const LENS_AHEAD_M = 0.2;
+export const LENS_AHEAD_M = 0.2;
 
 const f = v => v.toFixed(4);
 const vec3 = v => `vec3(${v.map(f).join(', ')})`;
@@ -143,6 +144,43 @@ ${WAVE_GLSL}
 ${SWELL_GLSL}
 ${WATER_GLSL}
 ${UNDER_GLSL}
+uniform vec4 u_buoys[${VIEWS}];  // metres from the eye, and how far out its front is
+uniform sampler2D u_buoyTile;
+// The buoy a ray from the surface at m meets, up in the air or down in the water:
+// its colour, with how much of it. Its near side leans in to the tip.
+vec4 buoyAt(vec2 m, vec3 way) {
+  vec4 seen = vec4(0.0);
+  float near = 1e4;
+  for (int i = 0; i < ${VIEWS}; i++) {
+    vec4 b = u_buoys[i];
+    if (b.z <= 0.0) continue;
+    vec2 n = -normalize(b.xy);
+    vec2 side = vec2(n.y, -n.x);
+    float along = dot(way.xy, n);
+    float off = dot(m - b.xy, n);
+    // The hull stands out toward the eye in the middle and falls back to its
+    // corners: the middle first, then again for how far to the side it was.
+    float out_ = 0.45 * b.z;
+    float s = 0.0;
+    float x = 0.0;
+    float lean = 0.0;
+    for (int k = 0; k < 2; k++) {
+      lean = along + max(way.z, 0.0) * out_ / 1.5;
+      s = min(out_ - off, 0.0) / min(lean, -0.01);
+      x = dot(m + s * way.xy - b.xy, side);
+      out_ = b.z * (0.9 - 0.75 * min(abs(x) / 1.1, 1.0));
+    }
+    float z = s * way.z;
+    if (s <= 0.0 || lean > -0.02 || s > near || abs(x) > ${f(VIEW.wideM / 2 - 0.02)} || z > ${f(VIEW.topM - 0.02)} || z < ${f(0.02 - VIEW.lowM)}) continue;
+    vec4 c = texture2D(u_buoyTile, vec2(x / ${f(VIEW.wideM)} + 0.5, (float(i) + (${f(VIEW.topM)} - z) / ${f(VIEW.topM + VIEW.lowM)}) / ${f(VIEWS)}));
+    // Nearly along its side a ray meets nothing for sure.
+    c *= smoothstep(-0.02, -0.12, lean);
+    if (c.a < 0.02) continue;
+    seen = c;
+    near = s;
+  }
+  return seen;
+}
 void main() {
   float vx = gl_FragCoord.x - u_view.x * 0.5;
   float vu = gl_FragCoord.y - u_view.y * 0.5;
@@ -171,10 +209,14 @@ void main() {
     vec3 down = reflect(d, -n);
     down.z = min(down.z, -0.02);
     vec3 mirror = waterGlow(normalize(down)) * 1.15;
+    vec4 hull = buoyAt(m, down);
+    mirror = mix(mirror, hull.rgb / max(hull.a, 0.02) * vec3(0.13, 0.40, 0.46), 0.7 * hull.a);
     vec3 seen = mirror;
     if (dot(out_, out_) > 0.0) {
       float cosOut = max(dot(out_, n), 0.0);
       vec3 sky = skyAt(normalize(vec3(out_.xy, max(out_.z, 0.01)))) * vec3(0.93, 1.03, 1.02) + 0.10;
+      vec4 buoy = buoyAt(m, out_);
+      sky = sky * (1.0 - buoy.a) + buoy.rgb * vec3(0.90, 1.0, 0.99);
       seen = mix(sky, mirror, 0.02 + 0.98 * pow(1.0 - cosOut, 4.0));
     }
     seen = mix(seen, vec3(0.80, 0.93, 0.95), wave.z * 0.85);
@@ -520,6 +562,32 @@ export function createUnderwater(gl, link) {
   gl.bindBuffer(gl.ARRAY_BUFFER, speckBuf);
   gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from({ length: RISES * 4 }, rnd), gl.STATIC_DRAW);
 
+  // The buoys' pictures (buoyViews), taken over when they change.
+  const BUOY_UNIT = 15;
+  let buoyTex = null;
+  let buoyVersion = -1;
+  const NO_BUOYS = new Float32Array(VIEWS * 4);
+  function bindBuoys(p, buoys) {
+    gl.activeTexture(gl.TEXTURE0 + BUOY_UNIT);
+    if (!buoyTex) {
+      buoyTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, buoyTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, buoyTex);
+    if (buoys && buoys.version !== buoyVersion) {
+      buoyVersion = buoys.version;
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, buoys.canvas);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(uniformLoc(gl, p, 'u_buoyTile'), BUOY_UNIT);
+    gl.uniform4fv(uniformLoc(gl, p, 'u_buoys'), buoys ? buoys.at : NO_BUOYS);
+  }
+
   const beam = { at: [0, 0], eye: null, time: 0 };
   function stepBeams(eyeM, time) {
     const dt = time - beam.time;
@@ -558,7 +626,8 @@ export function createUnderwater(gl, link) {
   return {
     look,
     /**
-     * `eye`: { depth, n, up, plane } in metres (engine.js eyeWater). `view` and
+     * `eye`: { depth, n, up, plane } in metres (engine.js eyeWater), and the
+     * `buoys` round it (buoyViews in chaseBuoys3d.js). `view` and
      * `surface` as in chaseGround.js. `wave()` draws the breaking wave of
      * `surf` ({ place, waves }, surf.js), with its depth.
      */
@@ -570,6 +639,7 @@ export function createUnderwater(gl, link) {
       surface(full);
       look(full, eye, air, tint);
       gl.uniform1f(uniformLoc(gl, full, 'u_plane'), eye.plane);
+      bindBuoys(full, eye.buoys);
       points(full, 'a_pos', quad, 2, gl.TRIANGLES, 3);
       if (wave) wave();
       if (eye.depth < LENS_M) return;

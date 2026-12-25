@@ -62,7 +62,131 @@ diffuseColor.a *= uShow * smoothstep(${REFLECT_FADE_M.toFixed(2)}, 0.0, vDeepM);
 #include <opaque_fragment>`);
 }
 
+// --- Seen from under the water (underwater.js) ---
+// The hull in the water is drawn here, straight through the water. What stands
+// over the surface, and the hull mirrored in it, the surface itself shows: it
+// looks each buoy up in a picture from the side (buoyViews).
+const wet = {
+  uEye: { value: new THREE.Vector3() },   // from the buoy's own water, metres
+  uFog: { value: new THREE.Vector3() },
+  uFogUp: { value: new THREE.Vector3() },
+  uWet: { value: 0 }                      // seconds
+};
+function patchWet(shader) {
+  Object.assign(shader.uniforms, wet, { uAt: reflect.uAt });
+  shader.vertexShader = 'varying vec3 vAt;\nuniform vec3 uAt;\n' + shader.vertexShader.replace('#include <project_vertex>', `
+#include <project_vertex>
+vec4 wp_ = modelMatrix * vec4(transformed, 1.0);
+vAt = vec3(wp_.x - uAt.x, -wp_.y - uAt.y, wp_.z) / uAt.z;`);
+  shader.fragmentShader = `varying vec3 vAt;
+uniform vec3 uEye;
+uniform vec3 uFog;
+uniform vec3 uFogUp;
+uniform float uWet;
+` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+// The water washes up and down its side.
+if (vAt.z > 0.018 * sin(dot(vAt.xy, vec2(2.9, 1.7)) - 2.3 * uWet) + 0.012 * sin(dot(vAt.xy, vec2(-3.1, 6.3)) - 3.7 * uWet)) discard;
+float top_ = dot(normalize(normal), normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz));
+vec2 n_ = vAt.xy * 5.0 + vAt.z * 3.0;
+n_ += vec2(sin(n_.y * 0.7 + uWet * 1.3), sin(n_.x * 0.8 - uWet * 1.1)) * 1.3;
+float net_ = pow(1.0 - abs(sin(n_.x * 0.6 + uWet) * cos(n_.y * 0.55 - uWet * 0.8)), 5.0);
+outgoingLight *= 0.34 + 0.34 * smoothstep(-0.7, 0.6, top_) + 0.55 * net_ * smoothstep(-0.5, 0.4, top_);
+#include <opaque_fragment>`).replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
+vec3 way_ = vAt - uEye;
+float far_ = length(way_);
+gl_FragColor.rgb = mix(mix(uFog, uFogUp, clamp(way_.z / max(far_, 0.01) * 0.5 + 0.5, 0.0, 1.0)), gl_FragColor.rgb, exp(-vec3(0.30, 0.10, 0.085) * far_));`);
+}
+
+/** Build what the first dive needs, ahead of it. */
+export function warmBuoysUnder() {
+  if (!setup()) return;
+  hullMesh();
+  gl.wet.visible = true;
+  gl.renderer.compile(gl.scene, gl.camera);
+  gl.wet.visible = false;
+}
+
+/** How many buoys the surface can show, and what its pictures of them hold, metres. */
+export const VIEWS = 4;
+export const VIEW = { wideM: 3, topM: 1.6, lowM: 0.3 };
+const VIEW_PX = [512, 256];
+let views = null;
+
+/**
+ * Pictures from the side of up to VIEWS buoys, as the eye at (0, 0) sees them.
+ * `list` is [{ x, y, facing }], metres from the eye. Returns { canvas, version, at },
+ * the pictures in rows, a version that changes with them, and for the shader
+ * four numbers a buoy: x, y, how far out its front is, and 0. Null without WebGL.
+ */
+export function buoyViews(list) {
+  if (!setup()) return null;
+  const s = buildShape();
+  if (!views) {
+    const canvas = document.createElement('canvas');
+    canvas.width = VIEW_PX[0];
+    canvas.height = VIEW_PX[1] * VIEWS;
+    const camera = new THREE.OrthographicCamera(-VIEW.wideM / 2, VIEW.wideM / 2, VIEW.topM, -VIEW.lowM, 0.1, 10);
+    camera.up.set(0, 0, 1);
+    // The outline at the waterline, for how far out the front is.
+    const p = s.geometry.attributes.position.array;
+    const rim = [];
+    for (let i = 0; i < p.length; i += 9) {
+      if (Math.abs(p[i + 1] * s.scale - s.draft) < 0.12) rim.push([p[i] * s.scale, p[i + 2] * s.scale]);
+    }
+    views = { canvas, ctx: canvas.getContext('2d'), camera, rim, turns: [], fronts: [], version: 0, at: new Float32Array(VIEWS * 4) };
+  }
+  views.at.fill(0);
+  list.slice(0, VIEWS).forEach((b, i) => {
+    const toEye = Math.atan2(-b.y, -b.x);
+    // The panels are the same but for how they are turned to the eye and the sun.
+    const turn = [toEye, b.facing || 0];
+    const was = views.turns[i];
+    if (!was || was.some((v, k) => Math.abs(Math.sin((v - turn[k]) / 2)) > 0.006) || !mapReady !== views.blank) {
+      views.turns[i] = turn;
+      views.fronts[i] = drawView(i, toEye, b.facing || 0);
+    }
+    views.at.set([b.x, b.y, views.fronts[i], 0], i * 4);
+  });
+  views.blank = !mapReady;
+  return views;
+}
+
+function drawView(i, toEye, facing) {
+  const s = buildShape();
+  const { renderer, scene } = gl;
+  const [w, h] = VIEW_PX;
+  const nx = Math.cos(toEye);
+  const ny = Math.sin(toEye);
+  if (gl.bufW < w || gl.bufH < h) {
+    gl.bufW = Math.max(gl.bufW, w);
+    gl.bufH = Math.max(gl.bufH, h);
+    renderer.setSize(gl.bufW, gl.bufH, false);
+  }
+  const mesh = hullMesh();
+  placeMesh(mesh, { x: 0, y: 0, facing }, 1);
+  gl.water[0].constant = 9;
+  gl.mirror.visible = false;
+  // Scene y points north, the world's south.
+  views.camera.position.set(nx * 5, -ny * 5, 0);
+  views.camera.lookAt(0, 0, 0);
+  views.camera.updateMatrixWorld();
+  renderer.setViewport(0, gl.bufH - h, w, h);
+  renderer.setScissor(0, gl.bufH - h, w, h);
+  renderer.setScissorTest(true);
+  renderer.render(scene, views.camera);
+  gl.water[0].constant = 0;
+  gl.mirror.visible = true;
+  views.ctx.clearRect(0, i * h, w, h);
+  views.ctx.drawImage(gl.canvas, 0, 0, w, h, 0, i * h, w, h);
+  views.version++;
+  const yaw = facing - s.faceAz;
+  const c = Math.cos(yaw);
+  const sn = Math.sin(yaw);
+  return views.rim.reduce((far, [x, z]) => Math.max(far, (c * x - sn * z) * nx + (sn * x + c * z) * ny), 0.3);
+}
+
 let gl = null;
+let mapReady = false;
 let failed = false;
 let shape = null;
 
@@ -156,6 +280,7 @@ function panelTexture(renderer) {
       (box.v1 - box.v0) * PANEL_TEX
     );
     tex.needsUpdate = true;
+    mapReady = true;
   };
   img.src = new URL('./assets/buoy/sft.png', import.meta.url).href;
   return tex;
@@ -206,12 +331,19 @@ function setup() {
       return mat;
     });
 
+    const makeWet = () => [map, null].map(m => {
+      const mat = new THREE.MeshStandardMaterial({ color: VINYL, map: m, roughness: 0.6, metalness: 0 });
+      mat.onBeforeCompile = patchWet;
+      mat.customProgramCacheKey = () => `buoy-wet-${m ? 1 : 0}`;
+      return mat;
+    });
+
     canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
       gl = null;
     });
 
-    gl = { canvas, renderer, scene, camera, makeMaterials, makeMirror, mesh: null, mirror: null, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, water, makeMaterials, makeMirror, makeWet, mesh: null, mirror: null, wet: null, bufW: 0, bufH: 0 };
     return gl;
   }
   catch (err) {
@@ -235,6 +367,10 @@ function hullMesh() {
     gl.mirror.matrixAutoUpdate = false;
     gl.mirror.frustumCulled = false;
     gl.scene.add(gl.mirror);
+    gl.wet = new THREE.Mesh(buildShape().geometry, gl.makeWet());
+    gl.wet.matrixAutoUpdate = false;
+    gl.wet.visible = false;
+    gl.scene.add(gl.wet);
   }
   return gl.mesh;
 }
@@ -287,10 +423,11 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
   camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 }
 
-function screenBox(cam, list, ppm) {
+function screenBox(cam, list, ppm, under) {
   const s = buildShape();
   const rad = s.reach * ppm;
-  const top = (s.height - s.draft) * ppm;
+  const top = (under ? 0.05 : s.height - s.draft) * ppm;
+  const low = under ? -0.3 * ppm : -top;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -301,7 +438,7 @@ function screenBox(cam, list, ppm) {
   for (const b of list) {
     for (const dx of [-rad, rad]) {
       for (const dy of [-rad, rad]) {
-        for (const z of [-top, top]) {
+        for (const z of [low, top]) {
           const x = b.x + dx;
           const y = b.y + dy;
           const d = depthAt(cam, x, y, z);
@@ -383,7 +520,7 @@ function packShelves(jobs, width) {
   return y + row;
 }
 
-function renderJob(cam, job, ppm) {
+function renderJob(cam, job, ppm, under) {
   const { renderer } = gl;
   const { box, b, vw, vh } = job;
   // The tightest near plane that still holds the hull keeps the depth
@@ -394,6 +531,15 @@ function renderJob(cam, job, ppm) {
   placeMesh(hullMesh(), b, ppm);
   placeMesh(gl.mirror, b, ppm, -1);
   reflect.uAt.value.set(b.x, b.y, ppm);
+  if (under) {
+    placeMesh(gl.wet, b, ppm);
+    wet.uEye.value.set((cam.eyeX - b.x) / ppm, (cam.eyeY - b.y) / ppm, cam.eyeZ / ppm);
+    wet.uFog.value.set(...under.fog[0]);
+    wet.uFogUp.value.set(...under.fog[1]);
+    wet.uWet.value = (performance.now() / 1000) % 1000;
+  }
+  gl.wet.visible = !!under;
+  gl.mesh.visible = gl.mirror.visible = !under;
   plainRipples(reflect.uRipple.value, b.x, b.y, ppm, performance.now() / 1000 * REFLECT_PACE);
   reflect.uRipple.value.forEach((v, i) => { v.w *= REFLECT_SWAY[i]; });
   const slant = cam.eyeZ / Math.max(1, Math.hypot(b.x - cam.eyeX, b.y - cam.eyeY, cam.eyeZ));
@@ -403,15 +549,18 @@ function renderJob(cam, job, ppm) {
   renderer.setScissor(job.sx, glY, vw, vh);
   renderer.setScissorTest(true);
   renderer.render(gl.scene, gl.camera);
+  gl.wet.visible = false;
+  gl.mesh.visible = gl.mirror.visible = true;
 }
 
 /**
  * Draw every chase-view turn buoy into `ctx` (screen space, identity
  * transform), far to near. Items are `{ x, y, facing, alpha }` in world
  * pixels; `facing` aims one panel at the course. Returns false when WebGL
- * is unavailable.
+ * is unavailable. With `under` ({ fog, plane }) only the hull in the water is
+ * drawn, for an eye under it: `plane` is metres of water over the eye.
  */
-export function drawChaseBuoys(ctx, cam, list, ppm) {
+export function drawChaseBuoys(ctx, cam, list, ppm, under = null) {
   if (!setup()) return false;
   const { renderer } = gl;
   const maxSide = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
@@ -419,8 +568,8 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
     .filter(b => !(b.alpha <= 0.001))
     .map(b => ({ b, d: depthAt(cam, b.x, b.y, 0) }))
     .sort((p, q) => q.d - p.d)
-    .map(({ b }) => ({ b, cam: cameraAt(cam, b.x, b.y) }))
-    .map(({ b, cam: c }) => ({ b, cam: c, box: screenBox(c, [b], ppm) }))
+    .map(({ b }) => ({ b, cam: under ? { ...cam, eyeZ: -under.plane * ppm, sea: null } : cameraAt(cam, b.x, b.y) }))
+    .map(({ b, cam: c }) => ({ b, cam: c, box: screenBox(c, [b], ppm, under) }))
     .filter(j => j.box);
   if (!jobs.length) return true;
 
@@ -457,7 +606,7 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
 
-  for (const j of jobs) renderJob(j.cam, j, ppm);
+  for (const j of jobs) renderJob(j.cam, j, ppm, under);
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -466,7 +615,7 @@ export function drawChaseBuoys(ctx, cam, list, ppm) {
   for (const j of jobs) {
     if (j.sy + j.vh > gl.bufH || j.sx + j.vw > gl.bufW) continue;
     ctx.globalAlpha = baseAlpha * (j.b.alpha != null ? j.b.alpha : 1);
-    drawShadow(ctx, j.cam, j.b, ppm);
+    if (!under) drawShadow(ctx, j.cam, j.b, ppm);
     ctx.drawImage(gl.canvas, j.sx, j.sy, j.vw, j.vh, j.box.x0, j.box.y0, j.box.bw, j.box.bh);
   }
   ctx.restore();

@@ -23,6 +23,9 @@ export function colourById(id) {
   return BOARD_COLOURS.find(c => c.id === id) || BOARD_COLOURS[0];
 }
 
+/** The colour a lap says it had. Null when it doesn't say, or names one this version doesn't know. */
+export const colourFrom = id => BOARD_COLOURS.find(c => c.id === id)?.id || null;
+
 /** The colour `dir` steps on from `id`, round and round. */
 export function colourAfter(id, dir) {
   const n = BOARD_COLOURS.length;

@@ -192,7 +192,7 @@ Antti's words: the race should be the focus, and the UI as minimal as possible. 
 - **Beside the lap time:** your best lap this session on the left, and on the right the ghost's name with its lap time, or during a lap how far behind (yellow, +) or ahead (green, −) you are (`updateMeterSides`).
 - **Top right:** every link, in the same blue monospace: C, N, T, F, then P Show Path · V Camera · Z next stop, then Design a track · Edit track. **Z** is a link now (`#zoomBtn`, `updateZoomButton`); the faint "Z · race zoom" text under the Pegasus is gone. The name of the stop you reach still flashes there for a moment after a press.
 - **Top left:** "vs Handle 58.91 · #1 Martinchel", then **G Next lap: Handle ▾**. G or a tap opens the choice: a pinned ghost (leaderboard lap or loaded file), each racing line with a ghost, My latest lap, My best lap, then Load file… · Export. `ghostFollow` is `latest`, `best` or `pinned`; `keepCurrentGhost` is still the flag the rest of the code reads and is true exactly when a ghost is pinned. My best lap is this session's fastest clean lap on the course (`bestLapGhostMap`); it is not saved. The leaderboard's Race passes `sourceNote` ("#1 · Martinchel") for the line under the name. Pad d-pad down steps through the same choices.
-- **Replay:** **R** replays your own latest lap whenever there is one, whichever ghost you race; with no lap of yours yet it replays the ghost. The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends. This is the fix for Antti's report that R replayed the leaderboard ghost he had raced instead of his own lap. While watching, a small blinking red dot at the bottom left says "Replay · your lap · R to ride"; tapping it ends the replay.
+- **Replay:** **R** opens a small menu, see "Milestone: the group replay". The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends.
 - **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
 - **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
 
@@ -490,6 +490,19 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
+
+## Milestone: the group replay (26 December 2026, waiting for Antti's check)
+
+Antti's idea: people submit laps for the day, and all of them are replayed as if they had been on the water together.
+
+- `replayCast.js` holds the rules (tested), `engine.js` the drawing. `startReplay(ghosts, { count })` takes any laps. `cast` is the list of mates, `currentGhost` the one with the camera. Each mate has its own spray cloud, trail, propeller and splash.
+- All start at the line at the same moment. With `count` the clock starts at -3 s and `ghostWorldAt` runs each board in, straight, at the speed it crosses the line with. Past the finish a board glides on, settles and fades (`pastFinish`), and the camera goes to one still riding (`castWatched`).
+- Far boards throw no spray, and only the nearest six show a name. 20 boards ran at 60 fps in Chrome on the Mac.
+- Picking is in `highscores.js` (`pickKey`, `watchPadForPicking`). With nothing picked, Return replays the line it is on. Real laps are asked for afresh each time, never stored.
+- A button still held as a dialog closes does not count as a press in the ride (`padHeldOver`).
+- Starting a replay ends the tour along the racing line, which would keep the camera.
+
+**Buoys from under water.** The hull below the waterline is a real mesh with the water's own fog. The surface looks up what stands above it: `buoyViews` in `chaseBuoys3d.js` draws the four nearest from the side, again only when they turn against the eye, and `buoyAt` in `UNDER_FRAG` meets each bent ray with a face that leans in to the tip. The mirror outside Snell's window shows the hull the same way. With the lens half in, the canvas is clipped along the waterline (`clipLens`), and both halves are drawn. Seen within 45 m.
 
 ## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
 

@@ -25,13 +25,13 @@ import { climbTo,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_FAR, CHASE_PHONE, CHASE_TOUR, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
-import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
+import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
 import { buzz } from "./haptics.js";
 import { warmUnder, drawBoardPortrait, drawChaseBoards, setBoardSkin, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
-import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
+import { SPLASH_LIFE_S, clearCloud, clearGhostSpray, clearSpray, createSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepCloud, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
@@ -53,7 +53,8 @@ import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell 
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
 import { leftS } from './shoreBreak.js';
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfPast, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
-import { LENS_M, waterFog } from './underwater.js';
+import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
+import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
@@ -893,7 +894,7 @@ function drawChaseGround(dim) {
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = geoCanvasTransform ? waveInput() : null;
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
-    air && sea.swell ? sea : null, air ? dive.eye : null);
+    air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000, wave.heading);
   else setReflectionRipple();
@@ -1127,7 +1128,10 @@ function stepDive(dt) {
   if (diveScape !== venue.scape) { diveScape = venue.scape; diveWarm = 0; }
   if (diveWarm < 40 && ++diveWarm % 20 === 0) {
     if (diveWarm === 20) groundRenderer?.warmUnder?.(!!sea.surf);
-    else warmUnder();
+    else {
+      warmUnder();
+      warmBuoysUnder();
+    }
   }
   const cam = viewCamera();
   const x = cam.eyeX / ppm - dive.off[0];
@@ -1630,6 +1634,14 @@ function waveInput() {
     cy = r.y;
     way = r.heading;
     pushWaveSources(sources, r.x, r.y, r.heading, r.liftM, r.roll, r.leanDeg, (r.speedKmh || 0) / 3.6, r.rideM);
+    // The simulated water is 77 m wide and takes a few boards, so the nearest ones.
+    if (cast) {
+      pushSplashWave(sources, cast.on.splash);
+      const near = cast.mates.filter(m => m !== cast.on && m.world?.alpha > 0.5)
+        .map(m => ({ w: m.world, d: Math.hypot(m.world.x - cx, m.world.y - cy) / ppm }))
+        .filter(o => o.d < 36).sort((a, b) => a.d - b.d);
+      for (const { w } of near) pushWaveSources(sources, w.x, w.y, w.heading, w.liftM, w.roll, w.leanDeg, w.speedKmh / 3.6, w.rideM);
+    }
   } else {
     if (gamePaused || rideSimPaused) dt = 0;
     cx = pos.x;
@@ -1639,7 +1651,7 @@ function waveInput() {
     const ghostShowing = showGhost && currentGhost?.frames?.length
       && (lapActive || ghostPreviewStart || ghostUserSeeked);
     if (ghostShowing) {
-      const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
+      const g = ghostWorldAt(ghostPlaybackTimeSec(), currentGhost);
       if (g) pushWaveSources(sources, g.x, g.y, g.heading, g.liftM, g.roll, g.leanDeg, (g.speedKmh || 0) / 3.6, g.rideM);
     }
   }
@@ -1665,7 +1677,8 @@ function audioDistanceM(x, y) {
 // How much flying water that eye is in, the rider's or the ghost's.
 function spraySoundLevel() {
   const cam = viewCamera();
-  return sprayAround(cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter());
+  return sprayAround(cam.eyeX, cam.eyeY, cam.eyeZ / pixelsPerMeter(),
+    cast ? cast.mates.map(m => m.cloud).filter(Boolean) : undefined);
 }
 
 // The breaking waves from there (surfHeard), and full in the tube.
@@ -1822,6 +1835,7 @@ const AudioManager = {
     step(dt, active) {
         const replay = ghostReplay && !lapActive ? ghostReplaySample : null;
         const surf = active ? surfSound() : NO_SURF;
+        const slap = cast ? cast.on.splash : riderSplash;
         const mix = stepRideSound(dt, active ? {
             kmh: replay?.speedKmh ?? rideKmh(),
             maxKmh: activeRider.maxSpeed * speedConversion,
@@ -1831,7 +1845,7 @@ const AudioManager = {
             // How hard the low rail is in the water, as its spray has it.
             rail: (replay?.liftM ?? shownBoardLiftM) >= BOARD_LIFT_M * 0.98
                 ? railSprayGain(Math.abs(replay ? replay.leanDeg || 0 : bankAngleDeg)) : 0,
-            splash: riderSplash.strength * Math.exp(-riderSplash.t / 0.45),
+            splash: slap.strength * Math.exp(-slap.t / 0.45),
             spray: spraySoundLevel(),
             under: dive.k,
             surf: surf.level,
@@ -2044,6 +2058,7 @@ function clearRailMotion() {
 }
 
 function resetRideForNewTrack() {
+  setReplayMenuOpen(false);
   speed = 0;
   bankAngleDeg = 0;
   clearRailMotion();
@@ -3669,6 +3684,15 @@ bindChromeTap(document.getElementById('replayBadge'), () => setGhostReplay(false
       setGhostCustomizeOpen(false);
     });
   }
+  bindChromeTap(document.getElementById('replayMenu'), e => {
+    const btn = e.target?.closest?.('[data-replay]');
+    if (btn && !btn.disabled) pickReplay(Number(btn.dataset.replay));
+  });
+  // The list of riders can scroll under a finger, so it waits for the click.
+  document.getElementById('replayList').addEventListener('click', e => {
+    const btn = e.target?.closest?.('[data-mate]');
+    if (btn && cast) pickMate(cast.mates[Number(btn.dataset.mate)]);
+  });
   const laps = document.getElementById('lapList');
   if (laps) {
     // A tap opens one lap's details. Scrolling the list must still work, so
@@ -4226,6 +4250,7 @@ function renderGhostMenu() {
 }
 
 function setGhostCustomizeOpen(on) {
+  if (on && replayMenu) setReplayMenuOpen(false);
   const panel = document.getElementById('ghostCustomize');
   const btn = document.getElementById('customizeGhostBtn');
   if (panel) panel.classList.toggle('open', !!on);
@@ -4904,6 +4929,7 @@ let padThrottle = 0;
 // Face buttons and the d-pad, on the standard layout. DualShock names:
 // Cross is the bottom button, Circle the right, Square the left, Triangle the top.
 let padDown = {};
+let padHeldOver = false;
 let padConnected = false;
 const triangle = triangleGesture();
 const mapMotion = globePadMotion();
@@ -4936,7 +4962,9 @@ function pollPadButtons(dt, list) {
     now.left = now.left || on(14);
     now.right = now.right || on(15);
   }
-  const previous = padDown;
+  // What was held as a dialog closed was meant for the dialog.
+  const previous = padHeldOver ? now : padDown;
+  padHeldOver = false;
   padDown = now;
   const rose = name => now[name] && !previous[name];
   const pro = boardSetup.open;
@@ -4965,6 +4993,23 @@ function pollPadButtons(dt, list) {
       }
     }
     return;
+  }
+  if (replayMenu && !pro) {
+    if (rose('up')) stepReplayMenu(-1);
+    if (rose('down')) stepReplayMenu(1);
+    if (rose('cross')) return pickReplayAt();
+    if (rose('circle') || rose('left')) return setReplayMenuOpen(false);
+    if (rose('up') || rose('down')) return;
+  } else if (!ghostReplay && !pro && rose('left')) {
+    toggleGhostReplay();
+    if (replayMenu) stepReplayMenu(1);
+    return;
+  }
+  if (ghostReplay && !pro) {
+    if (rose('cross')) return toggleGhostPreview();
+    if (rose('circle')) return setGhostReplay(false);
+    if (cast && rose('left')) return pickMate(mateAfter(cast, -1));
+    if (cast && rose('right')) return pickMate(mateAfter(cast, 1));
   }
   if (action === 'map') return requestAtlas();
   if (action === 'cycle') cycleZoomStop(1);
@@ -5335,6 +5380,8 @@ const STANDARD_TIP = wingTip(STANDARD_SETUP.front);
 const ownRide = { liftKmh: BOARD_LIFT_KMH, coast: 1, wingDrag: 1, brake: 0, tip: STANDARD_TIP };
 // A ghost or replay wears what its lap was ridden on. Older and real laps don't say.
 const ghostSetup = () => currentGhost?.setup || STANDARD_SETUP;
+// The colour it had. One that doesn't say is the standard blue.
+const ghostSkin = ghost => colourById(ghost?.colour).skin;
 const ghostTip = () => (currentGhost?.setup ? wingTip(currentGhost.setup.front) : STANDARD_TIP);
 /** Ride as the chosen wings and propeller do. */
 function applySetup() {
@@ -5467,6 +5514,11 @@ function clearGhostTrails() {
   ghostOdoLast = null;
   clearTrail(ghostTrail);
   clearGhostSpray();
+  for (const mate of cast?.mates || []) {
+    clearTrail(mate.trail);
+    if (mate.cloud) clearCloud(mate.cloud);
+    mate.splash.reset();
+  }
 }
 let ghostDeltaSearchIdx = 0;
 let ghostDeltaGhost = null;
@@ -6382,28 +6434,88 @@ let ghostReplay = false;
 let ghostReplaySample = null;
 let replayZoomIndex = null;
 
+// Several laps at once (replayCast.js), or null. currentGhost is the one with
+// the camera, so everything that follows a replayed lap follows that one.
+let cast = null;
+
 function refreshGhostReplaySample() {
   ghostReplaySample = null;
   if (!ghostReplay || lapActive || !showGhost || !currentGhost?.frames?.length) return null;
   const playT = ghostPlaybackTimeSec();
-  const frame = getGhostPosition(playT, currentGhost);
-  const world = ghostFrameWorld(frame);
+  if (cast) {
+    watchMate(castWatched(cast, playT));
+    for (const mate of cast.mates) mate.world = mateWorld(mate, playT);
+    ghostReplaySample = cast.on.world;
+    return ghostReplaySample;
+  }
+  const world = ghostWorldAt(playT, currentGhost);
   if (!world) return null;
-  world.time = playT;
+  world.time = Math.max(0, playT);
   ghostReplaySample = world;
   return world;
 }
 
-// R replays your own newest lap when there is one, whichever ghost you race.
-// The race ghost waits here and comes back when the replay ends.
+/** A lap's board at `t`. In the countdown, before 0, it runs in to the line. */
+function ghostWorldAt(t, ghost) {
+  // Just past 0 the lap has its own direction, whatever its first point says.
+  const w = ghostFrameWorld(getGhostPosition(t < 0 ? 0.001 : t, ghost));
+  if (!w || t >= 0) return w;
+  const short = runInM(t, w.speedKmh) * pixelsPerMeter();
+  // It comes in straight, and leans as the lap begins.
+  const lean = 1 - smooth01(0, 0.8, -t);
+  w.leanDeg *= lean;
+  w.roll *= lean;
+  w.x -= Math.cos(w.heading) * short;
+  w.y -= Math.sin(w.heading) * short;
+  return w;
+}
+
+// One board of the cast at `t`. Past the line it glides on by itself.
+function mateWorld(mate, t) {
+  const w = ghostWorldAt(Math.min(t, mate.endS), mate.ghost);
+  if (!w) return null;
+  w.time = Math.max(0, Math.min(t, mate.endS));
+  w.alpha = 1;
+  if (t <= mate.endS) {
+    w.pitchRad = ghostPitchRad(t, mate.ghost);
+    return w;
+  }
+  const g = pastFinish(t - mate.endS, w.speedKmh);
+  const ahead = g.aheadM * pixelsPerMeter();
+  w.x += Math.cos(w.heading) * ahead;
+  w.y += Math.sin(w.heading) * ahead;
+  w.speedKmh = g.kmh;
+  w.leanDeg *= g.lean;
+  w.roll *= g.lean;
+  w.liftM *= smooth01(BOARD_LIFT_KMH - 6, BOARD_LIFT_KMH, g.kmh);
+  w.pitchDeg = 0;
+  w.pitchRad = 0;
+  w.alpha = g.alpha;
+  return w;
+}
+
+/** Hand the camera to another board. It flies over by itself. */
+function watchMate(mate) {
+  if (!cast || !mate || mate === cast.on) return;
+  cast.on = mate;
+  currentGhost = mate.ghost;
+  bubbles.clear();
+  renderReplayList();
+}
+
+// Take the camera to one of them. One that has left the water brings it back to
+// the line, or the camera would go straight on to the next.
+function pickMate(mate) {
+  if (!cast) return;
+  if (castWatched({ ...cast, on: mate }, ghostPlaybackTimeSec()) !== mate) {
+    seekGhostTo(Math.max(0, mate.endS - 5), { play: ghostPlaying });
+  }
+  watchMate(mate);
+}
+
+// The replay leaves the race ghost where it was. It comes back at the end.
 let replayHeldGhost = null;
 let replaySwapped = false;
-
-function replayTargetGhost() {
-  const own = ownLapGhost('latest');
-  if (own?.frames?.length) return own;
-  return showGhost && currentGhost?.frames?.length ? currentGhost : null;
-}
 
 function restoreReplayGhost() {
   if (!replaySwapped) return;
@@ -6417,47 +6529,207 @@ function restoreReplayGhost() {
   clearGhostTrails();
 }
 
-function setGhostReplay(on) {
-  if (on) {
-    if (ghostReplay || lapActive) return;
-    const target = replayTargetGhost();
-    if (!target) return;
-    if (target !== currentGhost) {
-      replayHeldGhost = currentGhost;
-      replaySwapped = true;
-      currentGhost = target;
-      ghostPreviewStart = 0;
-      ghostClockOrigin = 0;
-      ghostSeekSec = 0;
-      ghostUserSeeked = false;
-      ghostPlaying = true;
-      clearGhostTrails();
-    }
-    showGhost = true;
-    if (!isChaseZoom()) {
-      replayZoomIndex = zoomStopIndex;
-      zoomStopIndex = 0;
-    }
-    ghostReplay = true;
-    clearSpray();
-    clearGhostSpray();
-    if (!isGhostPreviewPlaying()) setGhostPreviewPlaying(true);
-  } else if (ghostReplay) {
-    ghostReplay = false;
-    ghostReplaySample = null;
-    clearSpray();
-    clearGhostSpray();
-    if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
-    replayZoomIndex = null;
-    restoreReplayGhost();
-    if (!lapActive) setGhostPreviewPlaying(false);
+/**
+ * Replay these laps, one or several at once, solid and in what they were ridden
+ * on. With `count` they start 3 seconds short of the line, with a countdown.
+ */
+function startReplay(ghosts, { count = false } = {}) {
+  if (lapActive || atlas.open || camFlight) return false;
+  if (ghostReplay) setGhostReplay(false);
+  const list = ghosts.filter(g => g?.frames?.length > 1);
+  if (!list.length) return false;
+  const next = list.length > 1 ? makeCast(list, g => g.replayName || ghostNameText(g) || 'Rider', formatLapShort) : null;
+  for (const mate of next?.mates || []) {
+    Object.assign(mate, { trail: createTrail(), cloud: null, splash: createSplash(), prop: createPropeller(), world: null });
   }
+  setReplayMenuOpen(false);
+  // The tour along the racing line would keep the camera.
+  if (rideIntroActive) {
+    rideIntroActive = false;
+    rideIntroFrame = null;
+    setRideHudOpacity(1);
+  }
+  const target = next ? next.on.ghost : list[0];
+  if (next || target !== currentGhost) {
+    replayHeldGhost = currentGhost;
+    replaySwapped = true;
+    currentGhost = target;
+  }
+  ghostPreviewStart = 0;
+  ghostClockOrigin = count ? -COUNT_S : 0;
+  ghostSeekSec = ghostClockOrigin;
+  ghostUserSeeked = false;
+  ghostPlaying = true;
+  clearGhostTrails();
+  cast = next;
+  showGhost = true;
+  if (!isChaseZoom()) {
+    replayZoomIndex = zoomStopIndex;
+    zoomStopIndex = 0;
+  }
+  ghostReplay = true;
+  clearSpray();
+  clearGhostSpray();
+  setGhostPreviewPlaying(true);
+  renderReplayList();
+  syncGhostTimelineUi();
+  updateGhostStats();
+  return true;
+}
+
+function setGhostReplay(on) {
+  if (on || !ghostReplay) return;
+  dropReplay();
+  clearSpray();
+  clearGhostSpray();
+  if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
+  replayZoomIndex = null;
+  restoreReplayGhost();
+  if (!lapActive) setGhostPreviewPlaying(false);
   syncGhostTimelineUi();
   updateGhostStats();
 }
 
+function dropReplay() {
+  ghostReplay = false;
+  ghostReplaySample = null;
+  cast = null;
+  document.getElementById('replayCount').textContent = '';
+  bubbles.clear();
+  renderReplayList();
+}
+
+// --- What R offers ---
+const sameLap = (a, b) => !!a && !!b && (a === b || Math.abs(a.time - b.time) < 0.002);
+
+// Your own lap on this course: from this session, or saved on this device before.
+function ownReplayLap(kind) {
+  const now = ownLapGhost(kind);
+  if (now && kind === 'latest') return now;
+  const saved = highScoreManager.savedGhost(kind);
+  return now && !(saved && saved.time < now.time) ? now : saved;
+}
+
+function replayChoices() {
+  const last = ownReplayLap('latest');
+  const best = ownReplayLap('best');
+  const pair = last && best && !sameLap(last, best);
+  const list = [
+    { label: 'My last lap', time: last ? formatLapShort(last.time) : '', off: last ? '' : 'none yet', run: () => startReplay([last]) },
+    {
+      label: 'My best and last lap together',
+      time: pair ? `${formatLapShort(best.time)} and ${formatLapShort(last.time)}` : '',
+      off: pair ? '' : last ? 'your last lap is your best' : 'none yet',
+      run: () => startReplay([{ ...best, replayName: 'Best lap' }, { ...last, replayName: 'Last lap' }], { count: true })
+    },
+    { label: 'Laps from the leaderboard\u2026', run: () => { setReplayMenuOpen(false); highScoreManager.showScoreList(null, { pick: true }); } }
+  ];
+  const rival = replaySwapped ? replayHeldGhost : currentGhost;
+  if (showGhost && rival?.frames?.length && !isOwnLapGhost(rival)) {
+    list.push({ label: ghostWhoLabel(rival), time: formatLapShort(ghostLapTime(rival)), run: () => startReplay([rival]) });
+  }
+  return list;
+}
+
+let replayMenu = null;
+function setReplayMenuOpen(on) {
+  const host = document.getElementById('replayMenu');
+  replayMenu = on ? replayChoices() : null;
+  host.classList.toggle('open', !!on);
+  document.getElementById('ghostReplayBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+  host.textContent = '';
+  if (!on) return;
+  setGhostCustomizeOpen(false);
+  wakeHud();
+  replayMenu.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ghostChoice';
+    b.dataset.replay = String(i);
+    b.disabled = !!c.off;
+    b.setAttribute('role', 'menuitem');
+    const note = document.createElement('span');
+    note.className = 'ghostTime';
+    note.textContent = c.off || c.time ? ` \u00b7 ${c.off || c.time}` : '';
+    b.append(ON_PHONE ? c.label : `${i + 1}  ${c.label}`, note);
+    host.append(b);
+  });
+}
+
+// The arrow keys and the D-pad move through the menu.
+function stepReplayMenu(dir) {
+  const list = [...document.querySelectorAll('#replayMenu .ghostChoice:not(:disabled)')];
+  if (!list.length) return;
+  const at = list.findIndex(b => b.classList.contains('at'));
+  list[at]?.classList.remove('at');
+  list[at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length].classList.add('at');
+}
+
+function pickReplayAt() {
+  const b = document.querySelector('#replayMenu .ghostChoice.at');
+  if (b) pickReplay(Number(b.dataset.replay));
+}
+
+function pickReplay(i) {
+  const c = replayMenu?.[i];
+  if (c && !c.off) c.run();
+}
+
+/** R: back to riding, or the menu of what to replay. */
 function toggleGhostReplay() {
-  setGhostReplay(!ghostReplay);
+  if (ghostReplay) return setGhostReplay(false);
+  if (lapActive || atlas.open || camFlight || !hasLaps()) return;
+  setReplayMenuOpen(!replayMenu);
+}
+
+// A surf spot has no laps.
+const hasLaps = () => !!currentTrack && !trackSurfSpot(currentTrack);
+
+// The keys of a replay and its menu. True when it was one of them.
+function replayKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey || atlas.open) return false;
+  if (replayMenu) {
+    const n = Number(e.key);
+    if (e.key === 'Escape') setReplayMenuOpen(false);
+    else if (n >= 1 && n <= replayMenu.length) pickReplay(n - 1);
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') stepReplayMenu(e.key === 'ArrowUp' ? -1 : 1);
+    else if (e.key === 'Enter' || e.key === ' ') pickReplayAt();
+    else return false;
+  } else if (ghostReplay && e.key === ' ') {
+    if (!e.repeat) toggleGhostPreview();
+  } else if (cast && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    pickMate(mateAfter(cast, e.key === 'ArrowUp' ? -1 : 1));
+  } else return false;
+  e.preventDefault();
+  return true;
+}
+
+// Who is in it, fastest first. A tap takes the camera there.
+function renderReplayList() {
+  const host = document.getElementById('replayList');
+  document.body.classList.toggle('replay-cast', !!cast);
+  host.hidden = !cast;
+  if (!cast) { host.textContent = ''; return; }
+  if (host.childElementCount !== cast.mates.length) {
+    host.textContent = '';
+    cast.mates.forEach((mate, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ghostChoice';
+      b.dataset.mate = String(i);
+      const t = document.createElement('span');
+      t.className = 'ghostTime';
+      t.textContent = ` \u00b7 ${[formatLapShort(mate.ghost.time), mate.ghost.real ? 'on water' : ''].filter(Boolean).join(' \u00b7 ')}`;
+      b.append(`${i + 1}  ${mate.name}`, t);
+      host.append(b);
+    });
+  }
+  [...host.children].forEach((b, i) => {
+    const on = cast.mates[i] === cast.on;
+    b.classList.toggle('watched', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    if (on) b.scrollIntoView({ block: 'nearest' });
+  });
 }
 
 function ghostNowMs() {
@@ -6465,6 +6737,7 @@ function ghostNowMs() {
 }
 
 function ghostDurationSec() {
+  if (cast) return cast.endS;
   const frames = currentGhost?.frames;
   if (!frames?.length) return 0;
   const last = frames[frames.length - 1];
@@ -6480,8 +6753,7 @@ function resetGhostTimeline() {
   ghostScrubbing = false;
   ghostScrubPointerId = null;
   ghostUserSeeked = false;
-  ghostReplay = false;
-  ghostReplaySample = null;
+  dropReplay();
   replayZoomIndex = null;
   restoreReplayGhost();
 }
@@ -6539,6 +6811,7 @@ function startGhostPreview() {
 }
 
 function drawGhostFrame() {
+    if (cast) return drawCast();
     if (!showGhost || !currentGhost) {
         return;
     }
@@ -6554,8 +6827,7 @@ function drawGhostFrame() {
     const playT = ghostPlaybackTimeSec();
     syncGhostTimelineUi();
 
-    const frame = getGhostPosition(playT, currentGhost);
-    const world = ghostFrameWorld(frame);
+    const world = ghostWorldAt(playT, currentGhost);
     if (!world) {
         return;
     }
@@ -6566,8 +6838,7 @@ function drawGhostFrame() {
     const ghostLift = world.liftM;
     const ghostRoll = world.roll;
     drawGhost(ghostX, ghostY, ghostHeading, ghostLift, ghostRoll, world.rideM, ghostPitchRad(playT, currentGhost));
-    drawGhostRiderLabel(ghostX, ghostY);
-    if (ghostReplay) drawReplayReadout(world);
+    drawGhostRiderLabel(world);
 
     // The wake leaves where the ghost's mast meets the water, so a leaned
     // replay trails off to the inside of its turn like the rider did.
@@ -6649,7 +6920,7 @@ function ghostFrameWorld(frame) {
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   // Replay is the solid lap, so its spray stays the rider's white sheet.
   // A pink ghost throws the same sheet in its own tint.
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM, pitchRad, ghostSetup());
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM, pitchRad, ghostSetup(), ghostSkin(currentGhost));
 }
 
 function ghostNameText(ghost) {
@@ -6660,104 +6931,50 @@ function ghostNameText(ghost) {
   return text.length > 24 ? `${text.slice(0, 23)}…` : text;
 }
 
-function ghostScreenPoint(worldX, worldY) {
-  const p = projectWorld(worldX, worldY);
-  return p ? { x: p.x, y: p.y } : null;
-}
+const TAG_H = 22;
+const TAG_FONT = '600 13px sans-serif';
 
-function drawOutlinedReadout(x, y, text, align, color) {
+function drawNameTag(name, x, y, w, color) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.font = '700 15px sans-serif';
-  ctx.textAlign = align;
-  ctx.textBaseline = 'middle';
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = 'rgba(6, 14, 20, 0.88)';
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = color;
-  ctx.fillText(text, x, y);
-  ctx.restore();
-}
-
-// A lap saved before power was recorded shows the share of top speed.
-function replayPowerPct(world) {
-  const recorded = Number(world.power);
-  if (Number.isFinite(recorded)) return Math.round(Math.max(0, Math.min(100, recorded)));
-  const top = (activeRider.maxSpeed * speedConversion) || 1;
-  return Math.round(Math.max(0, Math.min(100, (world.speedKmh || 0) / top * 100)));
-}
-
-function screenBeside(deck, side, minPx) {
-  if (!deck) return null;
-  if (!side) return { x: deck.x, y: deck.y };
-  const dx = side.x - deck.x;
-  const dy = side.y - deck.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const reach = Math.max(len, minPx);
-  return { x: deck.x + (dx / len) * reach, y: deck.y };
-}
-
-// Lean sits just off the mast's waterline. Speed and power sit on either
-// side of the board, on one horizontal line.
-function drawReplayReadout(world) {
-  if (!ghostReplay || !world) return;
-  const stance = foilStance(world.liftM, world.roll, world.rideM);
-  const deck = offsetRight(world.x, world.y, world.heading, stance.deckSideM, boardAheadOfMastM());
-  const deckS = ghostScreenPoint(deck.x, deck.y);
-  if (!deckS) return;
-  const portW = offsetRight(deck.x, deck.y, world.heading, -1.8);
-  const stbdW = offsetRight(deck.x, deck.y, world.heading, 1.8);
-  const port = screenBeside(deckS, ghostScreenPoint(portW.x, portW.y), 54);
-  const stbd = screenBeside(deckS, ghostScreenPoint(stbdW.x, stbdW.y), 54);
-  const left = port.x <= stbd.x ? port : stbd;
-  const right = port.x <= stbd.x ? stbd : port;
-  drawOutlinedReadout(left.x - 8, deckS.y, (world.speedKmh || 0).toFixed(1), 'right', '#fff');
-  drawOutlinedReadout(right.x + 8, deckS.y, `${replayPowerPct(world)}%`, 'left', '#fff');
-
-  const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
-  const cutS = ghostScreenPoint(cut.x, cut.y);
-  if (!cutS) return;
-  let dx = cutS.x - deckS.x;
-  let dy = cutS.y - deckS.y;
-  const len = Math.hypot(dx, dy);
-  if (len < 6) { dx = 22; dy = -14; }
-  else { dx = dx / len * 24; dy = dy / len * 24; }
-  drawOutlinedReadout(cutS.x + dx, cutS.y + dy, `${Math.round(world.leanDeg || 0)}°`, 'center', '#7fd4ff');
-}
-
-function drawGhostRiderLabel(worldX, worldY) {
-  if (!boardState.showLabel || !currentGhost) return;
-  const name = ghostNameText(currentGhost);
-  if (!name) return;
-  const screen = ghostScreenPoint(worldX, worldY);
-  if (!screen) return;
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.font = '600 13px sans-serif';
+  ctx.font = TAG_FONT;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  const textW = ctx.measureText(name).width;
-  const h = 22;
-  const w = Math.ceil(textW) + 18;
-  const x = Math.round(screen.x - w / 2);
-  const y = Math.round(screen.y - 42);
   ctx.fillStyle = 'rgba(10, 16, 22, 0.88)';
   ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(x, y, w, h, 6);
-  else ctx.rect(x, y, w, h);
+  if (ctx.roundRect) ctx.roundRect(x, y, w, TAG_H, 6);
+  else ctx.rect(x, y, w, TAG_H);
   ctx.fill();
-  ctx.fillStyle = ghostReplay ? '#7fd4ff' : '#ff88ff';
-  ctx.fillRect(x, y, 3, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, 3, TAG_H);
   ctx.fillStyle = '#fff';
-  ctx.fillText(name, x + 10, y + h / 2);
+  ctx.fillText(name, x + 10, y + TAG_H / 2);
   ctx.restore();
+}
+
+// Where a name goes over a board, clear of its deck, or null with the board
+// behind the eye.
+function nameTagAt(name, world) {
+  const deckM = RIDE_NOMINAL_M * (world.liftM || 0) / BOARD_LIFT_M;
+  const screen = name ? projectHeight(viewCamera(), world.x, world.y, (deckM + 0.75) * pixelsPerMeter()) : null;
+  if (!screen) return null;
+  ctx.save();
+  ctx.font = TAG_FONT;
+  const w = Math.ceil(ctx.measureText(name).width) + 18;
+  ctx.restore();
+  return { name, x: Math.round(screen.x - w / 2), y: Math.round(screen.y - TAG_H - 8), w };
+}
+
+function drawGhostRiderLabel(world) {
+  if (!boardState.showLabel || !currentGhost) return;
+  const tag = nameTagAt(ghostNameText(currentGhost), world);
+  if (tag) drawNameTag(tag.name, tag.x, tag.y, tag.w, ghostReplay ? '#7fd4ff' : '#ff88ff');
 }
 
 function startLap(){
+  setReplayMenuOpen(false);
   if (ghostReplay) {
-    ghostReplay = false;
-    ghostReplaySample = null;
+    dropReplay();
     if (replayZoomIndex != null && isChaseZoom()) zoomStopIndex = replayZoomIndex;
     replayZoomIndex = null;
     restoreReplayGhost();
@@ -6929,6 +7146,7 @@ function completeLap() {
             avgSpeed: avgSpeedKmh, // Store the calculated average speed
             riderName: lastNickname() || 'Your lap',
             setup: { ...boardState.setup },
+            colour: boardState.colour,
             frames: recordedGhost.map(frame => ({
                 ...frame,
                 finalLapTime: currentLapTime
@@ -6958,7 +7176,8 @@ function completeLap() {
               kind: 'sim',
               brand: SIM_BRAND,
               board: SIM_BOARD,
-              setup: newGhostData.setup
+              setup: newGhostData.setup,
+              colour: newGhostData.colour
             });
         }, 500);
         
@@ -7037,6 +7256,8 @@ document.addEventListener('keydown', function(e) {
     }
     return;
   }
+
+  if (replayKey(e)) return;
 
   switch(e.key) {
     case 'ArrowUp':
@@ -7760,7 +7981,8 @@ function sprayRings() {
   const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
   if (!(alpha > 0.001)) return null;
   return {
-    sets: [{ marks: spray.marks, ghost: false }, { marks: ghostSpray.marks, ghost: !ghostReplay }],
+    sets: [{ marks: spray.marks, ghost: false }, { marks: ghostSpray.marks, ghost: !ghostReplay },
+      ...(cast?.mates || []).filter(m => m.cloud).map(m => ({ marks: m.cloud.marks, ghost: false }))],
     ppm: pixelsPerMeter(),
     lifeS: SPLASH_LIFE_S,
     alpha,
@@ -7778,7 +8000,7 @@ function foilWakes() {
   if (!(alpha > 0.001)) return null;
   const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
   return {
-    list: ghostShown ? [riderTrail, ghostTrail] : [riderTrail],
+    list: cast ? cast.mates.map(m => m.trail) : ghostShown ? [riderTrail, ghostTrail] : [riderTrail],
     ppm: pixelsPerMeter(),
     alpha
   };
@@ -7937,7 +8159,77 @@ function drawChaseBuoyLayer(items) {
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
+  const half = dive.eye && Math.abs(dive.eye.depth) < LENS_M;
+  if (half) {
+    ctx.save();
+    clipLens(true);
+  }
   drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter());
+  if (half) ctx.restore();
+}
+
+// --- The buoys from under the water ---
+const BUOY_SEEN_WET_M = 45;
+
+function buoysNearEye() {
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  const out = [];
+  for (const b of buoys) {
+    if (b.turnIndex == null) continue;
+    for (const p of buoyMarkSpots(b)) {
+      const d = Math.hypot(p.x - cam.eyeX, p.y - cam.eyeY) / ppm;
+      if (d < BUOY_SEEN_WET_M && d > 0.01) out.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), d });
+    }
+  }
+  return out.sort((a, b) => a.d - b.d);
+}
+
+/** The nearest ones for the surface to show (underwater.js), or null. */
+function buoysRoundEye() {
+  const list = dive.eye.depth > -LENS_M ? buoysNearEye() : [];
+  if (!list.length) return null;
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  return buoyViews(list.map(b => ({ x: (b.x - cam.eyeX) / ppm, y: (b.y - cam.eyeY) / ppm, facing: b.facing })));
+}
+
+// What of the buoys is in the water, and with half the lens out, what is over it.
+function drawBuoysFromBelow() {
+  if (!dive.eye || dive.eye.depth <= -LENS_M || sea.surf) return;
+  const list = buoysNearEye();
+  if (!list.length) return;
+  const half = dive.eye.depth < LENS_M;
+  ctx.save();
+  if (half) clipLens(false);
+  const tint = lastScape?.tint;
+  drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter(), { fog: [waterFog(tint, -1), waterFog(tint, 1)], plane: dive.eye.plane });
+  ctx.restore();
+  if (half && underWater()) drawChaseBuoyLayer(buoys.map(b => ({ b, alpha: 1 })));
+}
+
+// Keep to the part of the lens that is out of the water, or in it: the same
+// line as dryLens in underwater.js, which is straight on the screen.
+function clipLens(dry) {
+  const cam = viewCamera();
+  const [nx, ny, nz] = dive.eye.n;
+  const ahead = (nx * cam.fx + ny * cam.fy) * cam.sp - nz * cam.cp;
+  const r = (nx * cam.r3[0] + ny * cam.r3[1] + nz * cam.r3[2]) / cam.f;
+  const u = (nx * cam.u3[0] + ny * cam.u3[1] + nz * cam.u3[2]) / cam.f;
+  const over = p => (ahead + r * (p[0] - cam.cx) - u * (p[1] - cam.cy) - dive.eye.depth / LENS_AHEAD_M) * (dry ? 1 : -1);
+  const W = canvas.width;
+  const H = canvas.height;
+  const box = [[0, 0], [W, 0], [W, H], [0, H]];
+  ctx.beginPath();
+  box.forEach((p, i) => {
+    const q = box[(i + 1) % 4];
+    const a = over(p);
+    const b = over(q);
+    if (a > 0) ctx.lineTo(p[0], p[1]);
+    if (a > 0 !== b > 0) ctx.lineTo(p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b));
+  });
+  ctx.closePath();
+  ctx.clip();
 }
 
 function drawOneBuoy(b) {
@@ -8310,49 +8602,76 @@ function stepWakes(dt) {
   });
 }
 
-// The replay board throws the same sheet. A pause passes dt 0, so the
-// droplets stay in the air where the pause caught them.
-function stepReplaySpray(dt) {
-  const replay = refreshGhostReplaySample();
-  if (!replay) return;
+// What a recorded board does to the water, from where it is: the V it lays, the
+// sheet it throws and the slap when it dips.
+function wetRecorded(dt, w, stance, { trail, splash, throwSpray }) {
   const ppm = pixelsPerMeter();
-  const stance = foilStance(replay.liftM, replay.roll, replay.rideM, ghostTip());
-  const speedMs = (replay.speedKmh || 0) / 3.6;
-  const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
-  if (dt > 0) {
-    ghostProp.follow(dt, replay.speedKmh || 0, activeRider.maxSpeed * speedConversion);
-    stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: speedMs, stance, pitchRad: (replay.pitchDeg || 0) * Math.PI / 180, prop: ghostProp });
-  }
-  const extreme = recordedRideSpray(replay, cut, stance);
-  stepSplash(riderSplash, dt, boardHullDip(stance, replay.leanDeg || 0, replay.liftM, replay.pitchDeg), stance, replay.x, replay.y, replay.heading);
+  const speedMs = (w.speedKmh || 0) / 3.6;
+  const cut = offsetRight(w.x, w.y, w.heading, stance.waterSideM);
+  stepSplash(splash, dt, boardHullDip(stance, w.leanDeg || 0, w.liftM, w.pitchDeg), stance, w.x, w.y, w.heading);
+  const rail = railSpraySource(stance, w.leanDeg || 0, w.liftM, w.x, w.y, w.heading);
+  layTrail(trail, dt, { x: cut.x, y: cut.y, heading: w.heading, speedMs, ppm, foil: w.liftM / BOARD_LIFT_M, rail });
+  if (!throwSpray) return;
   let tip = null;
   if (stance.tipBreachM > 0) {
-    const at = offsetRight(replay.x, replay.y, replay.heading, stance.tipSideM);
+    const at = offsetRight(w.x, w.y, w.heading, stance.tipSideM);
     tip = {
       x: at.x, y: at.y,
       side: Math.sign(stance.tipSideM) || 1,
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
-  layTrail(riderTrail, dt, {
-    x: cut.x, y: cut.y, heading: replay.heading, speedMs, ppm,
-    foil: replay.liftM / BOARD_LIFT_M,
-    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
-  });
-  stepSpray(dt, {
-    x: cut.x, y: cut.y,
-    heading: replay.heading,
-    speedMs,
-    foil: Math.min(1, replay.liftM / BOARD_LIFT_M),
-    rollRad: replay.roll,
-    ppm,
+  throwSpray(dt, {
+    x: cut.x, y: cut.y, heading: w.heading, speedMs, ppm,
+    foil: Math.min(1, w.liftM / BOARD_LIFT_M),
+    rollRad: w.roll,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
-    rail: railSpraySource(stance, replay.leanDeg || 0, replay.liftM, replay.x, replay.y, replay.heading)
-      || null,
-    splash: splashSpray(riderSplash),
-    tip: extreme.tip || tip
+    rail,
+    splash: splashSpray(splash),
+    tip: recordedRideSpray(w, cut, stance).tip || tip
   });
+}
+
+// The replay board throws the same sheet. A pause passes dt 0, so the
+// droplets stay in the air where the pause caught them.
+function stepReplaySpray(dt) {
+  const replay = refreshGhostReplaySample();
+  setTextIfChanged(document.getElementById('replayCount'), replay ? countText(ghostPlaybackTimeSec()) : '');
+  if (!replay) return;
+  if (cast) stepCastWater(dt);
+  const stance = foilStance(replay.liftM, replay.roll, replay.rideM, ghostTip());
+  const prop = cast ? cast.on.prop : ghostProp;
+  if (dt > 0) {
+    if (!cast) prop.follow(dt, replay.speedKmh || 0, activeRider.maxSpeed * speedConversion);
+    stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: (replay.speedKmh || 0) / 3.6, stance, pitchRad: (replay.pitchDeg || 0) * Math.PI / 180, prop });
+  }
+  if (!cast) wetRecorded(dt, replay, stance, { trail: riderTrail, splash: riderSplash, throwSpray: stepSpray });
+}
+
+// The boards near the eye throw their spray, the one with the camera all of it. The
+// others share about two boards' worth of drops, however many they are.
+const CAST_SPRAY_M = 60;
+function stepCastWater(dt) {
+  const cam = viewCamera();
+  const top = activeRider.maxSpeed * speedConversion;
+  const near = m => m === cast.on || Math.hypot(m.world.x - cam.eyeX, m.world.y - cam.eyeY, cam.eyeZ) < CAST_SPRAY_M * pixelsPerMeter();
+  const seen = cast.mates.filter(m => m.world && near(m));
+  const share = Math.min(0.6, 2 / Math.max(1, seen.length - 1));
+  for (const m of cast.mates) {
+    const w = m.world;
+    if (!w) continue;
+    m.prop.follow(dt, w.speedKmh || 0, top);
+    if (!seen.includes(m)) m.cloud = null;
+    else {
+      m.cloud ||= createSpray();
+      m.cloud.share = m === cast.on ? 1 : share;
+    }
+    const tip = m.ghost.setup ? wingTip(m.ghost.setup.front) : STANDARD_TIP;
+    wetRecorded(dt, w, foilStance(w.liftM, w.roll, w.rideM, tip), {
+      trail: m.trail, splash: m.splash, throwSpray: m.cloud && ((d, src) => stepCloud(m.cloud, d, src))
+    });
+  }
 }
 
 // The pink ghost throws the rider's sheet, mast, tip, and rail, in its own
@@ -8364,45 +8683,12 @@ function stepGhostSpray(dt) {
     if (ghostSpray.count) clearGhostSpray();
     return;
   }
-  const frame = getGhostPosition(ghostPlaybackTimeSec(), currentGhost);
-  const world = ghostFrameWorld(frame);
+  const world = ghostWorldAt(ghostPlaybackTimeSec(), currentGhost);
   if (!world) return;
-  const ppm = pixelsPerMeter();
-  const stance = foilStance(world.liftM, world.roll, world.rideM, ghostTip());
-  const speedMs = (world.speedKmh || 0) / 3.6;
-  const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
-  const extreme = recordedRideSpray(world, cut, stance);
-  stepSplash(ghostSplash, dt, boardHullDip(stance, world.leanDeg || 0, world.liftM, world.pitchDeg), stance, world.x, world.y, world.heading);
-  let tip = null;
-  if (stance.tipBreachM > 0) {
-    const at = offsetRight(world.x, world.y, world.heading, stance.tipSideM);
-    tip = {
-      x: at.x, y: at.y,
-      side: Math.sign(stance.tipSideM) || 1,
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
-    };
-  }
   const tracing = lapActive || isGhostPreviewPlaying();
   if (tracing) ghostProp.follow(dt, world.speedKmh || 0, activeRider.maxSpeed * speedConversion);
-  layTrail(ghostTrail, tracing ? dt : 0, {
-    x: cut.x, y: cut.y, heading: world.heading, speedMs, ppm,
-    foil: world.liftM / BOARD_LIFT_M,
-    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
-  });
-  stepGhostSprayCloud(tracing ? dt : 0, {
-    x: cut.x, y: cut.y,
-    heading: world.heading,
-    speedMs,
-    foil: Math.min(1, world.liftM / BOARD_LIFT_M),
-    rollRad: world.roll,
-    ppm,
-    chordM: MAST_CHORD_M / 2,
-    mast: mastSheet(stance),
-    rail: railSpraySource(stance, world.leanDeg || 0, world.liftM, world.x, world.y, world.heading)
-      || null,
-    splash: splashSpray(ghostSplash),
-    tip: extreme.tip || tip
-  });
+  wetRecorded(tracing ? dt : 0, world, foilStance(world.liftM, world.roll, world.rideM, ghostTip()),
+    { trail: ghostTrail, splash: ghostSplash, throwSpray: stepGhostSprayCloud });
 }
 
 // Lay spray where the high wing tip is out of the water, and drop it once
@@ -8629,7 +8915,7 @@ const LOCATOR_FULL_PX = 6;
 // last stretch of the ridden line stands in for them, no ring (Antti, 23
 // December 2026).
 const FAR_WAKE_PX = 26;
-function drawFarWake(x, y) {
+function drawFarWake(x, y, trail) {
   const cam = viewCamera();
   const head = project(cam, x, y);
   if (!head) return;
@@ -8643,7 +8929,7 @@ function drawFarWake(x, y) {
   const alpha = ctx.globalAlpha * a;
   let last = head;
   let run = 0;
-  const pts = riderTrail.points;
+  const pts = trail.points;
   for (let i = pts.length - 1; i >= 0 && run < FAR_WAKE_PX; i--) {
     const p = project(cam, pts[i].x, pts[i].y);
     if (!p) break;
@@ -8728,7 +9014,14 @@ function ownCraft(stance, x, y) {
   };
 }
 
-function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0, setup = boardState.setup) {
+function drawCraft(...args) {
+  const craft = layCraft(...args);
+  finishCraft(craft, drawChaseBoards(ctx, viewCamera(), [craft.pose], pixelsPerMeter()));
+}
+
+// `skin` is the colour's picture (boards.js), and the rider's own without. `mate` is
+// one board of several replayed together.
+function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0, setup = boardState.setup, skin = undefined, mate = null) {
   const stance = foilStance(liftM, rollRad, rideM);
   const ppm = pixelsPerMeter();
   const cos = Math.cos(stance.rollRad);
@@ -8747,7 +9040,8 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     waveRoll = own ? 0 : -0.7 * Math.atan(own ? -wingSea.side : wave.in * (c * p.dy - n * p.dx) + wave.across * (n * p.dy + c * p.dx));
     through = !underWater() && surfHides(x, y, wave) ? 0.3 : 1;
   }
-  const mesh = drawChaseBoards(ctx, viewCamera(), [{
+  const wet = underWater();
+  const pose = {
     x,
     y,
     heading,
@@ -8756,17 +9050,26 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     pitch: pitchRad + (own ? Math.atan(wingSea.ahead) : sea.up > 0 ? Math.atan(seaSlope(x, y, heading)) : 0),
     wingSideM: stance.deckSideM - MAST_M * sin,
     wingZM: stance.deckM - MAST_M * cos + off,
-    alpha: (ghost ? 0.72 : 1) * through,
+    alpha: (ghost ? 0.72 : 1) * through * (mate ? mate.world.alpha : 1),
     tilt: waterTilt(x, y, heading),
     ...(own ? ownCraft(stance, x, y) : null),
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
     setup,
-    prop: ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
-    ...(underWater() ? { under: boardUnder(showSpray == null ? !ghost : !!showSpray, x, y) } : null),
-    spray: !underWater() && (showSpray == null ? !ghost : !!showSpray)
-  }], ppm);
+    skin,
+    prop: mate ? mate.prop : ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
+    ...(wet ? { under: boardUnder(mate ? mate === cast.on : showSpray == null ? !ghost : !!showSpray, x, y) } : null),
+    ...(mate ? { cloud: mate.cloud } : null),
+    spray: !wet && (showSpray == null ? !ghost : !!showSpray)
+  };
+  return { pose, stance, off, own, ghost, liftM, rollRad, rideM, trail: mate ? mate.trail : riderTrail };
+}
+
+// What goes over a board once it is drawn: its shadow, and what stands for it from high up.
+function finishCraft({ pose, stance, off, own, ghost, liftM, rollRad, rideM, trail }, mesh) {
+  const { x, y, heading } = pose;
+  const ppm = pixelsPerMeter();
   if (mesh) {
     if (!ghost && !underWater()) {
       const deck = offsetRight(x, y, heading, stance.deckSideM, boardAheadOfMastM());
@@ -8785,7 +9088,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
   }
   if (underWater()) return;
   if (ghost) drawGhostLocator(x, y);
-  else drawFarWake(x, y);
+  else drawFarWake(x, y, trail);
 }
 
 /** True when the wave stands between the eye and a board. */
@@ -8804,6 +9107,44 @@ function surfHides(x, y, wave) {
   return false;
 }
 
+// Under water nobody sees further than this, and every board fills the picture.
+const CAST_TAGS = 6;
+const CAST_SEEN_WET_M = 45;
+
+function drawCast() {
+  syncGhostTimelineUi();
+  if (!ghostReplaySample && !refreshGhostReplaySample()) return;
+  const cam = viewCamera();
+  const wet = underWater();
+  const away = m => Math.hypot(m.world.x - cam.eyeX, m.world.y - cam.eyeY);
+  // Far to near, the one with the camera last.
+  const seen = cast.mates
+    .filter(m => m.world && m.world.alpha > 0.01 && (!wet || m === cast.on || away(m) < CAST_SEEN_WET_M * pixelsPerMeter()))
+    .sort((a, b) => away(b) - away(a));
+  const crafts = seen.map(m => {
+    const w = m.world;
+    return layCraft(w.x, w.y, w.heading, w.liftM, w.roll, false, !!m.cloud, w.rideM, w.pitchRad,
+      m.ghost.setup || STANDARD_SETUP, ghostSkin(m.ghost), m);
+  });
+  if (crafts.length) {
+    const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter());
+    for (const c of crafts) finishCraft(c, mesh);
+  }
+  if (!boardState.showLabel || wet) return;
+  const tags = [];
+  for (const m of seen) {
+    const tag = nameTagAt(m.tag, m.world);
+    if (tag && tag.x < canvas.width && tag.x + tag.w > 0) tags.push({ ...tag, alpha: m.world.alpha, on: m === cast.on });
+  }
+  const base = ctx.globalAlpha;
+  // Only the nearest few, or a full field stacks up to the sky.
+  for (const t of stackTags(tags.slice(-CAST_TAGS), TAG_H + 2)) {
+    ctx.globalAlpha = base * t.alpha;
+    drawNameTag(t.name, t.x, t.y, t.w, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
+  }
+  ctx.globalAlpha = base;
+}
+
 function drawRacer() {
   drawCraft(pos.x, pos.y, heading, shownBoardLiftM, bankAngleDeg * Math.PI / 180, false, !ghostReplay, rideHeightM, boardPitchRad);
 }
@@ -8811,7 +9152,8 @@ function drawRacer() {
 // In replay the solid lap is the board the camera is on, so it paints last.
 function drawBoards() {
   if (ghostReplay) {
-    drawRacer();
+    // Among several riders one's own parked board would pass for another.
+    if (!cast) drawRacer();
     drawGhostFrame();
   } else {
     drawGhostFrame();
@@ -9502,6 +9844,7 @@ function gameLoop(timestamp) {
       drawTrackRacingLines();
       drawTrack();
     }
+    drawBuoysFromBelow();
     perfMark('lines');
     if (!under) drawWake();
     perfMark('wake');
@@ -9708,7 +10051,7 @@ function ghostWhoLabel(ghost) {
 }
 
 function ghostHudLines() {
-  if (!currentGhost || !showGhost) return { title: '', sub: '' };
+  if (!currentGhost || !showGhost || cast) return { title: '', sub: '' };
   const sub = [];
   const t = ghostLapTime(currentGhost);
   if (t > 0) sub.push(formatLapShort(t));
@@ -9745,25 +10088,15 @@ function updateGhostStats() {
 
 function syncReplayUi() {
   const btn = document.getElementById('ghostReplayBtn');
-  const target = ghostReplay ? currentGhost : replayTargetGhost();
-  if (btn) {
-    btn.hidden = !target;
-    btn.disabled = !!lapActive;
-    btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
-    const own = isOwnLapGhost(target) || replaySwapped;
-    const text = keyLabel(ghostReplay
-      ? 'R Back to riding'
-      : own ? 'R Replay my lap' : `R Replay ${ghostWhoLabel(target)}`);
-    setTextIfChanged(btn, text);
-  }
+  btn.hidden = !hasLaps();
+  btn.disabled = !!lapActive;
+  btn.setAttribute('aria-pressed', ghostReplay ? 'true' : 'false');
+  setTextIfChanged(btn, keyLabel(ghostReplay ? 'R Back to riding' : 'R Replay \u25BE'));
   const badge = document.getElementById('replayBadge');
-  if (badge) {
-    badge.hidden = !ghostReplay;
-    if (ghostReplay) {
-      const own = replaySwapped || isOwnLapGhost(currentGhost);
-      setTextIfChanged(document.getElementById('replayBadgeWho'),
-        own ? 'your lap' : ghostWhoLabel(currentGhost));
-    }
+  badge.hidden = !ghostReplay;
+  if (ghostReplay) {
+    setTextIfChanged(document.getElementById('replayBadgeWho'), cast ? `${cast.mates.length} laps`
+      : isOwnLapGhost(currentGhost) || currentGhost.own ? 'your lap' : ghostWhoLabel(currentGhost));
   }
 }
 
@@ -9879,7 +10212,7 @@ function hudIsBusy() {
   const body = document.body;
   return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
     !!camFlight || boardSetup.open || chromeMenuOpen() ||
-    !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
+    !!document.getElementById('ghostCustomize')?.classList.contains('open') || !!replayMenu ||
     document.getElementById('cameraPanel')?.hidden === false ||
     document.getElementById('swellPanel')?.hidden === false;
 }
@@ -10615,7 +10948,7 @@ function updateRideHeightGauge(replay) {
   if (!tick) return;
   let ghostH = null;
   if (!replay && lapActive && showGhost && currentGhost?.frames?.length) {
-    const g = ghostFrameWorld(getGhostPosition(ghostPlaybackTimeSec(), currentGhost));
+    const g = ghostWorldAt(ghostPlaybackTimeSec(), currentGhost);
     const ppm = pixelsPerMeter();
     if (g && (g.liftM || 0) >= BOARD_LIFT_M * 0.98
       && Math.hypot(g.x - pos.x, g.y - pos.y) / ppm < RIDE_GAUGE_GHOST_M) ghostH = g.rideM;
@@ -10654,10 +10987,13 @@ export function pauseGame() {
 
 export function resumeGame() {
     gamePaused = false;
+    padHeldOver = true;
     lastTimestamp = performance.now();  // Prevent time jump
 }
 
-const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup });
+const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay,
+  replayBlocked: () => (lapActive ? 'Finish the lap first.' : atlas.open || camFlight ? 'Fly back to the course first.' : '')
+});
 
 // --- The board setup (boardSetup.js) ---
 function pickBoard(id) {

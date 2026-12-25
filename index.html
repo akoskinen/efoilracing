@@ -621,7 +621,28 @@
 	}
 	#ghostCustomize.open { display: flex; }
 	#ghostChoices { display: flex; flex-direction: column; align-items: flex-start; }
-	#ghostChoices .ghostChoice {
+	#replayMenu, #replayList {
+	  display: none;
+	  flex-direction: column;
+	  align-items: flex-start;
+	  margin: 2px 0 4px 2px;
+	  padding: 0 0 0 9px;
+	  border-left: 1px solid rgba(255, 255, 255, 0.25);
+	}
+	#replayMenu.open, #replayList:not([hidden]) { display: flex; }
+	#replayList {
+	  margin-top: 8px;
+	  max-height: min(300px, 45vh);
+	  overflow-y: auto;
+	  overscroll-behavior: contain;
+	  scrollbar-width: none;
+	  pointer-events: auto;
+	}
+	#replayList .ghostChoice { flex: none; touch-action: pan-y; }
+	#replayList .ghostChoice.watched { color: #fff; font-weight: 600; }
+	#replayMenu .ghostChoice.at { color: #fff; font-weight: 600; }
+	body.replay-cast #lapList { display: none; }
+	.ghostChoice {
 	  position: relative;
 	  padding: 4px 0;
 	  margin: 0;
@@ -636,20 +657,20 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: rgba(127, 212, 255, 0.25);
 	}
-	#ghostChoices .ghostChoice::after {
+	.ghostChoice::after {
 	  content: '';
 	  position: absolute;
 	  inset: -4px -8px;
 	}
-	#ghostChoices .ghostChoice:hover { text-decoration: underline; }
-	#ghostChoices .ghostChoice.on { color: #fff; font-weight: 600; }
-	#ghostChoices .ghostChoice.on::before { content: '\2713\00a0'; }
-	#ghostChoices .ghostChoice:disabled {
+	.ghostChoice:hover { text-decoration: underline; }
+	.ghostChoice.on { color: #fff; font-weight: 600; }
+	.ghostChoice.on::before { content: '\2713\00a0'; }
+	.ghostChoice:disabled {
 	  color: rgba(255, 255, 255, 0.4);
 	  cursor: default;
 	  text-decoration: none;
 	}
-	#ghostChoices .ghostChoice .ghostTime { opacity: 0.7; }
+	.ghostChoice .ghostTime { opacity: 0.7; }
 	.ghostFileRow { display: flex; align-items: baseline; gap: 5px; }
 	.ghostSep { color: rgba(255, 255, 255, 0.45); }
 	#lapList {
@@ -802,6 +823,20 @@
 	  border-radius: 50%;
 	  background: #fff;
 	  box-shadow: 0 1px 2px #000;
+	  pointer-events: none;
+	}
+	/* 3, 2, 1 before a race replay. */
+	#replayCount {
+	  position: absolute;
+	  left: 0;
+	  right: 0;
+	  top: 30%;
+	  z-index: 7;
+	  text-align: center;
+	  color: #fff;
+	  font: 300 clamp(72px, 14vmin, 120px)/1 system-ui, -apple-system, Helvetica, sans-serif;
+	  font-variant-numeric: tabular-nums;
+	  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.45);
 	  pointer-events: none;
 	}
 	#replayBadge {
@@ -1022,8 +1057,10 @@
 	body.atlas-open #lapHistory,
 	body.atlas-open #ghostHud,
 	body.atlas-open #lapList,
+	body.atlas-open #replayList,
 	body.atlas-open #ghostTimeline,
 	body.atlas-open #replayBadge,
+	body.atlas-open #replayCount,
 	body.atlas-open #zoomBtn,
 	body.atlas-open #waveNow,
 	body.atlas-open #brandMark {
@@ -1307,6 +1344,8 @@
 	  height: 52px;
 	}
 	body.phone #rhValue { left: auto; right: 16px; }
+	/* Off the ride the Menu button is there, so the gauge goes under it. */
+	body.phone:not(.hud-riding) #rideHeightGauge { top: calc(var(--top) + 96px); }
 	body.phone #brandMark {
 	  top: var(--top);
 	  height: 58px;
@@ -1318,8 +1357,8 @@
 	body.phone.hud-riding #waveNow { transform: translate(-50%, -90px); }
 	body.phone #rideChrome { left: var(--left); top: calc(var(--top) + 56px); }
 	body.phone #rideChrome #ghostHud .hudLink { padding: 9px 0; font-size: 14px; }
-	body.phone #ghostChoices .ghostChoice { padding: 9px 0; font-size: 14px; }
-	body.phone #lapList { max-height: min(200px, 30vh); }
+	body.phone .ghostChoice { padding: 9px 0; font-size: 14px; }
+	body.phone #lapList, body.phone #replayList { max-height: min(200px, 30vh); }
 	/* pinViewChrome() writes top and right on the element. */
 	body.phone #viewChrome {
 	  top: calc(var(--top) + 46px) !important;
@@ -1381,6 +1420,7 @@
 	  }
 	  body.phone #viewChrome.menu-open .chromeGroup:not([hidden]) { display: block; }
 	  body.phone #lapList { max-height: 84px; }
+	  body.phone #replayList { max-height: 40vh; }
 	}
   </style>
 </head>
@@ -1461,8 +1501,10 @@
 	    </div>
 	    <input type="file" id="importGhostFile" accept=".json,.csv,.gpx,application/json,text/csv,application/gpx+xml" style="position: absolute; opacity: 0; width: 1px; height: 1px;">
 	  </div>
-	  <button type="button" class="hudLink" id="ghostReplayBtn" aria-pressed="false">R Replay my lap</button>
+	  <button type="button" class="hudLink" id="ghostReplayBtn" aria-pressed="false" aria-expanded="false" aria-controls="replayMenu">R Replay &#9662;</button>
+	  <div id="replayMenu" role="menu" aria-label="What to replay"></div>
 	</div>
+	<div id="replayList" hidden></div>
 	<div id="lapList" hidden></div>
   </div>
   <div id="ghostTimeline">
@@ -1476,6 +1518,7 @@
 	  <span id="ghostTimelineDur">00:00.00</span>
 	</div>
   </div>
+  <div id="replayCount" aria-live="assertive"></div>
   <button type="button" id="replayBadge" hidden aria-label="Leave the replay and ride (R)"><i aria-hidden="true"></i><b>Replay</b><span id="replayBadgeWho"></span><span class="dim">R to ride</span></button>
   <div id="touchControls" aria-hidden="true">
 	<svg class="ll" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
