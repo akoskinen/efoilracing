@@ -282,7 +282,7 @@ Branch `cursor/swell-sets`, 24 December 2026. Details are in the roadmap under "
 
 Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed muted. Details are in the roadmap under "Milestone: the speed lens".
 
-- In chase the lens is the usual one up to 35 km/h and opens smoothly to its widest at 60 (`SPEED_LENS` in `chaseCam.js`). The camera moves in as it opens, so the board stays as big. Race zoom and the overviews keep the usual lens, and a first-person eye stays put while its lens opens.
+- In chase the lens is the usual one up to 28 km/h and opens smoothly to its widest at 48, the standard setup's top speed (`SPEED_LENS` in `chaseCam.js`). It was 35 to 60 until 26 December 2026. With the pro boards gone nobody rode that fast, it opened half way, and the ride felt slow to Antti. **If the top speed changes, move the lens with it**; a test checks that. The camera moves in as it opens, so the board stays as big. Race zoom and the overviews keep the usual lens, and a first-person eye stays put while its lens opens.
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
 

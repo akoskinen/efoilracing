@@ -115,13 +115,16 @@ export function focalLength(viewH, viewW = Infinity) {
  * `fromKmh`, a wider one from `fullKmh`. Water near the edges then streams past
  * faster. The camera moves in as it opens (the lens to the power `dolly`), so
  * the board stays as big. Over 1 because the follow lag lets the camera fall
- * back with speed, 24 m behind at 60 km/h, which slows the picture again. The
+ * back with speed, by 4 m at 48 km/h, which slows the picture again. It is
+ * full open at the standard setup's top speed. It used to be at 60, which only
+ * the old pro boards came near, so with them gone it opened half way and the
+ * ride looked slow (Antti, 26 December 2026). Move it with the top speed. The
  * longer side of the screen never sees more than `widestDeg`, past which
  * things stretch at the edges.
  */
-export const SPEED_LENS = Object.freeze({ fromKmh: 35, fullKmh: 60, wide: 0.78, dolly: 1.2, widestDeg: 106 });
+export const SPEED_LENS = Object.freeze({ fromKmh: 28, fullKmh: 48, wide: 0.72, dolly: 1.5, widestDeg: 106 });
 
-/** 0 up to 35 km/h, 1 from 60, easing in and out between them. */
+/** 0 up to `fromKmh`, 1 from `fullKmh`, easing in and out between them. */
 export function speedLens(kmh) {
   const { fromKmh, fullKmh } = SPEED_LENS;
   const t = Math.min(1, Math.max(0, (kmh - fromKmh) / (fullKmh - fromKmh))) || 0;
