@@ -23,8 +23,8 @@ export const MOTOR_TUNING = {
   highHz: 820,
   whistle: 0.26,    // how much of the octave above comes in with the revs
   body: 0.24,       // and of the octave below
-  grain: 0.16,      // how unevenly the tone runs, as a share of its loudness
-  whirr: 0.13,      // the breath of gears and bearings round it
+  grain: 0.12,      // how unevenly the tone runs, as a share of its loudness
+  whirr: 0.14,      // the low rumble of shaft and bearings under it
   level: 0.026,
   nearM: 4          // full loudness this close; it dies off fast with distance
 };
@@ -59,9 +59,12 @@ export function motorVoice({ revs, effort }, { wind = 0, distanceM = 0 } = {}, t
   };
 }
 
-const GRAIN_HZ = 45;
-const GRAIN_LIFT = 26;      // so little of the noise is that slow
-const WHIRR_TIMES = 1.8;
+const GRAIN_HZ = 32;
+const GRAIN_LIFT = 23;      // so little of the noise is that slow
+// Under the tone, and nothing left of it above: up there it rustles like paper
+// (Antti, 26 December 2026).
+const WHIRR_TIMES = 0.42;
+const WHIRR_TOP = 0.8;
 const noises = new WeakMap();
 /** Three seconds of plain noise that loops, one for each AudioContext. */
 function noiseOf(ctx) {
@@ -107,7 +110,7 @@ export function createMotorSound(ctx, out, tune = MOTOR_TUNING) {
   drift.start();
 
   // The grain: noise too slow to hear by itself makes the tone uneven. The whirr:
-  // noise around and above the tone, following it, that swells a little with
+  // low noise under the tone, following it, that swells a little with
   // every turn of the shaft (a tenth of the tone: 82 a second flat out).
   const noise = ctx.createBufferSource();
   noise.buffer = noiseOf(ctx);
@@ -119,14 +122,21 @@ export function createMotorSound(ctx, out, tune = MOTOR_TUNING) {
     f.Q.value = q;
     return f;
   };
+  const below = hz => {
+    const f = ctx.createBiquadFilter();
+    f.type = 'lowpass';
+    f.frequency.value = hz;
+    return f;
+  };
   const gain = value => { const g = ctx.createGain(); g.gain.value = value; return g; };
-  noise.connect(band(GRAIN_HZ, 0.6)).connect(gain(tune.grain * GRAIN_LIFT)).connect(voice.gain);
+  noise.connect(band(GRAIN_HZ, 0.6)).connect(below(GRAIN_HZ * 1.6)).connect(below(GRAIN_HZ * 2)).connect(gain(tune.grain * GRAIN_LIFT)).connect(voice.gain);
   const round = band(tune.lowHz * WHIRR_TIMES, 0.8);
+  const top = below(tune.lowHz * WHIRR_TOP);
   const turning = gain(1);
   const shaft = ctx.createOscillator();
   shaft.frequency.value = tune.lowHz / 10;
   shaft.connect(gain(0.35)).connect(turning.gain);
-  noise.connect(round).connect(turning).connect(gain(tune.whirr * 4)).connect(master);
+  noise.connect(round).connect(top).connect(turning).connect(gain(tune.whirr * 4)).connect(master);
   noise.start();
   shaft.start();
   let lastHz = 0;
@@ -136,6 +146,7 @@ export function createMotorSound(ctx, out, tune = MOTOR_TUNING) {
       if (Math.abs(hz - lastHz) > 0.2) {
         for (const t of tones) t.osc.frequency.setTargetAtTime(hz * t.times, at, 0.06);
         round.frequency.setTargetAtTime(hz * WHIRR_TIMES, at, 0.06);
+        top.frequency.setTargetAtTime(hz * WHIRR_TOP, at, 0.06);
         shaft.frequency.setTargetAtTime(hz / 10, at, 0.06);
         const high = clamp01((hz - tune.lowHz) / (tune.highHz - tune.lowHz));
         whistle.gain.setTargetAtTime(tune.whistle * high * high, at, 0.1);
