@@ -23,8 +23,8 @@ export const MOTOR_TUNING = {
   highHz: 820,
   whistle: 0.26,    // how much of the octave above comes in with the revs
   body: 0.24,       // and of the octave below
-  grain: 0.12,      // how unevenly the tone runs, as a share of its loudness
-  whirr: 0.14,      // the low rumble of shaft and bearings under it
+  grain: 0.08,      // how unevenly the tone runs, as a share of its loudness
+  whirr: 0.09,      // the low rumble of shaft and bearings under it
   level: 0.026,
   nearM: 4          // full loudness this close; it dies off fast with distance
 };
