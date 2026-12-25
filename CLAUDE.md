@@ -16,7 +16,7 @@ Open http://127.0.0.1:8081/. There is no build step. The pages start through `bo
 
 On 16 December 2026 Antti published the next stack to `main`: shared tracks, one leaderboard per layout, the minimal ride HUD, the wake changes, the wave simulation, leaderboard columns, the rail-to-rail turn, pad saves, and the commentary studio. He checked them in Safari and called them great. The branches they came on (`cursor/wake-start`, `cursor/wave-sim`, `cursor/leaderboard-columns`, `cursor/commentary-studio` and the ones under them) are history now.
 
-On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. Then `cursor/swell-sets` (the Swell slider, sets, the wave's live height) and `cursor/speed-lens` (the lens that opens with speed). The sections below still say what he has not checked on the iPhone or with a pad.
+On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cursor/nazare`: real water, the phone layout, Menton, the foil's V wake and motor, swell, breaking waves at Peniche, jumps and wipeouts, one true scale, the sound of the sea, and Nazaré. Those branches are history now. The same day he published `cursor/start-place`: the World Map on a first visit, the last place after that, and the start behind the break. Then `cursor/swell-sets` (the Swell slider, sets, the wave's live height) and `cursor/speed-lens` (a lens that opened with speed, fixed wide since 26 December). The sections below still say what he has not checked on the iPhone or with a pad.
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
@@ -278,11 +278,11 @@ Branch `cursor/swell-sets`, 24 December 2026. Details are in the roadmap under "
 - A new height settles the water first, then swaps it, and puts the rider back behind the break.
 - More swell must never mean lower water anywhere: `shoreShare` in `swell.js`.
 
-## Just landed: the lens opens with speed (waiting for Antti's check in Safari, on the iPhone and with the pad)
+## Just landed: the wide chase lens (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
 Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed muted. Details are in the roadmap under "Milestone: the speed lens".
 
-- In chase the lens is the usual one up to 28 km/h and opens smoothly to its widest at 48, the standard setup's top speed (`SPEED_LENS` in `chaseCam.js`). It was 35 to 60 until 26 December 2026. With the pro boards gone nobody rode that fast, it opened half way, and the ride felt slow to Antti. **If the top speed changes, move the lens with it**; a test checks that. The camera moves in as it opens, so the board stays as big. Race zoom and the overviews keep the usual lens, and a first-person eye stays put while its lens opens.
+- Chase has one wide lens at every speed since 26 December 2026 (`CHASE_LENS` in `chaseCam.js`), and the camera is close to the board from a standstill (`CHASE_DEFAULTS`). Antti: the feeling of speed has to be there always. Do not bring back a lens that goes by speed, or the old start from 80 m up. Race zoom and the overviews keep the usual lens.
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
 

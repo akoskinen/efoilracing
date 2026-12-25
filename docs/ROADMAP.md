@@ -256,6 +256,15 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 
+**Since 26 December 2026 the lens is wide all the time.** Antti liked it as it was at top speed and wanted the feeling of speed from the start.
+
+- `CHASE_LENS`: 0.72 of the usual lens in chase, at every speed. `wantLens` in `engine.js` closes it only for race zoom, the overviews and the way up to the globe.
+- The start on a desktop was seen from 80 m up and 90 m behind, closing in until 45 km/h, which was the other half of the slow start. `CHASE_DEFAULTS` starts at 10 m and 19 m now, and stands closer still with the wide lens (about 6 and 12). A V camera saved with the old far view follows (`CHASE_FAR`). The phone and the surf spots had their own low start already.
+- At 25 km/h the water crosses the lower part of the picture more than five times as fast as before.
+- The flight along the racing line before a ride stays higher (`CHASE_TOUR`), or the course would rush by.
+
+What follows is how it was for the two days before.
+
 The sense of speed was muted at high speed. Two reasons: the lens was fixed, and the follow lag lets the camera fall back with speed, from 15 m behind the board to 24 m at 60 km/h, which slows the water in the picture again.
 
 - **The lens.** `speedLens(kmh)` goes from 0 at 35 km/h to 1 at 60, easing in and out, and follows about 0.6 s behind (`LENS_TAU`). `lensAt` turns it into a focal length: 0.78 of the usual one when fully open, 58° to 71° from top to bottom on a desktop. The longer side of the screen never sees more than 106°, past which things stretch at the edges, so a phone held sideways opens less.

@@ -16,12 +16,15 @@ export const CHASE_PITCH = 56 * Math.PI / 180;
  * is the tilt below the horizon. The defaults are the framing the chase
  * view always had: a high wide look when slow, 15 m back when fast.
  */
+/** The slow camera until 26 December 2026. From so high up every start looked slow (Antti). */
+export const CHASE_FAR = Object.freeze({ slowHeightM: 80, slowBehindM: 90, slowLookDownDeg: 34 });
+
 export const CHASE_DEFAULTS = Object.freeze({
   slowKmh: 10,
   fastKmh: 45,
-  slowHeightM: 80,
-  slowBehindM: 90,
-  slowLookDownDeg: 34,
+  slowHeightM: 10,
+  slowBehindM: 19,
+  slowLookDownDeg: 19,
   fastHeightM: 8.4,
   fastBehindM: 15,
   fastLookDownDeg: 17
@@ -47,6 +50,9 @@ export const CHASE_PHONE = Object.freeze({
  * watching them stand up is what the rider waits there for.
  */
 export const CHASE_SURF = Object.freeze({ slowHeightM: 7, slowBehindM: 19, slowLookDownDeg: 9 });
+
+/** Along the racing line before a ride: high enough that the course doesn't rush by. */
+export const CHASE_TOUR = Object.freeze({ slowHeightM: 40, slowBehindM: 50, slowLookDownDeg: 32 });
 
 /** The settings to use at a surf spot. A rider's own slow camera stays. */
 export function surfChase(settings, start = CHASE_DEFAULTS) {
@@ -111,33 +117,22 @@ export function focalLength(viewH, viewW = Infinity) {
 }
 
 /**
- * The lens opens up with speed (Antti, 24 December 2026): the usual one up to
- * `fromKmh`, a wider one from `fullKmh`. Water near the edges then streams past
- * faster. The camera moves in as it opens (the lens to the power `dolly`), so
- * the board stays as big. Over 1 because the follow lag lets the camera fall
- * back with speed, by 4 m at 48 km/h, which slows the picture again. It is
- * full open at the standard setup's top speed. It used to be at 60, which only
- * the old pro boards came near, so with them gone it opened half way and the
- * ride looked slow (Antti, 26 December 2026). Move it with the top speed. The
- * longer side of the screen never sees more than `widestDeg`, past which
- * things stretch at the edges.
+ * Chase has a wide lens, the same at every speed (Antti, 26 December 2026), so
+ * the water near the edges always streams past. It opened with the speed for two
+ * days, and looked slow until it was open. `wide` is against the usual lens, and
+ * the camera stands closer by that to the power `dolly`, so the board stays as
+ * big. The longer side of the screen never sees more than `widestDeg`, past
+ * which things stretch at the edges.
  */
-export const SPEED_LENS = Object.freeze({ fromKmh: 28, fullKmh: 48, wide: 0.72, dolly: 1.5, widestDeg: 106 });
+export const CHASE_LENS = Object.freeze({ wide: 0.72, dolly: 1.5, widestDeg: 106 });
 
-/** 0 up to `fromKmh`, 1 from `fullKmh`, easing in and out between them. */
-export function speedLens(kmh) {
-  const { fromKmh, fullKmh } = SPEED_LENS;
-  const t = Math.min(1, Math.max(0, (kmh - fromKmh) / (fullKmh - fromKmh))) || 0;
-  return t * t * (3 - 2 * t);
-}
-
-/** The lens in screen px, opened by `open` (0 the usual one, 1 the fast one). */
+/** The lens in screen px, opened by `open` (0 the usual one, 1 chase's). */
 export function lensAt(viewH, viewW, open = 0) {
   const f = focalLength(viewH, viewW);
   if (!(open > 0)) return f;
   const long = Math.max(viewH, Number.isFinite(viewW) ? viewW : 0);
-  const least = Math.min(f, long / 2 / Math.tan(SPEED_LENS.widestDeg * Math.PI / 360));
-  return Math.max(least, f * (1 - (1 - SPEED_LENS.wide) * open));
+  const least = Math.min(f, long / 2 / Math.tan(CHASE_LENS.widestDeg * Math.PI / 360));
+  return Math.max(least, f * (1 - (1 - CHASE_LENS.wide) * open));
 }
 
 export function angleDelta(from, to) {
@@ -213,7 +208,7 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wid
   const t = chaseSpeedBlend(kmh, settings);
   const mix = (a, b) => a + (b - a) * t;
   const setBehindM = mix(settings.slowBehindM, settings.fastBehindM);
-  const near = 1 + (Math.pow(wide, SPEED_LENS.dolly) - 1) * Math.min(1, setBehindM / 15) ** 2;
+  const near = 1 + (Math.pow(wide, CHASE_LENS.dolly) - 1) * Math.min(1, setBehindM / 15) ** 2;
   const heightM = mix(settings.slowHeightM, settings.fastHeightM) * near;
   const behindM = setBehindM * near;
   const lookDown = mix(settings.slowLookDownDeg, settings.fastLookDownDeg);

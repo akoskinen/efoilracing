@@ -1,20 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, SPEED_LENS, chaseFraming, focalLength, lensAt, makeCamera, projectHeight, speedLens
+  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LENS, chaseFraming, focalLength, lensAt, makeCamera, projectHeight
 } from './chaseCam.js';
-import { STANDARD_TUNE } from './riders.js';
 
-test('the lens is full open at the top speed one really rides, and opens evenly to it', () => {
-  const { fromKmh, fullKmh } = SPEED_LENS;
-  for (const kmh of [0, 20, fromKmh, NaN]) assert.equal(speedLens(kmh), 0);
-  assert.equal(speedLens(STANDARD_TUNE.topKmh), 1);
-  assert.equal(speedLens(90), 1);
-  let last = 0;
-  for (let kmh = fromKmh + 1; kmh <= fullKmh; kmh++) {
-    const k = speedLens(kmh);
-    assert.ok(k > last && k - last < 0.08, `${kmh} km/h: ${last} to ${k}`);
-    last = k;
+test('the camera is close to the board from the start', () => {
+  const at = kmh => {
+    const wide = lensAt(820, 1440, 1) / focalLength(820, 1440);
+    const p = chaseFraming(kmh, 1, CHASE_DEFAULTS, 0, wide);
+    return { up: p.distance * Math.cos(p.pitch), behind: p.behindM };
+  };
+  for (const kmh of [0, 15, 30, 48]) {
+    assert.ok(at(kmh).up < 8 && at(kmh).behind < 14, `${kmh} km/h: ${JSON.stringify(at(kmh))}`);
   }
 });
 
@@ -24,7 +21,7 @@ test('an open lens is wider, and never past the widest view', () => {
     const f = lensAt(h, w, 1);
     assert.ok(f < focalLength(h, w));
     const deg = 2 * Math.atan(Math.max(h, w) / 2 / f) * 180 / Math.PI;
-    assert.ok(deg <= SPEED_LENS.widestDeg + 1e-6, `${w}x${h}: ${deg}`);
+    assert.ok(deg <= CHASE_LENS.widestDeg + 1e-6, `${w}x${h}: ${deg}`);
   }
   // Wider than that already: it stays as it is.
   assert.equal(lensAt(400, 1600, 1), focalLength(400, 1600));

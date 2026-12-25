@@ -22,8 +22,8 @@ import { cleanSetup, partAfter, partById, glideDecel, setupFrom, setupRide, STAN
 import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
-  easeAngle, angleDelta, isFlatView, focalLength, lensAt, speedLens, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
+  easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
+  CHASE_DEFAULTS, CHASE_FAR, CHASE_PHONE, CHASE_TOUR, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
@@ -2849,13 +2849,10 @@ function riderLatLng() {
 
 /** Where a flight down ends: the chase pose, as metres per screen pixel. */
 function chaseEndMpp(select, key) {
-  const f = lensPx();
-  if (!select) {
-    const ppm = pixelsPerMeter();
-    return currentChasePose().distance / (f * ppm);
-  }
+  if (!select) return currentChasePose().distance / (lensPx() * pixelsPerMeter());
   // A new course starts at rest with the board on the water.
-  return chaseFraming(0, 1, chaseFor(!!trackSurfSpot(trackConfigs[key])), 0).distance / f;
+  const f = lensAt(canvas.height || 1, canvas.width, LENS_WISH);
+  return chaseFraming(0, 1, chaseFor(!!trackSurfSpot(trackConfigs[key])), 0, f / focalLength(canvas.height || 1, canvas.width)).distance / f;
 }
 
 /** Fly the globe down to `look` and on into chase. `select` loads `key` at the seam. */
@@ -5640,7 +5637,10 @@ let chaseSettings = loadChaseSettings();
 
 function loadChaseSettings() {
   try {
-    return clampChaseSettings(JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null'), CHASE_START);
+    const saved = JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null');
+    // The panel saves every slider. One nobody moved off the old far view follows the new start.
+    if (saved && Object.keys(CHASE_FAR).every(k => saved[k] === CHASE_FAR[k])) for (const k in CHASE_FAR) delete saved[k];
+    return clampChaseSettings(saved, CHASE_START);
   } catch {
     return clampChaseSettings(null, CHASE_START);
   }
@@ -5664,9 +5664,9 @@ function chaseFor(surfSpot) {
   return surfSpot && !ON_PHONE ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
 }
 
-// The lens opens with speed in chase (SPEED_LENS in chaseCam.js). Everything
-// that asks for the focal length gets this one. `?lens=0` keeps the usual lens
-// and `?lens=2` opens it twice as far, for comparison.
+// Chase has a wide lens (CHASE_LENS in chaseCam.js), the overviews the usual one.
+// Everything that asks for the focal length gets the one of the moment. `?lens=0`
+// keeps the usual lens and `?lens=2` opens it twice as far, for comparison.
 const LENS_TAU = 0.6;
 const LENS_WISH = Math.max(0, Math.min(2, Number(new URLSearchParams(location.search).get('lens') ?? 1) || 0));
 let lensOpen = 0;
@@ -5677,8 +5677,7 @@ function lensPx() {
 
 /** How open the lens should be. Only chase has it, not the overviews or a flight up to the globe. */
 function wantLens() {
-  if (!isChaseZoom() || camFlight?.dir === 'up') return 0;
-  return LENS_WISH * speedLens(ghostReplaySample ? ghostReplaySample.speedKmh : rideKmh());
+  return isChaseZoom() && camFlight?.dir !== 'up' ? LENS_WISH : 0;
 }
 
 function stepLens(dt) {
@@ -5686,14 +5685,14 @@ function stepLens(dt) {
   if (lensOpen < 1e-3) lensOpen = 0;
 }
 
-function currentChasePose() {
+function currentChasePose(tour = false) {
   const replay = ghostReplaySample;
   const kmh = replay ? replay.speedKmh : rideKmh();
   const liftM = replay ? replay.liftM : shownBoardLiftM;
   return chaseFraming(
     kmh,
     pixelsPerMeter(),
-    padChase ? padChaseSettings() : chaseFor(atSurfSpot),
+    padChase ? padChaseSettings() : tour && !ON_PHONE ? { ...chaseSettings, ...CHASE_TOUR } : chaseFor(atSurfSpot),
     liftM,
     lensPx() / focalLength(canvas.height || 1, canvas.width)
   );
@@ -5905,7 +5904,7 @@ function updateFollowCamera(dt) {
   let tx;
   let ty;
   let tau = isOverviewZoom() ? OVERVIEW_CENTER_TAU : FOLLOW_TAU;
-  const pose = surfPose(currentChasePose());
+  const pose = surfPose(currentChasePose(!!focus));
   const chasing = isChaseZoom();
   const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
   const targetPitch = chasing ? pose.pitch : 0;
