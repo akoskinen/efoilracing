@@ -2,7 +2,8 @@
 // foilSetup.js — the wings and propellers a board can have, and what each does to the ride.
 //
 // The standard setup is Antti's race setup: 105 Havoc, 33 Carve and the fixed
-// propeller. It rides exactly as every board did before there was a choice.
+// propeller. It rides as every board did before there was a choice, but for its
+// glide without power, which Antti gave (`glideDecel`).
 // The others are set against it. Their numbers are estimates (26 December
 // 2026) from the wings' size and shape: the drag of each at 48 km/h, the lift
 // it has at take-off, and for pitch the back wing's area times how far back it
@@ -17,7 +18,7 @@ import { RIDE_TUNING } from './rideHeight.js';
  * `top` km/h and `arc` metres are added to the standard's, `accel` and `roll` (how
  * quickly it leans) are times it, `lift` is added to the speed it flies from.
  * `steady` is how calmly it holds its height and pitch, 1 as the standard, and
- * `drag` how hard it slows the board without power.
+ * `drag` how hard it slows the board, against the standard's.
  */
 export const FRONT_WINGS = [
   { id: 'havoc105', name: '105 Havoc', note: 'race, all round', top: 0, accel: 1, arc: 0, roll: 1, lift: 0, steady: 1, drag: 1 },
@@ -35,10 +36,14 @@ export const BACK_WINGS = [
   { id: 'surf38', name: '38 Surf V2', note: 'steadiest, more drag', top: -0.6, arc: 2, lift: -0.5, steady: 1.25, calm: 0.4 }
 ];
 
-/** The folding one closes without power, and then hardly holds the board back. */
+/**
+ * The folding one closes without power, and then hardly holds the board back.
+ * `brake` is how hard the other one does, in m/s². `drag` is for a wave, where
+ * the board rides with the motor off (engine.js).
+ */
 export const PROPELLERS = [
-  { id: 'fixed', name: 'Fixed', note: 'race, more push', top: 0, accel: 1, drag: 1 },
-  { id: 'folding', name: 'Folding', note: 'closes to glide', top: -0.8, accel: 0.94, drag: 0.7 }
+  { id: 'fixed', name: 'Fixed', note: 'race, more push', top: 0, accel: 1, drag: 1, brake: 1.331 },
+  { id: 'folding', name: 'Folding', note: 'closes to glide', top: -0.8, accel: 0.94, drag: 0.7, brake: 0 }
 ];
 
 export const STANDARD_SETUP = { front: 'havoc105', back: 'carve33', prop: 'fixed' };
@@ -98,6 +103,8 @@ export function setupRide(setup) {
     liftKmh: BOARD_LIFT_KMH + front.lift + back.lift,
     steady,
     coast: front.drag * prop.drag,
+    wingDrag: front.drag,
+    brake: prop.brake,
     height: {
       ...RIDE_TUNING,
       wobbleAmpM: RIDE_TUNING.wobbleAmpM * lively,
@@ -108,15 +115,41 @@ export function setupRide(setup) {
   };
 }
 
+/**
+ * How hard the board slows without power, in m/s², at `ms` metres a second. `foil`
+ * is 1 in the air and 0 on the water. Antti (26 December 2026): from 30 km/h the
+ * folding propeller lets it glide some 50 m, the fixed one some 14. Read as the
+ * way until the board comes down on the water.
+ */
+export function glideDecel(ms, foil, { wingDrag, brake }) {
+  const hull = 0.35 + 0.09 * ms * ms;
+  const wing = (0.298 + 0.0054 * ms * ms) * wingDrag;
+  return (1 - foil) * hull + foil * wing + brake * Math.min(1, ms / 3);
+}
+
+export const GLIDE_FROM_KMH = 30;
+/** How far it flies on from there with the power off, in metres. */
+export function glideM(ride) {
+  const DT = 0.01;
+  let ms = GLIDE_FROM_KMH / 3.6;
+  let m = 0;
+  while (ms * 3.6 > ride.liftKmh) {
+    m += ms * DT;
+    ms -= glideDecel(ms, 1, ride) * DT;
+  }
+  return m;
+}
+
 const share = (v, none, full) => Math.max(0.04, Math.min(1, (v - none) / (full - none)));
 
-/** "How it rides": five lines, each with its number and how full its bar is. */
+/** "How it rides": six lines, each with its number and how full its bar is. */
 export function rideBars(setup) {
   const r = setupRide(setup);
   const t = r.tune;
   return [
     { name: 'Top speed', value: `${t.topKmh.toFixed(1).replace('.0', '')} km/h`, share: share(t.topKmh, 44, 52) },
     { name: 'Acceleration', value: `${t.accelKmhS.toFixed(1)} km/h/s`, share: share(t.accelKmhS, 2.7, 3.7) },
+    { name: `Glide from ${GLIDE_FROM_KMH} km/h`, value: `${Math.round(glideM(r))} m`, share: share(glideM(r), 0, 70) },
     { name: 'Turning', value: `${t.arc60} m`, share: share(t.arc60, 92, 56) },
     { name: 'Steady pitch', value: '', share: share(r.steady, 0.5, 1.45) },
     { name: 'Lift at low speed', value: `${r.liftKmh} km/h`, share: share(r.liftKmh, 21, 12) }

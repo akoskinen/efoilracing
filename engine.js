@@ -18,7 +18,7 @@ import {
 } from "./riders.js";
 import { colourAfter, colourById, loadBoardState, saveBoardState } from "./boards.js";
 import { createBoardSetup } from "./boardSetup.js";
-import { cleanSetup, partAfter, partById, setupFrom, setupRide, STANDARD_SETUP } from "./foilSetup.js";
+import { cleanSetup, partAfter, partById, glideDecel, setupFrom, setupRide, STANDARD_SETUP } from "./foilSetup.js";
 import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
@@ -5335,7 +5335,7 @@ const boardState = loadBoardState();
 const standardRider = riderDynamics(STANDARD_TUNE);
 const activeRider = { ...standardRider };
 const STANDARD_TIP = wingTip(STANDARD_SETUP.front);
-const ownRide = { liftKmh: BOARD_LIFT_KMH, coast: 1, tip: STANDARD_TIP };
+const ownRide = { liftKmh: BOARD_LIFT_KMH, coast: 1, wingDrag: 1, brake: 0, tip: STANDARD_TIP };
 // A ghost or replay wears what its lap was ridden on. Older and real laps don't say.
 const ghostSetup = () => currentGhost?.setup || STANDARD_SETUP;
 const ghostTip = () => (currentGhost?.setup ? wingTip(currentGhost.setup.front) : STANDARD_TIP);
@@ -5344,7 +5344,7 @@ function applySetup() {
   const ride = setupRide(boardState.setup);
   Object.assign(activeRider, riderDynamics(ride.tune));
   Object.assign(rideTune, ride.height);
-  Object.assign(ownRide, { liftKmh: ride.liftKmh, coast: ride.coast, tip: wingTip(boardState.setup.front) });
+  Object.assign(ownRide, { liftKmh: ride.liftKmh, coast: ride.coast, wingDrag: ride.wingDrag, brake: ride.brake, tip: wingTip(boardState.setup.front) });
 }
 applySetup();
 setBoardSkin(colourById(boardState.colour).skin);
@@ -7417,8 +7417,9 @@ function updateRide(dt) {
   padThrottle = pad.connected ? pad.throttle : 0;
   // A connected pad's trigger is the power setting. Full pull accelerates
   // toward top speed at the board's rate, a partial pull holds that fraction
-  // of top speed, and no pull decelerates at the shared rate. The keyboard
-  // still coasts, and its keys take over while they are held.
+  // of top speed, and with less the board glides down to it: far with a
+  // folding propeller, not with a fixed one. On the keyboard ↓ is power off.
+  // Without a key it holds its speed. Its keys take over while they are held.
   // Ride height moves the top speed a little (rideSpeedScale), a breached
   // prop gives no thrust, and a touchdown scrubs speed.
   const top = activeRider.maxSpeed * rideSpeedScale;
@@ -7429,6 +7430,7 @@ function updateRide(dt) {
     : slopePush(seaSlope(pos.x, pos.y, heading)) / speedConversion;
   const surf = lapActive ? null : stepSurfRide(dt);
   const flying = waveRide.busy();
+  const glide = glideDecel(speed * speedConversion / 3.6, Math.min(1, shownBoardLiftM / BOARD_LIFT_M), ownRide) * 3.6 / speedConversion;
   if (flying) {
     // Nothing the motor does counts until it is back on the water.
   } else if (surf) {
@@ -7448,13 +7450,11 @@ function updateRide(dt) {
     const target = pad.throttle > 0 ? Math.max(0, pad.throttle * top + swellPush * SWELL_HOLD_S) : 0;
     if (speed < target) { if (thrust) speed = Math.min(target, speed + Math.max(0, activeRider.accelRate + swellPush) * dt); }
     else if (speed > target) {
-      // Without power the propeller holds the board back, a folded one less.
-      const slow = activeRider.decelRate * (pad.throttle > 0 ? 1 : ownRide.coast);
-      speed = Math.max(target, speed - Math.max(0, slow - swellPush) * dt);
+      speed = Math.max(target, speed - Math.max(0, glide - swellPush) * dt);
     }
   } else {
     if (keys['ArrowUp'] && thrust) speed += activeRider.accelRate * dt;
-    if (keys['ArrowDown']) speed -= activeRider.decelRate * dt;
+    if (keys['ArrowDown']) speed -= glide * dt;
     speed += swellPush * dt;
   }
   if (!thrust && !flying) speed -= activeRider.decelRate * 0.5 * dt;

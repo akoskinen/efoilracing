@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BACK_WINGS, cleanSetup, FRONT_WINGS, partAfter, PARTS, rideBars, setupRide, STANDARD_SETUP } from './foilSetup.js';
+import { BACK_WINGS, cleanSetup, FRONT_WINGS, glideDecel, glideM, partAfter, PARTS, rideBars, setupRide, STANDARD_SETUP } from './foilSetup.js';
 import { backWingShape, fixedChord, fixedPropShape, frontWingShape, WING_SIZES, wingTip } from './foilShapes.js';
 import { bladeCover, PROP } from './propeller.js';
 import { RIDE_TUNING } from './rideHeight.js';
@@ -13,6 +13,17 @@ test('the standard setup rides exactly as every board did before', () => {
   assert.equal(r.liftKmh, BOARD_LIFT_KMH);
   assert.equal(r.coast, 1);
   assert.deepEqual(setupRide(undefined), r);
+});
+
+test('without power the fixed propeller glides 14 m from 30 km/h, the folding one 50', () => {
+  const far = more => glideM(setupRide({ ...STANDARD_SETUP, ...more }));
+  assert.ok(Math.abs(far({}) - 14) < 0.5, far({}));
+  assert.ok(Math.abs(far({ prop: 'folding' }) - 50) < 1, far({ prop: 'folding' }));
+  assert.ok(far({ prop: 'folding', front: 'vario90' }) > far({ prop: 'folding' }));
+  // It always slows, in the air and on the water, and stops.
+  for (const prop of ['fixed', 'folding']) for (const foil of [0, 0.5, 1]) for (const ms of [0, 1, 4, 14]) {
+    assert.ok(glideDecel(ms, foil, setupRide({ prop })) > 0.2);
+  }
 });
 
 test('a smaller back wing is twitchier, a bigger one steadier with more drag', () => {

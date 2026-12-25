@@ -502,6 +502,13 @@ Done: the three colours, and the full-screen view they are chosen in.
 - Imported GPX ghosts get their lean from the standard setup, whatever the rider has chosen.
 - Keys in the view: ← → the part, ↑ ↓ the choice. Pad: L1 and R1 the part, the D-pad the choice.
 
+**Glide without power** (Antti, 26 December 2026: from 30 km/h some 50 m with the folding propeller, some 14 m with the fixed one, which matters for slowing down on the track)
+
+- `glideDecel` in `foilSetup.js`: the wing's drag, 0.298 + 0.0054 v² m/s² times the front wing's `drag`, plus 1.33 m/s² for a fixed propeller (`brake`). Off the foil the hull's drag takes over. Measured in the game: 14.0 m and 50.1 m until the board touches the water at 15 km/h, 19 and 61 m to a stop. Before, it was a flat 7.4 km/h a second, about 13 and 18 m.
+- It counts whenever the trigger asks for less than the speed, not only when it is let go, or easing off would brake harder than letting go. On the keyboard ↓ is power off. With no key the board holds its speed, as before.
+- At 48 km/h the fixed propeller slows the board by 9.3 km/h a second (it was 7.4), the folding one by 4.5.
+- On a breaking wave nothing changed: its drag was set by feel with the motor off, and still uses `coast`.
+
 **Step 3: setups with laps** (26 December 2026)
 
 - A lap carries its setup as one word, `havoc105/carve33/fixed` (`setupCode`, `setupFrom` in `foilSetup.js`). `setupFrom` gives null for anything missing or unknown, so a lap never shows a setup nobody chose. Colours are not in it.
