@@ -43,6 +43,7 @@ Move the **right stick** to turn the globe like dragging it with a finger. Push 
 | G | Keep the current ghost, or restore the previous lap. Top-left **Customize ghost** |
 | **T** | World globe (Esc or T again returns). Drag to spin it, and a flick keeps it turning. A two-finger swipe down or a pinch out zooms in. A swipe up zooms out. Top-right **T World Map**. **C** and **N** still work while the map is open |
 | **F** | Fullscreen. Top-right **F Fullscreen** |
+| **M** | Music and commentary: both on → music off → commentary off → both off. The water, wind and motor always play. The top-right link shows which it is |
 | **N** | Show or hide the ghost's rider name. Top-right **N Ghost name**, in the same group as the other blue links |
 | **B** | Leaderboard for the course you're on. It fills the screen. Filter on-water laps and simulator laps, the period (today, this week from Monday, this calendar year, all time), and the board brand. Each entry shows the brand and board. Esc closes it |
 | **C** | **C Board setup**, including from the world map. The board fills the screen: drag to turn it, pinch or scroll to come closer. Choose the colour, front wing, back wing and propeller with a tap, or with ← → for the part and ↑ ↓ for the choice. "How it rides" shows what the setup does, with a white mark for the standard one. Colours only change how it looks. Wings can't be changed in the middle of a timed lap. **Ride it**, Esc or C goes back. The ride waits meanwhile, and a timed lap's clock with it |

@@ -14,6 +14,7 @@ const SURF_LEVEL = 0.5;
 // The wind recording is quiet, so it plays above its own level.
 export const WIND_LEVEL = 1.9;
 const MUTE_KEY = 'efoil_sound';
+const CHOICE_KEY = 'efoil_music';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
@@ -488,6 +489,29 @@ let hum = null;
 let muted = false;
 try { muted = localStorage.getItem(MUTE_KEY) === 'off'; } catch (_) { /* private mode */ }
 const muteListeners = new Set();
+
+/**
+ * What M steps through (Antti, 26 December 2026). The water, wind and motor
+ * play in all of them. Silencing everything is left to the sound dialog's skip.
+ */
+export const SOUND_CHOICES = [
+  { id: 'all', name: 'Music & commentary', music: true, voice: true },
+  { id: 'voice', name: 'Music off', music: false, voice: true },
+  { id: 'music', name: 'Commentary off', music: true, voice: false },
+  { id: 'none', name: 'Music & commentary off', music: false, voice: false }
+];
+let choice = SOUND_CHOICES[0];
+try { choice = SOUND_CHOICES.find(c => c.id === localStorage.getItem(CHOICE_KEY)) || choice; } catch (_) { /* private mode */ }
+export const soundChoice = () => choice;
+
+/** One step on. From all sound off, the first press brings it back as it was. */
+export function nextSoundChoice() {
+  if (!muted) {
+    choice = SOUND_CHOICES[(SOUND_CHOICES.indexOf(choice) + 1) % SOUND_CHOICES.length];
+    try { localStorage.setItem(CHOICE_KEY, choice.id); } catch (_) { /* private mode */ }
+  }
+  setSoundMuted(false);
+}
 
 export function isSoundMuted() {
   return muted;

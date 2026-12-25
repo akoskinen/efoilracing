@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BOARD_LIFT_KMH, SPEED_CONVERSION } from './riders.js';
 import {
-  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars, oceanMix, lipBoom
+  createWaterSound, rideMix, washAmount, lapSoundtrack, splashPace, windInEars, oceanMix, lipBoom,
+  isSoundMuted, nextSoundChoice, onSoundMuted, setSoundMuted, SOUND_CHOICES, soundChoice
 } from './waterSound.js';
 
 const mix = (kmh, lift = 0, heightM = 0) => rideMix({ kmh, lift, heightM, maxKmh: 60 });
@@ -183,4 +184,17 @@ test('the crash grows with the wave: a slap at 1 m, the whole explosion from 10 
   assert.ok(db(2) - db(1) > 5 && db(5) - db(2) > 3 && db(10) - db(5) > 2.5);
   assert.ok(lipBoom(1, 30).bassDb < -10 && lipBoom(5, 30).bassDb > 1, 'the deep boom comes with size');
   assert.ok(lipBoom(1, 30).rumbleS < 1 && lipBoom(8, 30).rumbleS === Infinity, 'and so does the long rumble');
+});
+
+test('M steps through music and commentary, and never silences the water', () => {
+  const heard = [];
+  onSoundMuted(() => heard.push(soundChoice().id));
+  for (let i = 0; i < 4; i++) nextSoundChoice();
+  assert.deepEqual(heard, ['all', 'voice', 'music', 'none', 'all']);
+  assert.deepEqual(SOUND_CHOICES.map(c => [c.music, c.voice]), [[true, true], [false, true], [true, false], [false, false]]);
+  assert.equal(isSoundMuted(), false);
+  setSoundMuted(true);
+  nextSoundChoice();
+  assert.equal(isSoundMuted(), false);
+  assert.equal(soundChoice().id, 'all', 'the first press only brings the sound back');
 });

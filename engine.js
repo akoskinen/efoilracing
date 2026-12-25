@@ -11,7 +11,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
+  isSoundMuted, nextSoundChoice, onSoundMuted, soundChoice, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
   BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_LIFT_KMH, riderDynamics, STANDARD_TUNE
@@ -1794,6 +1794,7 @@ const AudioManager = {
 
     stopSound(soundId) {
         const sound = this.sounds[soundId];
+        if (soundId === this.musicId) this.musicHeld = false;
         if (!sound || testingPlayer(sound)) return;
 
         try {
@@ -1862,9 +1863,12 @@ const AudioManager = {
         if (!testingPlayer(music) && !music.paused) setStreamLevel(music, mix.music * fade);
     },
 
+    // Only a lap starts the music, so only music that was playing goes on again.
+    musicHeld: false,
     pauseMusic() {
         const music = this.sounds[this.musicId];
-        if (!music || music.paused) return;
+        if (!music || music.paused || testingPlayer(music)) return;
+        this.musicHeld = true;
         try { music.pause(); } catch (error) {
             console.warn('Error pausing music:', error);
         }
@@ -1872,7 +1876,8 @@ const AudioManager = {
 
     resumeMusic() {
         const music = this.sounds[this.musicId];
-        if (!music || !music.paused) return;
+        if (!this.musicHeld || !music.paused) return;
+        this.musicHeld = false;
         music.play().catch(err => console.warn('Failed to resume music:', err));
     },
 
@@ -1888,19 +1893,22 @@ const AudioManager = {
 // Initialize audio manager
 AudioManager.init();
 
-// M (or the M Sound link) mutes everything: wind, music, the finish and
-// buoy sounds, the commentary and the water (waterSound.js remembers it).
-function toggleSound() {
-  setSoundMuted(!isSoundMuted());
+// M (or its link) steps through music and commentary on and off. Both run on
+// silently, so turned back on they are where they would have been.
+function stepSound() {
+  nextSoundChoice();
+  wakeHud(); // The link says which one it is now.
 }
 onSoundMuted(muted => {
-  for (const audio of Object.values(AudioManager.sounds)) if (audio) audio.muted = muted;
-  setCommentaryMuted(muted);
+  const { name, music, voice: talk } = soundChoice();
+  for (const [id, audio] of Object.entries(AudioManager.sounds)) {
+    if (audio) audio.muted = muted || (!music && (id === 'music' || id === 'epic'));
+  }
+  setCommentaryMuted(muted || !talk);
   const btn = document.getElementById('soundBtn');
   if (btn) {
-    btn.classList.toggle('off', muted);
-    btn.setAttribute('aria-pressed', String(!muted));
-    btn.textContent = keyLabel(muted ? 'M Sound off' : 'M Sound');
+    btn.classList.toggle('off', muted || !(music || talk));
+    btn.textContent = keyLabel(`M ${muted ? 'Sound off' : name}`);
   }
 });
 
@@ -2710,6 +2718,7 @@ function resumeRideSim({ music = true } = {}) {
   rideSimPaused = false;
   rideSimPauseAt = 0;
   if (music) AudioManager.resumeMusic();
+  else AudioManager.stopSound(AudioManager.musicId); // The lap was left.
 }
 
 function showAtlasConfirm() {
@@ -3643,7 +3652,7 @@ function bindChromeTap(el, fn) {
 
 bindChromeTap(atlasEls.hint, () => requestAtlas());
 bindChromeTap(document.getElementById('fullscreenBtn'), () => toggleFullScreen());
-bindChromeTap(document.getElementById('soundBtn'), () => toggleSound());
+bindChromeTap(document.getElementById('soundBtn'), stepSound);
 bindChromeTap(document.getElementById('pathBtn'), () => {
   toggleRacingPath();
 });
@@ -6996,7 +7005,7 @@ document.addEventListener('keydown', function(e) {
 
   if ((e.key === 'm' || e.key === 'M') && !e.repeat) {
     e.preventDefault();
-    toggleSound();
+    stepSound();
     return;
   }
 
