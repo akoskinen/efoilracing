@@ -10,6 +10,7 @@ import {
   packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel
 } from './trackSchema.js';
 import { fetchRealLaps, fetchRealLap } from './realLaps.js';
+import { setupCode, setupNames } from './foilSetup.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -91,10 +92,10 @@ function padFaceButtons() {
   return out;
 }
 
-// A few words at the bottom of the ride, gone after a moment.
+// A few words at the bottom of the screen, over the leaderboard too, gone after a moment.
 function showNote(text, ms = 2000) {
   const note = el('div', '', text);
-  note.style.cssText = 'position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.72);color:#fff;padding:10px 18px;border-radius:999px;z-index:100;font-family:Helvetica,system-ui,sans-serif';
+  note.style.cssText = 'position:fixed;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(38,50,58,0.95);color:#fff;padding:10px 18px;border-radius:999px;z-index:1100;font-family:Helvetica,system-ui,sans-serif';
   document.body.appendChild(note);
   setTimeout(() => note.remove(), ms);
 }
@@ -113,6 +114,7 @@ const KIND_CHOICES = [
 const COLUMNS = [
   { key: 'rider', label: 'Rider', first: 1 },
   { key: 'brand', label: 'Brand', first: 1 },
+  { key: 'setup', label: 'Setup', first: 1 },
   { key: 'country', label: 'Representing', first: 1 },
   { key: 'line', label: 'Line', num: true, first: 1 },
   { key: 'avg', label: 'Avg', num: true, first: -1 },
@@ -129,6 +131,7 @@ function sortValue(lap, key) {
   switch (key) {
     case 'rider': return lap.nickname.toLowerCase();
     case 'brand': return `${lap.brand} ${lap.board}`.toLowerCase();
+    case 'setup': return lap.setup ? setupNames(lap.setup).join(' ') : '';
     case 'country': return lap.country ? countryName(lap.country).toLowerCase() : '';
     case 'line': return lap.distance || 0;
     case 'avg': return lapAvgKmh(lap);
@@ -157,7 +160,7 @@ function sortLaps(laps, sort) {
 // field either copy has.
 function mergeLap(a, b) {
   const out = { ...a };
-  for (const key of ['distance', 'topKmh', 'country', 'riderName']) {
+  for (const key of ['distance', 'topKmh', 'country', 'setup', 'riderName']) {
     if (!out[key] && b[key]) out[key] = b[key];
   }
   if (!(out.ghostData && out.ghostData.length > 1) && b.ghostData && b.ghostData.length > 1) {
@@ -186,7 +189,10 @@ const PERIOD_CHOICES = [
 ];
 
 export class HighScoreManager {
-  constructor() {
+  /** `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could. */
+  constructor({ mySetup, trySetup } = {}) {
+    this.mySetup = mySetup;
+    this.trySetup = trySetup;
     this.injectStyles();
     this.overlay = this.createOverlay();
     this.inputForm = this.createInputForm();
@@ -399,7 +405,8 @@ export class HighScoreManager {
         overscroll-behavior-x: contain;
       }
       .lb-table {
-        --lb-cols: minmax(190px, 1.7fr) minmax(120px, 1.1fr) minmax(130px, 1.1fr)
+        /* Shares equal to the least widths, or one wide column stretches all the others. */
+        --lb-cols: minmax(170px, 170fr) minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
           5.6rem 6.4rem 6.4rem 7.4rem 5.2rem;
         --lb-bg: #0c1418;
         --lb-row: #141c20;
@@ -508,6 +515,22 @@ export class HighScoreManager {
         text-align: right;
       }
       .lb-racecell { display: flex; justify-content: flex-end; }
+      .lb-setup { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+      .lb-try {
+        flex: none;
+        min-width: 52px;
+        min-height: 44px;
+        padding: 0 8px;
+        border: none;
+        background: none;
+        color: #7fd4ff;
+        font: inherit;
+        font-size: 14px;
+        cursor: pointer;
+      }
+      .lb-try:hover { color: #fff; }
+      .lb-worn { flex: none; padding: 0 8px; font-size: 13px; color: rgba(255,255,255,0.42); }
+      .highscore-input .lap-setup { margin: -6px 0 14px; font-size: 14px; color: rgba(255,255,255,0.7); }
       .lb-race {
         min-height: 44px;
         padding: 0 16px;
@@ -561,7 +584,7 @@ export class HighScoreManager {
       .lb.editing .lb-row.is-selected { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28); }
       @media (max-width: 720px) {
         .lb-table {
-          --lb-cols: minmax(150px, 1.5fr) minmax(110px, 1fr) minmax(120px, 1fr)
+          --lb-cols: minmax(150px, 150fr) minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
             5.2rem 6rem 6rem 6.6rem 4.8rem;
         }
         .lb-header, .lb-row { column-gap: 12px; }
@@ -587,6 +610,7 @@ export class HighScoreManager {
       <div class="highscore-input">
         <h2>Save this lap</h2>
         <p class="lap-time"></p>
+        <p class="lap-setup" hidden></p>
         <input type="text" id="nickname-input" maxlength="24" placeholder="Name" autocomplete="name">
         <label class="lb-field-label" for="country-input">Representing</label>
         <select id="country-input"></select>
@@ -683,6 +707,10 @@ export class HighScoreManager {
         this.hideOverlay();
       } else if (btn.classList.contains('lb-race')) {
         this.raceLap(btn.dataset.id);
+      } else if (btn.classList.contains('lb-try')) {
+        const lap = this.visibleLaps().find(l => l.id === btn.dataset.id);
+        if (!lap || !lap.setup) return;
+        if (this.trySetup(lap.setup) === false) showNote('Finish the lap to change wings.', 3000);
       } else if (btn.classList.contains('lb-edit-all')) {
         this.selected = new Set(this.visibleLaps().filter(lap => !lap.realRef).map(lap => lap.id));
         this.render();
@@ -846,7 +874,8 @@ export class HighScoreManager {
         board: lap.board,
         riderName: lap.riderName,
         topKmh: lap.topKmh,
-        country: lap.country
+        country: lap.country,
+        setup: setupCode(lap.setup)
       };
       if (entry.ghostData && Array.isArray(entry.ghostData)) {
         stored.ghostData = sampleGhostFrames(entry.ghostData).map(packLeaderboardGhostFrame);
@@ -871,7 +900,7 @@ export class HighScoreManager {
         scores.push({
           id: lap.id, nickname: lap.nickname, time: lap.time, date: lap.date,
           kind: lap.kind, brand: lap.brand, board: lap.board,
-          topKmh: lap.topKmh, country: lap.country
+          topKmh: lap.topKmh, country: lap.country, setup: setupCode(lap.setup)
         });
         localStorage.setItem(`highscores_${trackKey}`, JSON.stringify(retainLaps(scores)));
         return true;
@@ -893,6 +922,7 @@ export class HighScoreManager {
       brand: meta.brand || SIM_BRAND,
       board: meta.board || SIM_BOARD,
       riderName: meta.riderName || '',
+      setup: meta.setup || null,
       topKmh: ghostTopKmh(ghostData)
     };
     this.cancelPendingTransitions();
@@ -926,6 +956,9 @@ export class HighScoreManager {
       this.overlay.appendChild(this.inputForm.cloneNode(true));
       this.overlay.style.display = 'flex';
       this.overlay.querySelector('.lap-time').textContent = formatLap(lapTime);
+      const worn = this.overlay.querySelector('.lap-setup');
+      worn.hidden = !meta.setup;
+      if (meta.setup) worn.textContent = setupLine(meta.setup);
       const picker = this.overlay.querySelector('#country-input');
       if (picker) {
         const chosen = savedCountry();
@@ -1185,6 +1218,26 @@ export class HighScoreManager {
       else gear.append(el('span', 'lb-none', '—'));
       li.append(gear);
 
+      const setup = el('div', 'lb-setup');
+      if (lap.setup) {
+        const [front, back, prop] = setupNames(lap.setup);
+        const parts = el('div', 'lb-gear');
+        parts.append(el('span', 'lb-brand', `${front} · ${back}`), el('span', 'lb-board', `${prop} propeller`));
+        setup.append(parts);
+        if (this.mySetup && setupCode(this.mySetup()) === setupCode(lap.setup)) setup.append(el('span', 'lb-worn', 'Yours'));
+        else if (this.trySetup) {
+          const go = el('button', 'lb-try', 'Try');
+          go.type = 'button';
+          go.dataset.id = lap.id;
+          go.title = 'Put this setup on your board';
+          go.setAttribute('aria-label', `Try ${lap.nickname}’s setup: ${setupLine(lap.setup)}`);
+          setup.append(go);
+        }
+      } else {
+        setup.append(el('span', 'lb-none', '—'));
+      }
+      li.append(setup);
+
       const country = el('span', 'lb-country');
       if (lap.country) {
         country.append(el('span', 'lb-flag', countryFlag(lap.country)));
@@ -1229,7 +1282,7 @@ export class HighScoreManager {
         if (!lap) throw new Error('no such course');
       } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
         const full = await fetchLap(id);
-        if (full && full.ghostData) lap = full;
+        if (full && full.ghostData) lap = { ...full, setup: full.setup || lap.setup };
       }
       // A lap ridden on another copy of the layout moves onto this course.
       const shift = ghostShift(lap.trackKey, this.trackKey);
@@ -1257,6 +1310,7 @@ export class HighScoreManager {
         time: lap.time,
         frames: ghostFrames,
         riderName: lap.nickname,
+        setup: lap.setup || null,
         // Shown under the name in the ride HUD: "#1 · Martinchel".
         // A real lap says so: "on water · 11 Apr".
         sourceNote: (lap.realRef
@@ -1313,6 +1367,8 @@ export class HighScoreManager {
     else this.hideOverlay();
   }
 }
+
+const setupLine = setup => `${setupNames(setup).join(' · ')} propeller`;
 
 function retainLaps(scores) {
   const laps = scores.map(normalizeLap).filter(Boolean);

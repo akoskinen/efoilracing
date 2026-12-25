@@ -61,6 +61,23 @@ export function cleanSetup(setup) {
   return Object.fromEntries(Object.keys(PARTS).map(kind => [kind, partById(kind, setup?.[kind]).id]));
 }
 
+/** A setup in one word, as laps carry it: 'havoc105/carve33/fixed'. */
+export const setupCode = setup => (setup ? Object.keys(PARTS).map(kind => setup[kind]).join('/') : '');
+
+/**
+ * The setup a lap says it was ridden on, from its code or as an object. Null when it
+ * doesn't say, or names a part this version doesn't know: never a guess.
+ */
+export function setupFrom(value) {
+  const kinds = Object.keys(PARTS);
+  const ids = typeof value === 'string' ? value.split('/') : kinds.map(kind => value?.[kind]);
+  if (ids.length !== kinds.length || !kinds.every((kind, i) => PARTS[kind].some(p => p.id === ids[i]))) return null;
+  return Object.fromEntries(kinds.map((kind, i) => [kind, ids[i]]));
+}
+
+/** Its parts' names, front wing first. */
+export const setupNames = setup => Object.keys(PARTS).map(kind => partById(kind, setup[kind]).name);
+
 /** Everything the ride needs to know about a setup. */
 export function setupRide(setup) {
   const front = partById('front', setup?.front);

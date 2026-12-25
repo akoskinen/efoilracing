@@ -8,6 +8,7 @@
 ////////////////////////////////////////////////////////////
 
 import { cleanCountry } from './countries.js';
+import { setupFrom } from './foilSetup.js';
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
 export const SIM_BRAND = 'Lift Foils';
@@ -88,6 +89,8 @@ export function normalizeLap(raw) {
     // Older laps carry no top speed; a stored ghost still knows it.
     topKmh: Number(raw.topKmh ?? raw.top_kmh) || ghostTopKmh(ghost),
     country: cleanCountry(raw.country),
+    // Wings and propeller. Null for laps from before they could be chosen.
+    setup: setupFrom(raw.setup),
     ghostData: ghost,
     hasGhost: !!(raw.hasGhost || raw.has_ghost || (ghost && ghost.length > 1))
   };

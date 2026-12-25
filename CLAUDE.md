@@ -319,7 +319,7 @@ Same branch, `cursor/underwater`, 25 December 2026. Details are in the roadmap u
 
 Same branch, `cursor/underwater`, 25 December 2026. The board is Antti's own, a Lift5 Laird 5'2, built from product pictures by `tools/fixFoil.mjs` (shape in `lairdShape.mjs`, skin from `lairdArt.mjs`). Never edit `efoil.glb` by hand. In the model +X is starboard, so a scan or a normal glTF must be turned over first, or its logos read backwards. Its length and place over the mast are also in `engine.js` (`BOARD_LENGTH_M`, `DECK_AHEAD_OF_MAST_M`) and in `HULL_SLICES` in `rideHeight.js`: change them together.
 
-## Just landed: the board setup, steps 1 and 2 (waiting for Antti's check in Safari, on the iPhone and with the pad)
+## Just landed: the board setup, steps 1 to 3 (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
 Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. Details and Antti's decisions for the next steps are in the roadmap under "Milestone: the board setup".
 
@@ -331,8 +331,10 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - Four front wings, five back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. It must ride exactly as before; `foilSetup.test.js` holds it to that.
 - **What each part does to the ride is my estimate until Antti corrects it.** Change the numbers in `foilSetup.js` and nowhere else.
 - "How it rides" is Antti's favourite part: a bar per value and a white mark for the standard setup. It must show what the ride really uses (`rideBars` reads `setupRide`), never numbers of its own.
-- Wings and propeller are locked while a lap is timed, colours are not. Ghosts wear the standard setup until laps store theirs.
-- **Laps don't store their setup yet**, so laps on different wings can't be told apart on the leaderboard. That step should come before this goes live.
+- Wings and propeller are locked while a lap is timed, colours are not.
+- Each lap stores its wings and propeller, never the colour (`setupCode` in `foilSetup.js`, as in `havoc105/carve33/fixed`). The leaderboard shows them, and **Try** puts them on your board. A ghost or replay wears what its lap was ridden on, or the standard setup if it doesn't say. A lap without a known setup shows "—": never guess one.
+- **The live board can't store setups yet.** It needs `cloudflare/migrate-2026-12-26-lap-setup.sql` first and then the new worker, both only with Antti's OK. Until then a setup is known only on the device that rode the lap. The old simulator laps may go at the same time: back them up and ask him once more. Real laps from the app are not on that board and stay.
+- The mast's leading edge has a clean piece over a dent in the scan (Antti, 26 December 2026), made in `fixFoil.mjs`.
 
 ## Next: commentary
 

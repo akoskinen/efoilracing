@@ -51,6 +51,7 @@ function lapRow(row, withGhost) {
     riderName: row.rider_name || '',
     topKmh: row.top_kmh || 0,
     country: row.country || '',
+    setup: row.setup || '',
     hasGhost: !!(row.ghost_json || row.has_ghost)
   };
   if (withGhost && row.ghost_json) {
@@ -81,6 +82,7 @@ function cleanLap(body) {
   }
   const topKmh = Number(body.topKmh);
   const country = String(body.country || '').trim().toUpperCase();
+  const setup = String(body.setup || '');
   return {
     lap: {
       id: body.id,
@@ -95,6 +97,8 @@ function cleanLap(body) {
       riderName: String(body.riderName || '').slice(0, 40),
       topKmh: Number.isFinite(topKmh) && topKmh > 0 && topKmh < 200 ? topKmh : null,
       country: /^[A-Z]{2}$/.test(country) ? country : null,
+      // The ids of its front wing, back wing and propeller.
+      setup: /^[a-z0-9]{1,20}(\/[a-z0-9]{1,20}){2}$/.test(setup) ? setup : null,
       ghost
     }
   };
@@ -111,7 +115,7 @@ async function getLaps(url, env) {
 
   const rows = await env.DB.prepare(
     `SELECT id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name,
-            top_kmh, country,
+            top_kmh, country, setup,
             (ghost_json IS NOT NULL AND ghost_json != '') AS has_ghost
      FROM laps
      WHERE track_key = ?
@@ -136,7 +140,7 @@ async function getLap(id, env) {
   if (!validId(id)) return json({ error: 'bad id' }, 400);
   const row = await env.DB.prepare(
     `SELECT id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name,
-            top_kmh, country, ghost_json
+            top_kmh, country, setup, ghost_json
      FROM laps WHERE id = ?`
   ).bind(id).first();
   if (!row) return json({ error: 'not found' }, 404);
@@ -151,12 +155,12 @@ async function postLap(request, env) {
   const lap = cleaned.lap;
   await env.DB.prepare(
     `INSERT INTO laps (id, track_key, nickname, time_s, distance_m, ridden_at, kind, brand, board, rider_name,
-                       top_kmh, country, ghost_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       top_kmh, country, setup, ghost_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO NOTHING`
   ).bind(
     lap.id, lap.trackKey, lap.nickname, lap.time, lap.distance, lap.date,
-    lap.kind, lap.brand, lap.board, lap.riderName, lap.topKmh, lap.country, lap.ghost
+    lap.kind, lap.brand, lap.board, lap.riderName, lap.topKmh, lap.country, lap.setup, lap.ghost
   ).run();
   return json({ ok: true, id: lap.id });
 }

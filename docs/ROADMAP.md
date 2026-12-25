@@ -480,7 +480,7 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
 
-## Milestone: the board setup (steps 1 and 2, 25 and 26 December 2026)
+## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
 
 Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.
 
@@ -501,6 +501,14 @@ Done: the three colours, and the full-screen view they are chosen in.
 - Full throttle from rest in Munich, headless Chrome: standard lifts at 15.3 km/h and reaches 48.9; 72 LCX with 25 Glide 19.4 and 51.8; 100 Surf V2 with 38 Surf V2 and the folding propeller 14.3 and 46.5. (Top speed on the bar is before the bonus for riding high.)
 - Imported GPX ghosts get their lean from the standard setup, whatever the rider has chosen.
 - Keys in the view: ← → the part, ↑ ↓ the choice. Pad: L1 and R1 the part, the D-pad the choice.
+
+**Step 3: setups with laps** (26 December 2026)
+
+- A lap carries its setup as one word, `havoc105/carve33/fixed` (`setupCode`, `setupFrom` in `foilSetup.js`). `setupFrom` gives null for anything missing or unknown, so a lap never shows a setup nobody chose. Colours are not in it.
+- `highscores.js` has the Setup column, sortable, with **Try** (44 px). `trySetup` in `engine.js` puts the parts on and opens the Board setup at "How it rides". In a timed lap it says "Finish the lap to change wings." instead. The save dialog shows the setup under the time.
+- Ghosts and replays wear `currentGhost.setup`: wings, propeller, the tips' spray and air. Exported ghosts carry it along. Real laps from the app don't say, so they wear the standard one.
+- The live board: `migrate-2026-12-26-lap-setup.sql`, then `npx wrangler deploy`, in that order, or saving and listing laps breaks. The present worker ignores the setup of a lap it is sent. `mergeLap` fills it in from the device's own copy. `worker.test.js` runs the worker on SQLite, on a new board and on the old one after the change.
+- The mast's leading edge: `fixFoil.mjs` takes the mast's front at height 0.30 and carries it down over the dent where the scan's motor nose runs into it.
 
 Antti's decisions for the next steps (25 December 2026):
 

@@ -18,7 +18,7 @@ import {
 } from "./riders.js";
 import { colourAfter, colourById, loadBoardState, saveBoardState } from "./boards.js";
 import { createBoardSetup } from "./boardSetup.js";
-import { cleanSetup, partAfter, partById, setupRide, STANDARD_SETUP } from "./foilSetup.js";
+import { cleanSetup, partAfter, partById, setupFrom, setupRide, STANDARD_SETUP } from "./foilSetup.js";
 import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
@@ -1244,12 +1244,12 @@ function stepBubbles(r) {
     return [x + v[0], y + v[1], level + v[2], quiet * pull(d), Math.max(0, d)];
   };
   const part = (at, out = 0) => wing.map((v, i) => v + side[i] * out + up[i] * at.up + ahead[i] * at.ahead);
-  const wide = r.own ? ownRide.tip : STANDARD_TIP;
+  const wide = r.own ? ownRide.tip : ghostTip();
   const tip = sign => part({ ahead: wide.aheadM, up: -wide.droopM }, sign * wide.halfM);
   const spin = r.prop && r.prop.open > 0.5 ? {
     at: point(part(PROP_AT_M), d => propAir(r.prop.revs) * Math.max(0, Math.min(1, d / 0.1))),
     angle: r.prop.angle, side, up, back: ahead.map(v => -v), radiusM: PROP.radius / 2,
-    blades: r.own && boardState.setup.prop !== 'fixed' ? 2 : FIXED_BLADES
+    blades: (r.own ? boardState.setup : ghostSetup()).prop !== 'fixed' ? 2 : FIXED_BLADES
   } : null;
   const rise = Math.max(0.2, up[0] * n[0] + up[1] * n[1] + up[2] * n[2]);
   const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
@@ -5336,6 +5336,9 @@ const standardRider = riderDynamics(STANDARD_TUNE);
 const activeRider = { ...standardRider };
 const STANDARD_TIP = wingTip(STANDARD_SETUP.front);
 const ownRide = { liftKmh: BOARD_LIFT_KMH, coast: 1, tip: STANDARD_TIP };
+// A ghost or replay wears what its lap was ridden on. Older and real laps don't say.
+const ghostSetup = () => currentGhost?.setup || STANDARD_SETUP;
+const ghostTip = () => (currentGhost?.setup ? wingTip(currentGhost.setup.front) : STANDARD_TIP);
 /** Ride as the chosen wings and propeller do. */
 function applySetup() {
   const ride = setupRide(boardState.setup);
@@ -6647,7 +6650,7 @@ function ghostFrameWorld(frame) {
 function drawGhost(x, y, heading, liftM = 0, rollRad = 0, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
   // Replay is the solid lap, so its spray stays the rider's white sheet.
   // A pink ghost throws the same sheet in its own tint.
-  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM, pitchRad);
+  drawCraft(x, y, heading, liftM, rollRad, !ghostReplay, true, rideM, pitchRad, ghostSetup());
 }
 
 function ghostNameText(ghost) {
@@ -6926,6 +6929,7 @@ function completeLap() {
             time: currentLapTime,
             avgSpeed: avgSpeedKmh, // Store the calculated average speed
             riderName: lastNickname() || 'Your lap',
+            setup: { ...boardState.setup },
             frames: recordedGhost.map(frame => ({
                 ...frame,
                 finalLapTime: currentLapTime
@@ -6954,7 +6958,8 @@ function completeLap() {
             highScoreManager.showInputForm(currentLapTime, recordedGhost, {
               kind: 'sim',
               brand: SIM_BRAND,
-              board: SIM_BOARD
+              board: SIM_BOARD,
+              setup: newGhostData.setup
             });
         }, 500);
         
@@ -8312,7 +8317,7 @@ function stepReplaySpray(dt) {
   const replay = refreshGhostReplaySample();
   if (!replay) return;
   const ppm = pixelsPerMeter();
-  const stance = foilStance(replay.liftM, replay.roll, replay.rideM);
+  const stance = foilStance(replay.liftM, replay.roll, replay.rideM, ghostTip());
   const speedMs = (replay.speedKmh || 0) / 3.6;
   const cut = offsetRight(replay.x, replay.y, replay.heading, stance.waterSideM);
   if (dt > 0) {
@@ -8364,7 +8369,7 @@ function stepGhostSpray(dt) {
   const world = ghostFrameWorld(frame);
   if (!world) return;
   const ppm = pixelsPerMeter();
-  const stance = foilStance(world.liftM, world.roll, world.rideM);
+  const stance = foilStance(world.liftM, world.roll, world.rideM, ghostTip());
   const speedMs = (world.speedKmh || 0) / 3.6;
   const cut = offsetRight(world.x, world.y, world.heading, stance.waterSideM);
   const extreme = recordedRideSpray(world, cut, stance);
@@ -8724,7 +8729,7 @@ function ownCraft(stance, x, y) {
   };
 }
 
-function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0) {
+function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_NOMINAL_M, pitchRad = 0, setup = boardState.setup) {
   const stance = foilStance(liftM, rollRad, rideM);
   const ppm = pixelsPerMeter();
   const cos = Math.cos(stance.rollRad);
@@ -8758,8 +8763,7 @@ function drawCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE
     // Only over the reef is the water clear enough to see the wing.
     clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
     ghost: !!ghost,
-    // A lap does not say yet what it was ridden with, so a ghost has the standard setup.
-    setup: ghost ? STANDARD_SETUP : boardState.setup,
+    setup,
     prop: ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
     ...(underWater() ? { under: boardUnder(showSpray == null ? !ghost : !!showSpray, x, y) } : null),
     spray: !underWater() && (showSpray == null ? !ghost : !!showSpray)
@@ -9895,6 +9899,7 @@ function applyImportedGhost(ghost, message) {
   }
   const prepared = applySparseGhostSmoothing(ghost);
   ghost = prepared.ghost;
+  ghost.setup = setupFrom(ghost.setup);
   ghost.trackKey = ghost.trackKey || currentTrackKey;
   ghostDataMap.set(ghost.trackKey, ghost);
   // Also bind to the active track so racing against it works immediately
@@ -10653,7 +10658,7 @@ export function resumeGame() {
     lastTimestamp = performance.now();  // Prevent time jump
 }
 
-const highScoreManager = new HighScoreManager();
+const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup });
 
 // --- The board setup (boardSetup.js) ---
 function pickBoard(id) {
@@ -10671,6 +10676,19 @@ function pickPart(kind, id) {
   applySetup();
   saveBoardState(boardState);
   boardSetup.show(boardState);
+}
+
+// From the leaderboard: put a lap's wings and propeller on, and show them.
+// Not in the middle of a lap.
+function trySetup(setup) {
+  if (lapActive) return false;
+  boardState.setup = cleanSetup(setup);
+  applySetup();
+  saveBoardState(boardState);
+  boardSetup.show(boardState);
+  highScoreManager.hideOverlay();
+  openBoardSetup();
+  return true;
 }
 
 function stepBoard(dir) {
