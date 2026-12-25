@@ -2,7 +2,8 @@
 // fixFoil.mjs — make the board in assets/board/efoil.glb from the scan.
 //
 //   git show 774b00b:assets/board/efoil.glb > scan.glb
-//   node tools/fixFoil.mjs scan.glb [art.jpg]
+//   node tools/mastArt.mjs scan.glb foil.jpg
+//   node tools/fixFoil.mjs scan.glb [art.jpg or ''] [foil.jpg]
 //
 // Of the scan, a Lift X, only the foil is left: mast, motor body and wings. The game
 // has the model's +X to starboard, which makes a glTF its own mirror image, so the
@@ -18,6 +19,8 @@
 // - The board is Antti's own, the Lift5 Laird 5'2: lairdShape.mjs has its shape,
 //   lairdArt.mjs makes its skin. Without a new art.jpg the skin in the present
 //   efoil.glb is kept.
+// - The foil's own picture is the scan's, cleaned up by mastArt.mjs. Without a
+//   new one the present one is kept, too.
 //
 // All in model units, half a metre each.
 ////////////////////////////////////////////////////////////
@@ -325,7 +328,6 @@ sheet(Array.from({ length: 10 }, (_, i) => {
 deck.nor = corners.map(n => { const l = Math.hypot(...n) || 1; return n.map(v => v / l); });
 
 // --- Write it again ---
-const image = json.bufferViews[json.images[0].bufferView];
 const chunks = [];
 const views = [];
 let size = 0;
@@ -337,14 +339,14 @@ const put = (buffer, target) => {
   return views.length - 1;
 };
 const floats = list => Buffer.from(new Float32Array(list.flat()).buffer);
-const picture = put(bin.subarray(image.byteOffset || 0, (image.byteOffset || 0) + image.byteLength));
-const skin = put(process.argv[3] ? fs.readFileSync(process.argv[3]) : presentSkin());
-function presentSkin() {
+const picture = put(process.argv[4] ? fs.readFileSync(process.argv[4]) : present('foil'));
+const skin = put(process.argv[3] ? fs.readFileSync(process.argv[3]) : present('laird'));
+function present(name) {
   const now = fs.readFileSync(FILE);
   const len = now.readUInt32LE(12);
   const its = JSON.parse(now.subarray(20, 20 + len));
-  const found = its.images.find(i => i.name === 'laird');
-  if (!found) throw new Error('no skin in efoil.glb yet, give an art.jpg');
+  const found = its.images.find(i => i.name === name);
+  if (!found) throw new Error(`no ${name} picture in efoil.glb yet, give one`);
   const view = its.bufferViews[found.bufferView];
   return now.subarray(28 + len + view.byteOffset, 28 + len + view.byteOffset + view.byteLength);
 }
@@ -376,7 +378,7 @@ json.materials = [{ ...json.materials[0], name: 'foil' }, {
   name: 'laird', doubleSided: true, pbrMetallicRoughness: { metallicFactor: 0, roughnessFactor: 0.42, baseColorTexture: { index: 1 } }
 }];
 json.textures = [json.textures[0], { source: 1, sampler: 0 }];
-json.images = [json.images[0], { name: 'laird', mimeType: 'image/jpeg', bufferView: skin }];
+json.images = [{ ...json.images[0], name: 'foil', mimeType: 'image/jpeg' }, { name: 'laird', mimeType: 'image/jpeg', bufferView: skin }];
 json.images[0].bufferView = picture;
 json.accessors = accessors;
 json.bufferViews = views;

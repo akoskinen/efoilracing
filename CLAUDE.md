@@ -327,6 +327,8 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - Three colours of the Laird 5'2 in `boards.js`: Blue Java (the standard), Off-White and Hex Black. **Colours never change how it rides** (Antti). The skins come from `tools/lairdArt.mjs`, never drawn by hand.
 - The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. Every board rides on `STANDARD_TUNE` in `riders.js` (48 km/h) until the wings and propellers have numbers.
 - `body.setup-open` and `boardSetup.open` replace the old `pro-open`.
+- The mast's small white label is on the trailing edge on both sides (Antti). `tools/mastArt.mjs` moves it in the scan's picture, and `fixFoil.mjs` takes that picture as its last argument.
+- Antti likes the "How it rides" design in the concept pictures: bars per setup, with a white mark for the standard one. Keep to it.
 
 ## Next: commentary
 
