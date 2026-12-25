@@ -11,6 +11,7 @@
 //
 // - The scan's wings and fuselage are cut off under the mast. The wings one can
 //   choose from, each with its own piece of fuselage, are made in foilShapes.js.
+// - The mast's leading edge gets a clean piece over a dent by the motor's nose.
 // - The scan's folded propeller and the end of its motor are too rough to use. A
 //   new end, hub and blades are built here (propeller.js has their measures).
 //   The blades are drawn out, blade A up and B down, as the parts `hub`, `bladeA`
@@ -94,6 +95,52 @@ for (const t of tris) {
 // Turned over, port to starboard.
 for (const i of new Set(body.flat())) { pos[i][0] *= -1; nor[i][0] *= -1; }
 body.forEach(t => t.reverse());
+
+// The scan has a dent in the mast's leading edge where the motor's nose runs into it.
+// A clean front goes over it: the mast's own from just above, light and picture too,
+// carried straight down. Its rim lies a hair inside the mast and the motor.
+{
+  const FROM = 0.185;
+  const TOP = 0.300;
+  const BACK = 0.066;
+  // How the picture runs up the mast, on its front and on either side.
+  const up = ([u, v]) => (u < 0.3 ? [-0.3205, 0] : v < 0.5 ? [-0.318, 0] : [0, -0.310]);
+  const rows = Array.from({ length: 24 }, (_, i) => FROM + (TOP - FROM) * i / 23);
+  const front = [];
+  for (const t of body) {
+    const ends = t.flatMap((a, k) => {
+      const b = t[(k + 1) % 3];
+      if ((pos[a][1] - TOP) * (pos[b][1] - TOP) >= 0) return [];
+      const f = (TOP - pos[a][1]) / (pos[b][1] - pos[a][1]);
+      return [[pos, nor, uv].map(list => list[a].map((v, k) => v + (list[b][k] - v) * f))];
+    });
+    if (ends.length === 2 && ends.some(e => e[0][2] > BACK)) front.push(ends);
+  }
+  for (const ends of front) {
+    const lines = ends.map(([p, n, w]) => {
+      const flat = Math.hypot(n[0], n[2]);
+      const [du, dv] = up(w);
+      return rows.map(y => {
+        const over = smooth(FROM, FROM + 0.02, y) * (1 - smooth(TOP - 0.035, TOP, y)) * smooth(BACK, BACK + 0.014, p[2]);
+        const out = -0.0004 + 0.0010 * over;
+        pos.push([p[0] + n[0] / flat * out, y, p[2] + n[2] / flat * out - (TOP - y) * 0.0017]);
+        nor.push([n[0] / flat, 0, n[2] / flat]);
+        // Mirrored, so the weave goes on where the two meet.
+        uv.push([w[0] + du * (TOP - y), w[1] + dv * (TOP - y)]);
+        return pos.length - 1;
+      });
+    });
+    for (let i = 1; i < rows.length; i++) {
+      const [a, b, c, d] = [lines[0][i - 1], lines[1][i - 1], lines[0][i], lines[1][i]];
+      for (const t of [[a, b, c], [b, d, c]]) {
+        const [p, q, r] = t.map(k => pos[k]);
+        const x = (q[1] - p[1]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[1] - p[1]);
+        const z = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+        body.push(x * nor[a][0] + z * nor[a][2] < 0 ? t.reverse() : t);
+      }
+    }
+  }
+}
 
 // A new piece from rings of points, all alike in number. Smooth, and lit from outside.
 const minus = (a, b) => a.map((v, k) => v - b[k]);
