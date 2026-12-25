@@ -402,6 +402,8 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 - One pass over the screen: the surface from below, bent by Snell's law into a round window with the sky in it, a mirror outside it, the reef, and shafts of sun marched through a drifting net of light. Then the breaking wave, the same mesh as from above with another look (`underSurfFrag`). Then specks in the water.
 - While the lens is within 0.34 m of the surface both pictures are drawn and each pixel takes its own side, so there is a waterline.
 - The board is drawn three ways: what is in the water, its mirror image, and what is in the air bent through the surface. At most 1.1 million pixels, for the phone.
+- The mirror image is only a short smudge where the mast comes through. A full one is right by the physics, but it looked like a second foil (Antti, 25 December 2026). The part in the air is half clear, so its depth is drawn first, or the deck shows through the hull.
+- The light shafts come from sines (`netAt`), not a texture or a dither: both showed as a weave on the iPhone.
 - The shaders are built a moment after a place opens (`warmUnder`), not on the first dive.
 - The place's water colour carries over (`tintLift`).
 

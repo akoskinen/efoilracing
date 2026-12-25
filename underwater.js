@@ -93,24 +93,25 @@ ${WAVE_GLSL}
 ${SWELL_GLSL}
 ${WATER_GLSL}
 ${UNDER_GLSL}
-// Two drifting layers cross in thin bright lines, as sunlight does under ripples.
-float netAt(vec2 q) {
-  float a = texture2D(u_ripple, q / 5.3 + vec2(0.021, 0.013) * u_time, 2.5).r;
-  float b = texture2D(u_ripple, vec2(q.y, -q.x) / 7.1 + vec2(-0.017, 0.022) * u_time, 2.5).g;
-  float c = max(1.0 - 4.0 * abs(a - b), 0.0);
-  return c * c;
+// Thin bright lines that drift and cross, as sunlight does under ripples. In
+// sines, not from a texture: added up along a sight line, a texture's own
+// steps show as a weave.
+float netAt(vec2 m) {
+  vec2 p = m * 1.5;
+  p += 1.2 * vec2(sin(p.y * 0.8 + 0.5 * u_time), sin(p.x * 0.7 - 0.4 * u_time));
+  p += 0.5 * vec2(sin(p.y * 1.9 - 0.7 * u_time), sin(p.x * 2.1 + 0.6 * u_time));
+  float c = 1.0 - abs(0.5 * sin(p.x) + 0.5 * sin(p.y * 1.13 + 0.9));
+  return c * c * c;
 }
 float shafts(vec3 d, float far) {
   float sum = 0.0;
   float go = min(far, 16.0);
-  // Neighbours start at different depths, evenly spread, or the steps show.
-  float jump = 0.35 + 0.3 * fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584))));
   for (int i = 0; i < 12; i++) {
-    float t = go * (float(i) + jump) / 12.0;
+    float t = go * (float(i) + 0.5) / 12.0;
     vec3 p = d * t;
     float over = max(u_waterUp - p.z, 0.05);
     vec2 q = u_eyeM.xy + p.xy + SUN_IN.xy / SUN_IN.z * over;
-    sum += netAt(q * 0.42) * exp(-0.13 * t - 0.10 * over);
+    sum += netAt(q) * exp(-0.13 * t - 0.10 * over);
   }
   return sum * go / 12.0;
 }
@@ -156,7 +157,7 @@ void main() {
     c = c * reef.a + reef.rgb * 0.8;
     if (reef.a < 0.9) far = 5.0 / -d.z;
   }
-  c += SHAFTS * shafts(d, far) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
+  c += SHAFTS * 0.8 * shafts(d, far) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
   c = mix(c, WASH, u_dim);
   // Banding shows in smooth dark water.
   c += (waveHash(gl_FragCoord.xy + 7.3) - 0.5) / 160.0;
@@ -263,7 +264,7 @@ void main() {
   }
   vec3 c = through(seen, d, distM);
   // The shafts between here and there, all in one.
-  c += SHAFTS * 2.1 * (1.0 - exp(-0.13 * min(distM, 16.0))) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
+  c += SHAFTS * 1.9 * (1.0 - exp(-0.13 * min(distM, 16.0))) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
   c = mix(c, WASH, u_dim);
   gl_FragColor = vec4(c, v_look.w);
 }

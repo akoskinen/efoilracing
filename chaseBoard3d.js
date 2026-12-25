@@ -396,7 +396,9 @@ ${kind === WET.mirror ? `
 wp.xyz += wob * max(high, 0.0) * 1.5;
 float c1 = (high + deepEye) / max(length(wp.xyz - uEye), 1.0);
 // Steeper than the edge of the window there is no mirror.
-vShow = 0.05 + 0.85 * (1.0 - smoothstep(0.58, 0.72, c1));` : ''}
+// The foil shows in it only as a short smudge where the mast
+// comes through, never as a second foil (Antti).
+vShow = 0.55 * (1.0 - smoothstep(0.58, 0.72, c1)) * exp(-9.0 * max(high, 0.0) / uPpm);` : ''}
 ${kind === WET.over ? `
 // Where the light from there goes in: Snell's law, by Newton's steps.
 vec3 foot = uEye + uWaterN * deepEye;
@@ -422,9 +424,16 @@ vec4 mvPosition = viewMatrix * wp;
 gl_Position = projectionMatrix * mvPosition;
 `;
 
-function wetMaterial(src, kind, planes) {
+function wetMaterial(src, kind, planes, solid = false) {
   const mat = src.clone();
   mat.transparent = kind !== WET.direct;
+  mat.forceSinglePass = true;
+  if (solid) {
+    mat.colorWrite = false;
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = 1;
+    mat.polygonOffsetUnits = 2;
+  }
   mat.premultipliedAlpha = true;
   mat.side = THREE.DoubleSide;
   mat.clippingPlanes = planes;
@@ -473,10 +482,14 @@ function wetGroups(source) {
     group.matrixAutoUpdate = false;
     group.visible = false;
     source.children.forEach(child => {
-      const mesh = new THREE.Mesh(child.geometry, wetMaterial(child.material, kind, planes));
-      mesh.matrixAutoUpdate = false;
-      mesh.renderOrder = order;
-      group.add(mesh);
+      // What shows through is half clear, so its depth goes first, or the deck
+      // would show through the hull.
+      for (const solid of kind === WET.direct ? [false] : [true, false]) {
+        const mesh = new THREE.Mesh(child.geometry, wetMaterial(child.material, kind, planes, solid));
+        mesh.matrixAutoUpdate = false;
+        mesh.renderOrder = order + (solid ? 0 : 0.5);
+        group.add(mesh);
+      }
     });
     gl.scene.add(group);
     return { kind, group };
