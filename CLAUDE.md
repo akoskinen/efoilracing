@@ -319,6 +319,15 @@ Same branch, `cursor/underwater`, 25 December 2026. Details are in the roadmap u
 
 Same branch, `cursor/underwater`, 25 December 2026. The board is Antti's own, a Lift5 Laird 5'2, built from product pictures by `tools/fixFoil.mjs` (shape in `lairdShape.mjs`, skin from `lairdArt.mjs`). Never edit `efoil.glb` by hand. In the model +X is starboard, so a scan or a normal glTF must be turned over first, or its logos read backwards. Its length and place over the mast are also in `engine.js` (`BOARD_LENGTH_M`, `DECK_AHEAD_OF_MAST_M`) and in `HULL_SLICES` in `rideHeight.js`: change them together.
 
+## Just landed: the board setup, step 1 (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. Details and Antti's decisions for the next steps are in the roadmap under "Milestone: the board setup".
+
+- **C Board setup** fills the screen with the real 3D board (`boardSetup.js`, drawn by `drawBoardPortrait` in `chaseBoard3d.js`). Drag to turn it, pinch or scroll to come closer. The ride waits while it is open, and a timed lap's clock with it.
+- Three colours of the Laird 5'2 in `boards.js`: Blue Java (the standard), Off-White and Hex Black. **Colours never change how it rides** (Antti). The skins come from `tools/lairdArt.mjs`, never drawn by hand.
+- The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. Every board rides on `STANDARD_TUNE` in `riders.js` (48 km/h) until the wings and propellers have numbers.
+- `body.setup-open` and `boardSetup.open` replace the old `pro-open`.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

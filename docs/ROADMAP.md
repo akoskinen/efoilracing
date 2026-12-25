@@ -159,7 +159,7 @@ The courses everyone sees on the World Map are a track library on the track boar
 - **Token:** publishing needs the board's `WRITE_TOKEN`. The first publish asks for it and keeps it in `localStorage` `efoil_cloud_token`, the same key the leaderboard edit uses. A rejected token is forgotten, so the next try asks again.
 - **On the board:** each course is its own row under its id (`PUT /tracks/:id`), because the worker takes at most 500 KB a request and the whole library is about 1.5 MB. The row `_library` holds the list of ids and is written last, so a half-finished upload never changes what riders load, and a course left out of the new file drops off the map. The worker did not change.
 - **Loading:** `loadGlobalTrackLibrary` in `trackSchema.js` asks the board for `_library` and its courses (at most 5 s), and uses the bundled `efoil-tracks-2026.json` when the board has no library or cannot be reached. Until the first publish, every page gets a 404 for `_library` in the console; that is expected. Saved tracks on a device still sit on top of the shared ones, as before.
-- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open Custom boards and Cmd-F does not go full screen.
+- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open the board setup and Cmd-F does not go full screen.
 
 ## One leaderboard per layout (13 December 2026, waiting for Antti's check)
 
@@ -477,6 +477,27 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
+
+## Milestone: the board setup (step 1, 25 December 2026)
+
+Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.
+
+Done: the three colours, and the full-screen view they are chosen in.
+
+- `tools/lairdArt.mjs picture.bmp art.bmp blue|white|hex` makes a skin from Lift's straight-on product picture. All three pictures have the same layout. Blue Java is inside `efoil.glb`, the others are `assets/board/laird-white.jpg` and `laird-hex.jpg`, loaded when first chosen. Hex Black's weave is drawn, 2.6 cm wide.
+- `setBoardSkin` in `chaseBoard3d.js` changes the rider's board, its reflection and the parts seen under water. The ghost keeps its own material.
+- The skin is matt (roughness 0.78). Shiny, a low sun ahead turned the black pad pale grey.
+- `drawBoardPortrait` uses the ride's own renderer. It places the board with `place()`, because the model is left-handed: turn it any other way and the logos read backwards.
+- The picture behind is the last frame, taken once and blurred. While it stands there the game under it is not drawn (`boardSetup.covers`).
+- Lift's logo is `img/lift-logo.svg`, from their own vector PDF.
+
+Antti's decisions for the next steps (25 December 2026):
+
+- Standard setup: Blue Java, 105 Havoc, 33 Carve back wing (or the 36 Glide), fixed propeller. It is the race setup he rides.
+- Front wings: 105 Havoc, 100 Surf V2, 72 LCX, 90 Vario. Back wings: 25 Glide, 31 Flow, 33 Carve, 36 Glide, 38 Surf V2. Propellers: fixed and folding.
+- A smaller back wing is twitchier in pitch, a bigger one steadier with more drag. The 33 Carve's winglets hold the board from slipping sideways. He gives the numbers later.
+- The leaderboard shows each lap's setup and lets others take it over. All old simulator laps may go when that goes live. Real laps from the app stay. Back up and ask him once more before deleting.
+- Later: tips by Antti, Piet, Carmine and Manel, in their own words only.
 
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 

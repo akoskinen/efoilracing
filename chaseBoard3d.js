@@ -34,6 +34,7 @@ import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
 import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
+const SKIN_URL = new URL('./assets/board/', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
 const MODEL_M = 0.5;
 // Streaks show how far a droplet moves against the board in this long, so
@@ -64,7 +65,8 @@ function setup() {
     renderer.localClippingEnabled = true;
 
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xb8c4cc, 2.7));
+    const sky = new THREE.HemisphereLight(0xffffff, 0xb8c4cc, 2.7);
+    scene.add(sky);
     const sun = new THREE.DirectionalLight(0xfff8ee, 1.6);
     // The same sun as the sky and the water. Scene y points north, its y south.
     sun.position.set(SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]);
@@ -82,7 +84,7 @@ function setup() {
       e.preventDefault();
       gl = null;
     });
-    gl = { canvas, renderer, scene, camera, water, below, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, sun, sky, water, below, bufW: 0, bufH: 0 };
     return gl;
   } catch (err) {
     console.warn('Chase board: WebGL unavailable', err);
@@ -149,6 +151,9 @@ function materialFor(json, bin, textures, index, water) {
   mat.roughness = Math.max(mat.roughness, 0.35);
   const texInfo = pbr.baseColorTexture;
   if (texInfo && textures[texInfo.index]) mat.map = textures[texInfo.index];
+  // Most of the skin is the foam pad and matt paint. Shiny, a low sun ahead
+  // turned the black pad pale grey.
+  if (mat.map?.userData.skin) { mat.roughness = Math.max(mat.roughness, 0.78); mat.metalness = 0; }
   mat.userData.baseColor = mat.color.clone();
   return mat;
 }
@@ -970,6 +975,7 @@ function loadTextures(json, bin) {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     tex.flipY = false;
+    tex.userData.skin = image.name === 'laird';
     textures[i] = tex;
     pending.push(new Promise((resolve) => {
       const img = new Image();
@@ -984,6 +990,45 @@ function loadTextures(json, bin) {
     }));
   }
   return { textures, pending };
+}
+
+// --- The board's colour ---
+// The rider's board, its reflection and what is under water share materials' maps,
+// and each copy keeps its own. The ghost stays as it is: it is pink anyway.
+const skins = new Map();   // file name → texture, ready to wear
+let skinAsked = null;
+
+function wearSkin() {
+  if (!craft) return;
+  const wear = skinAsked ? skins.get(skinAsked) : null;
+  if (skinAsked && !wear) return;
+  for (const group of [craft.root, craft.reflect, craft.sunk, ...(craft.wet || []).map(g => g.group)]) {
+    for (const { material } of group.children) {
+      if (!material.map?.userData.skin) continue;
+      if (!skins.has('')) skins.set('', material.map);
+      material.map = wear || skins.get('');
+    }
+  }
+}
+
+/** Paint the board: a picture in assets/board, or null for the model's own blue. */
+export function setBoardSkin(file) {
+  skinAsked = file || null;
+  if (!skinAsked || skins.has(skinAsked)) { wearSkin(); return; }
+  const img = new Image();
+  img.onload = () => {
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.flipY = false;
+    tex.userData.skin = true;
+    tex.needsUpdate = true;
+    skins.set(file, tex);
+    wearSkin();
+  };
+  // Without the picture the board stays the colour it was.
+  img.onerror = () => console.warn('Board colour: could not load', file);
+  img.src = new URL(file, SKIN_URL).href;
 }
 
 function loadModel() {
@@ -1012,7 +1057,7 @@ function loadModel() {
       craft.ghost.visible = false;
       craft.reflect.visible = false;
       craft.ghostReflect.visible = false;
-      return Promise.all(pending).then(() => craft);
+      return Promise.all(pending).then(() => { wearSkin(); return craft; });
     })
     .catch((err) => {
       console.warn('Chase board: model failed to load', err);
@@ -1529,7 +1574,7 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   const needW = Math.min(maxSide, Math.ceil(width / 256) * 256);
   const needH = Math.min(maxSide, Math.ceil(height / 256) * 256);
   const grow = needW > gl.bufW || needH > gl.bufH;
-  const shrink = gl.bufW * gl.bufH > 4 * needW * needH;
+  const shrink = gl.bufW * gl.bufH > 4 * needW * needH && performance.now() > portraitAt + 500;
   if (grow || shrink) {
     gl.bufW = shrink ? needW : Math.max(gl.bufW, needW);
     gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
@@ -1562,5 +1607,78 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     ctx.drawImage(gl.canvas, job.sx, job.sy, job.vw, job.vh, job.box.x0, job.box.y0, job.box.bw, job.box.bh);
   }
   ctx.restore();
+  return true;
+}
+
+// --- The board on its own (boardSetup.js) ---
+let portraitAt = -1e9;
+let portraitEye = null;
+const PORTRAIT_FOV = 26;
+const PORTRAIT_PIXELS = 2.6e6;
+const PORTRAIT_REACH_M = [0.98, 0.76];   // how far from its middle the picture reaches, across and up
+const PORTRAIT_RAISE = 0.045;            // the middle sits this much of the height above the picture's, over the buttons
+const PORTRAIT_LIGHT = 1.35;
+
+/**
+ * Draw the whole board, dry, over a w × h canvas: `yaw` and `tilt` (radians) are
+ * where it is looked at from, `near` how much closer than what shows all of it.
+ */
+export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near }) {
+  if (!setup() || !craft || !(w > 0 && h > 0)) {
+    loadModel();
+    return false;
+  }
+  portraitAt = performance.now();
+  const { renderer } = gl;
+  const most = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
+  const k = Math.min(1, most / w, most / h, Math.sqrt(PORTRAIT_PIXELS / (w * h)));
+  const vw = Math.max(1, Math.floor(w * k));
+  const vh = Math.max(1, Math.floor(h * k));
+  if (vw > gl.bufW || vh > gl.bufH) {
+    gl.bufW = Math.max(gl.bufW, Math.min(most, Math.ceil(vw / 256) * 256));
+    gl.bufH = Math.max(gl.bufH, Math.min(most, Math.ceil(vh / 256) * 256));
+    renderer.setSize(gl.bufW, gl.bufH, false);
+  }
+  if (!portraitEye) portraitEye = new THREE.PerspectiveCamera();
+  const eye = portraitEye;
+  const { min, max } = craft;
+  const mid = [0, 1, 2].map(i => (min[i] + max[i]) / 2 * MODEL_M);
+  const tanV = Math.tan(PORTRAIT_FOV / 2 * Math.PI / 180);
+  const away = Math.max(PORTRAIT_REACH_M[1] / tanV, PORTRAIT_REACH_M[0] / (tanV * vw / vh)) / near;
+  eye.fov = PORTRAIT_FOV;
+  eye.aspect = vw / vh;
+  eye.near = Math.max(0.05, away - 2);
+  eye.far = away + 3;
+  eye.up.set(0, 0, 1);
+  // The model's nose (+Z) points south here, where the sun is.
+  eye.position.set(-mid[0] + away * Math.cos(tilt) * Math.sin(yaw), -mid[2] - away * Math.cos(tilt) * Math.cos(yaw), mid[1] + away * Math.sin(tilt));
+  eye.lookAt(-mid[0], -mid[2], mid[1]);
+  eye.setViewOffset(vw, vh, 0, Math.round(vh * PORTRAIT_RAISE), vw, vh);
+  eye.updateProjectionMatrix();
+  eye.updateMatrixWorld(true);
+
+  setProp(null);
+  const { root } = craft;
+  place(root, { x: 0, y: 0, heading: Math.PI / 2 }, 1, false);
+  // No water to cut it.
+  gl.water[0].normal.set(0, 0, 1);
+  gl.water[0].constant = 1e6;
+  root.visible = true;
+  renderer.setViewport(0, gl.bufH - vh, vw, vh);
+  renderer.setScissor(0, gl.bufH - vh, vw, vh);
+  renderer.setScissorTest(true);
+  // A lamp over the viewer's left shoulder, so the side looked at is the lit one.
+  const { sun, sky } = gl;
+  const sunAt = sun.position.clone();
+  sun.position.set(-0.55, 0.75, 1).applyQuaternion(eye.quaternion);
+  sun.intensity *= PORTRAIT_LIGHT;
+  sky.intensity *= PORTRAIT_LIGHT;
+  renderer.render(gl.scene, eye);
+  sun.position.copy(sunAt);
+  sun.intensity /= PORTRAIT_LIGHT;
+  sky.intensity /= PORTRAIT_LIGHT;
+  root.visible = false;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(gl.canvas, 0, 0, vw, vh, 0, 0, w, h);
   return true;
 }

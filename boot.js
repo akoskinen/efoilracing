@@ -13,7 +13,7 @@
 // Every local module must be in MODULES. boot.test.js checks that.
 (function () {
   var MODULES = [
-    'bubbles.js', 'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
+    'boards.js', 'boardSetup.js', 'bubbles.js', 'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
     'chaseCam.js', 'chaseGround.js', 'chaseHills.js', 'chaseLand.js', 'chaseRings.js', 'chaseShore.js', 'chaseSpray.js',
     'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js',
     'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'ghostPose.js', 'glLocations.js', 'globe.js', 'haptics.js',

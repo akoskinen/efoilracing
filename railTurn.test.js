@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clampTune, presetTune, riderById } from './riders.js';
+import { clampTune, STANDARD_TUNE } from './riders.js';
 import {
   RAIL_DURATION_DEFAULT, RAIL_EASE_S, createRailDrag, createRailTurn,
   RAIL_WAKE_SCALE, railClearanceM, railDragFraction, railLateralM, railRadiusScale,
@@ -157,12 +157,10 @@ test('a half-second duration only just reaches the water', () => {
   assert.ok(peak < 61, peak);
 });
 
-test('every board stores a rail turn duration and an old tune keeps the default', () => {
-  for (const id of ['standard', 'antti', 'carmine', 'piet', 'manel']) {
-    const rider = riderById(id);
-    assert.equal(clampTune(presetTune(rider)).railSec, RAIL_DURATION_DEFAULT);
-  }
-  const preset = clampTune(presetTune(riderById('antti')));
+test('a tune stores a rail turn duration and an old one keeps the default', () => {
+  const preset = clampTune(STANDARD_TUNE);
+  assert.deepEqual(preset, STANDARD_TUNE);
+  assert.equal(preset.railSec, RAIL_DURATION_DEFAULT);
   const stored = { topKmh: 52, accelKmhS: 3.4, lean0: 60, lean30: 28, arc60: 62 };
   const merged = clampTune({ ...preset, ...stored });
   assert.equal(merged.railSec, 1.5);

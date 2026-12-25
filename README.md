@@ -45,9 +45,9 @@ Move the **right stick** to turn the globe like dragging it with a finger. Push 
 | **F** | Fullscreen. Top-right **F Fullscreen** |
 | **N** | Show or hide the ghost's rider name. Top-right **N Ghost name**, in the same group as the other blue links |
 | **B** | Leaderboard for the course you're on. It fills the screen. Filter on-water laps and simulator laps, the period (today, this week from Monday, this calendar year, all time), and the board brand. Each entry shows the brand and board. Esc closes it |
-| **C** | **C Custom boards**, including from the world map. The board fills the view: Standard, KOSKINEN, MAKA, VARKEVISSER, and ARPA. Swipe it or use the blue arrows beside the board. On a desktop the sliders sit beside the board, and Shift+Left / Shift+Right move between boards. On a phone, tap the board to flip to the sliders. Up and Down move between the settings, Left and Right change the value, Enter saves, Esc eases the sliders back to the last save and closes. **Reset** restores that board's stock setup |
+| **C** | **C Board setup**, including from the world map. The board fills the screen: drag to turn it, pinch or scroll to come closer. Pick Blue Java, Off-White or Hex Black with a tap or the arrow keys. Colours only change how it looks. **Ride it**, Esc or C goes back. The ride waits meanwhile, and a timed lap's clock with it |
 
-The top-right group is **C Custom boards** • **N Ghost name**, then **T World Map** • **F Fullscreen**, then **P Hide Path** when the course has a line. Top-left stays **Design a track**, with **Edit current track** under it. That opens the designer on the course you are riding.
+The top-right group is **C Board setup** • **N Ghost name**, then **T World Map** • **F Fullscreen**, then **P Hide Path** when the course has a line. Top-left stays **Design a track**, with **Edit current track** under it. That opens the designer on the course you are riding.
 
 HUD chrome (T / F / P / C / N, **Edit current track**, and **Customize ghost**) must work with a **finger** as well as a mouse. The race canvas captures touches for steer/throttle; new overlay controls need a ~44 px hit target and `bindChromeTap` (pointer/touch down, not `click` alone) so the canvas cannot steal the tap. Always verify on a touch device, not only with a cursor.
 

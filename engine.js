@@ -14,9 +14,10 @@ import {
   isSoundMuted, setSoundMuted, onSoundMuted, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
-  RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
-  riderById, riderDynamics, loadRiderState, saveRiderState, presetTune, clampTune
+  BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_LIFT_KMH, riderDynamics, STANDARD_TUNE
 } from "./riders.js";
+import { colourAfter, colourById, loadBoardState, saveBoardState } from "./boards.js";
+import { createBoardSetup } from "./boardSetup.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, speedLens, expandTileIndexRange,
@@ -26,7 +27,7 @@ import { drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies } from "./chaseB
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
 import { buzz } from "./haptics.js";
-import { warmUnder, drawChaseBoards, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
+import { warmUnder, drawBoardPortrait, drawChaseBoards, setBoardSkin, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearGhostSpray, clearSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
 import {
@@ -54,7 +55,7 @@ import { LENS_M, waterFog } from './underwater.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
-import { HighScoreManager } from './highscores.js';
+import { HighScoreManager, lastNickname } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
@@ -4893,7 +4894,6 @@ let padThrottle = 0;
 // Cross is the bottom button, Circle the right, Square the left, Triangle the top.
 let padDown = {};
 let padConnected = false;
-let padNudgeAt = 0;
 const triangle = triangleGesture();
 const mapMotion = globePadMotion();
 document.addEventListener('visibilitychange', () => {
@@ -4928,7 +4928,7 @@ function pollPadButtons(dt, list) {
   const previous = padDown;
   padDown = now;
   const rose = name => now[name] && !previous[name];
-  const pro = document.body.classList.contains('pro-open');
+  const pro = boardSetup.open;
   const confirm = atlasEls.confirm.classList.contains('open');
   const blocked = document.hidden || soundDialog.open || atlasPublishOpen() || camFlight;
   const action = triangle(now.triangle,
@@ -4940,7 +4940,6 @@ function pollPadButtons(dt, list) {
     return;
   }
   if (atlas.open && !pro) {
-    padNudgeAt = 0;
     // A new press returns like T. The hold that opened the map is still down.
     if (rose('triangle')) return closeAtlas();
     if (atlas.anim || atlas.pointers.size) return;
@@ -4959,29 +4958,12 @@ function pollPadButtons(dt, list) {
   if (action === 'map') return requestAtlas();
   if (action === 'cycle') cycleZoomStop(1);
   if (rose('r3')) resetPadChase();
-  if (rose('square') && !pro) setProRackOpen(true);
-  if (pro && !proReverting) {
-    if (rose('up')) cycleProSlider(-1);
-    if (rose('down')) cycleProSlider(1);
-    if (rose('left') || rose('right')) {
-      if (rose('left')) nudgeProSlider(-1);
-      if (rose('right')) nudgeProSlider(1);
-      padNudgeAt = 0.32;
-    } else if (now.left !== now.right) {
-      padNudgeAt -= dt;
-      if (padNudgeAt <= 0) {
-        nudgeProSlider(now.right ? 1 : -1);
-        padNudgeAt = 0.12;
-      }
-    } else {
-      padNudgeAt = 0;
-    }
-    if (rose('l1')) stepPro(-1);
-    if (rose('r1')) stepPro(1);
-    if (rose('cross')) saveProTune();
-    if (rose('circle')) revertProAndClose();
+  if (rose('square') && !pro) return openBoardSetup();
+  if (pro) {
+    if (rose('left') || rose('l1')) stepBoard(-1);
+    if (rose('right') || rose('r1')) stepBoard(1);
+    if (rose('cross') || rose('circle') || rose('square')) boardSetup.set(false);
   } else if (!pro) {
-    padNudgeAt = 0;
     if (rose('up')) toggleGhostLabel();
     if (rose('down')) toggleKeepCurrentGhost();
   }
@@ -5046,7 +5028,7 @@ function padChaseFromBlend() {
 function stepPadCamera(dt, list) {
   if (!(dt > 0)) return;
   const idle = camFlight || document.hidden || soundDialog.open ||
-    atlasEls.confirm.classList.contains('open') || document.body.classList.contains('pro-open');
+    atlasEls.confirm.classList.contains('open') || boardSetup.open;
   if (idle || atlas.open) {
     padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
   }
@@ -5141,7 +5123,7 @@ function resetTouchChase() {
 function stepTouchCamera(dt) {
   if (!(dt > 0)) return;
   if (!touchView.fingers) { touchPinch = 0; touchPinchDone = false; }
-  if (camFlight || atlas.open || document.body.classList.contains('pro-open')) {
+  if (camFlight || atlas.open || boardSetup.open) {
     touchView.stop();
     return;
   }
@@ -5231,7 +5213,7 @@ function leanCommand(stick) {
 
 function updateBankAngle(dt, stick, railDown) {
   const cmd = leanCommand(stick);
-  const button = !!railDown && !document.body.classList.contains('pro-open');
+  const button = !!railDown && !boardSetup.open;
 
   if (!cmd.sign) {
     // Letting the lean fall through upright keeps a held press as the
@@ -5333,17 +5315,10 @@ const lowFactor = 0.02084;
 let heading = 0;
 let speed   = 0;
 
-let riderState = loadRiderState();
-let activeRider = null;
+const boardState = loadBoardState();
+const activeRider = riderDynamics(STANDARD_TUNE);
+setBoardSkin(colourById(boardState.colour).skin);
 
-function applyActiveRider() {
-  const id = riderState.id;
-  activeRider = riderDynamics(riderState.tunes[id]);
-  activeRider.meta = riderById(id);
-  if (speed > activeRider.maxSpeed) speed = activeRider.maxSpeed;
-}
-
-applyActiveRider();
 const pos   = { x: 0, y: 0 };
 let oldPos  = { x: 0, y: 0 };
 
@@ -5365,6 +5340,7 @@ let currentLapTime = 0;
 let validCrossing  = false;
 let lastCrossingTime = 0;
 let rideSimPaused = false;
+let boardSetup = { open: false, covers: false };   // the real one is made at the end
 let rideSimPauseAt = 0;
 let prevPos = { x: 0, y: 0 };
 let wakeTrail = [];
@@ -5727,7 +5703,7 @@ function syncSwellPanel() {
       onOpen: () => cameraPanel?.close()
     });
   }
-  swellPanel.setVisible(!!currentTrack?.geo?.origin && !SKIP_WATER && !atlas.open && !document.body.classList.contains('pro-open'));
+  swellPanel.setVisible(!!currentTrack?.geo?.origin && !SKIP_WATER && !atlas.open && !boardSetup.open);
   swellPanel.refresh();
 }
 
@@ -5776,7 +5752,7 @@ function syncCameraPanel() {
       onOpen: () => swellPanel?.close()
     });
   }
-  cameraPanel.setVisible(isChaseZoom() && !atlas.open && !document.body.classList.contains('pro-open'));
+  cameraPanel.setVisible(isChaseZoom() && !atlas.open && !boardSetup.open);
 }
 
 // On a breaking wave the camera comes in low behind the board and looks
@@ -6152,7 +6128,7 @@ function nudgeZoomStop(dir) {
 }
 
 function drawZoomHint() {
-  if (document.body.classList.contains('pro-open')) return;
+  if (boardSetup.open) return;
   const now = performance.now();
   ctx.save();
   ctx.textAlign = 'center';
@@ -6722,7 +6698,7 @@ function drawReplayReadout(world) {
 }
 
 function drawGhostRiderLabel(worldX, worldY) {
-  if (!riderState.showLabel || !currentGhost) return;
+  if (!boardState.showLabel || !currentGhost) return;
   const name = ghostNameText(currentGhost);
   if (!name) return;
   const screen = ghostScreenPoint(worldX, worldY);
@@ -6742,11 +6718,7 @@ function drawGhostRiderLabel(worldX, worldY) {
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, 6);
   else ctx.rect(x, y, w, h);
   ctx.fill();
-  let accent = ghostReplay ? '#7fd4ff' : '#ff88ff';
-  if (currentGhost.riderId && RIDERS.some(r => r.id === currentGhost.riderId)) {
-    accent = currentGhost.riderId === 'antti' ? '#f2f2f2' : riderById(currentGhost.riderId).color;
-  }
-  ctx.fillStyle = accent;
+  ctx.fillStyle = ghostReplay ? '#7fd4ff' : '#ff88ff';
   ctx.fillRect(x, y, 3, h);
   ctx.fillStyle = '#fff';
   ctx.fillText(name, x + 10, y + h / 2);
@@ -6926,8 +6898,7 @@ function completeLap() {
             distance: distanceTraveled,
             time: currentLapTime,
             avgSpeed: avgSpeedKmh, // Store the calculated average speed
-            riderName: activeRider.meta.name,
-            riderId: activeRider.meta.id,
+            riderName: lastNickname() || 'Your lap',
             frames: recordedGhost.map(frame => ({
                 ...frame,
                 finalLapTime: currentLapTime
@@ -6956,8 +6927,7 @@ function completeLap() {
             highScoreManager.showInputForm(currentLapTime, recordedGhost, {
               kind: 'sim',
               brand: SIM_BRAND,
-              board: SIM_BOARD,
-              riderName: activeRider && activeRider.meta ? activeRider.meta.name : ''
+              board: SIM_BOARD
             });
         }, 500);
         
@@ -6993,8 +6963,7 @@ document.addEventListener('keydown', function(e) {
   // Cmd and Ctrl shortcuts belong to the browser (and the edit chords): Cmd-C
   // must not open the board rack, Cmd-F must not go full screen.
   if (e.ctrlKey || e.metaKey) return;
-  if (handleProKey(e)) return;
-  if (e.target && e.target.closest && e.target.closest('#proRack')) return;
+  if (handleSetupKey(e)) return;
 
   if (atlasEls.confirm.classList.contains('open')) {
     if (e.key === 'Escape') keepRacingFromAtlasConfirm();
@@ -7030,7 +6999,7 @@ document.addEventListener('keydown', function(e) {
       closeAtlas();
     } else if ((e.key === 'c' || e.key === 'C') && !e.repeat) {
       e.preventDefault();
-      setProRackOpen(true);
+      openBoardSetup();
     } else if ((e.key === 'n' || e.key === 'N') && !e.repeat) {
       e.preventDefault();
       toggleGhostLabel();
@@ -7110,7 +7079,7 @@ document.addEventListener('keydown', function(e) {
 
   if ((e.key === 'c' || e.key === 'C') && !e.repeat) {
     e.preventDefault();
-    setProRackOpen(true);
+    openBoardSetup();
     return;
   }
 
@@ -8007,7 +7976,7 @@ function drawTrack(intro) {
 // The lap list is DOM now (renderLapList). This keeps the per-frame ghost
 // HUD update on the old draw call.
 function drawTelemetry() {
-  if (document.body.classList.contains('pro-open')) return;
+  if (boardSetup.open) return;
   updateGhostStats();
 }
 
@@ -8931,19 +8900,9 @@ function drawBoardShadow(x, y, worldHeading, liftM) {
 // `screen` has the projected nose, tail and beam, and the path is already
 // in pixels.
 function fillRiderBoard(screen) {
-  const meta = activeRider.meta;
-  const stops = shineStops(BOARD_SHINE[meta.gloss]);
-  const ends = screen.nose && screen.tail ? screen : null;
-  if (stops.length && ends) {
-    const g = ctx.createLinearGradient(ends.nose.x, ends.nose.y, ends.tail.x, ends.tail.y);
-    stops.forEach(stop => g.addColorStop(stop.at, stop.color));
-    ctx.fillStyle = g;
-  } else {
-    ctx.fillStyle = meta.color;
-  }
+  ctx.fillStyle = colourById(boardState.colour).color;
   ctx.fill();
-  const lightEdge = meta.id === 'antti' || meta.gloss === 'silver' || meta.gloss === 'red';
-  ctx.strokeStyle = lightEdge ? 'rgba(255,255,255,0.9)' : 'rgba(0,0,0,0.4)';
+  ctx.strokeStyle = 'rgba(0,0,0,0.4)';
   // The outline stays a hairline, and never eats a board that is only a few
   // pixels wide.
   ctx.lineWidth = Math.min(1.5, screen.beamPx * 0.16);
@@ -9364,7 +9323,8 @@ function gameLoop(timestamp) {
     syncTouchControls();
     if (atlas.open) {
       AudioManager.step(dt, false);
-      const mapDrawn = drawAtlas();
+      const mapDrawn = boardSetup.covers || drawAtlas();
+      if (boardSetup.open) showBoardSetup(dt, pads);
       if (firstRide) stepFirstRide(mapDrawn);
       requestAnimationFrame(gameLoop);
       return;
@@ -9406,6 +9366,11 @@ function gameLoop(timestamp) {
   syncSwellPanel();
   stepWaveNow();
   perfMark('sim');
+  if (boardSetup.covers) {
+    showBoardSetup(dt, pads);
+    requestAnimationFrame(gameLoop);
+    return;
+  }
   if (atlas.open) {
     setGroundVisible(false);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -9518,8 +9483,24 @@ function gameLoop(timestamp) {
   }
   perfMark('hud');
   perfShow();
+  if (boardSetup.open) showBoardSetup(dt, pads);
 
   requestAnimationFrame(gameLoop);
+}
+
+// Drawn after the game, whose picture it takes to stand in front of.
+function showBoardSetup(dt, pads) {
+  if (!boardSetup.covers) boardSetup.cover(atlas.open ? [canvas] : [groundCanvas, canvas]);
+  for (const pad of pads) {
+    if (!pad?.connected) continue;
+    const dead = v => Math.abs(v || 0) < 0.12 ? 0 : v;
+    const x = dead(pad.axes[2]) || dead(pad.axes[0]);
+    const y = dead(pad.axes[3]) || dead(pad.axes[1]);
+    if (x || y) boardSetup.turn(-x * 420 * dt, y * 300 * dt);
+    const pull = (pad.buttons[7]?.value || 0) - (pad.buttons[6]?.value || 0);
+    if (Math.abs(pull) > 0.05) boardSetup.zoom(Math.exp(pull * dt));
+  }
+  boardSetup.frame(dt);
 }
 
 // --- Ghost Export / Import Controls ---
@@ -9862,7 +9843,7 @@ if (ON_PHONE) {
 function hudIsBusy() {
   const body = document.body;
   return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
-    !!camFlight || body.classList.contains('pro-open') || chromeMenuOpen() ||
+    !!camFlight || boardSetup.open || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') ||
     document.getElementById('cameraPanel')?.hidden === false ||
     document.getElementById('swellPanel')?.hidden === false;
@@ -10202,7 +10183,7 @@ const touchControls = {
     // The thumb on the control rides. Every other finger moves the camera.
     applyRideTouches(touches) {
         const rail = touchDrive.rail;
-        const steering = ridingByTouch() && !ghostReplay && !document.body.classList.contains('pro-open');
+        const steering = ridingByTouch() && !ghostReplay && !boardSetup.open;
         const others = touchDrive.update(
             Array.from(touches, t => ({ id: t.identifier, x: t.clientX, y: t.clientY })),
             steering ? driveLayout(window.innerWidth, window.innerHeight) : null
@@ -10351,7 +10332,7 @@ let touchPlaced = '';
 // waits at no power without one, and the numbers show only under a thumb.
 function syncTouchControls() {
     const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
-        !document.body.classList.contains('pro-open');
+        !boardSetup.open;
     if (show !== touchShown) {
         touchEls.host.classList.toggle('on', show);
         touchShown = show;
@@ -10642,374 +10623,71 @@ export function resumeGame() {
 
 const highScoreManager = new HighScoreManager();
 
-let setProRackOpen = () => {};
-let proSliderIndex = 0;
-let proReverting = false;
-
-function shineStops(shine) {
-  if (!shine || !shine.length) return [];
-  return shine.map((stop, i) => (
-    typeof stop === 'string'
-      ? { at: shine.length === 1 ? 0 : i / (shine.length - 1), color: stop }
-      : stop
-  ));
+// --- The board setup (boardSetup.js) ---
+function pickBoard(id) {
+  boardState.colour = colourById(id).id;
+  setBoardSkin(colourById(id).skin);
+  saveBoardState(boardState);
+  boardSetup.show(boardState.colour);
 }
 
-const PRO_SLIDERS = [
-  { id: 'riderTop', key: 'topKmh', label: 'Top speed', unit: 'km/h', digits: 1 },
-  { id: 'riderAccel', key: 'accelKmhS', label: 'Acceleration', unit: 'km/h/s', digits: 1 },
-  { id: 'riderLean0', key: 'lean0', label: 'Lean to 30°', unit: '°/s', digits: 0 },
-  { id: 'riderLean30', key: 'lean30', label: 'Lean past 30°', unit: '°/s', digits: 0 },
-  { id: 'riderArc', key: 'arc60', label: 'Arc at 60 km/h', unit: 'm', digits: 0 },
-  { id: 'riderRail', key: 'railSec', label: 'Rail turn duration', unit: 's', digits: 1 }
-];
-
-let savedTunes = JSON.parse(JSON.stringify(riderState.tunes));
-
-function formatTuneValue(value, digits) {
-  return digits ? Number(value).toFixed(digits) : String(Math.round(value));
+function stepBoard(dir) {
+  pickBoard(colourAfter(boardState.colour, dir).id);
 }
 
-function persistSavedRiders() {
-  saveRiderState({
-    id: riderState.id,
-    showLabel: riderState.showLabel,
-    tunes: savedTunes
-  });
+function openBoardSetup() {
+  if (gamePaused || camFlight || atlas.anim || startHold) return;
+  boardSetup.set(true, atlas.open ? 'Done' : 'Ride it');
 }
 
-function proTuneDirty() {
-  return JSON.stringify(riderState.tunes[riderState.id]) !== JSON.stringify(savedTunes[riderState.id]);
-}
-
-const BOARD_PREVIEW_PATH = 'M70 18 C96 32 110 68 116 114 C122 162 116 208 106 250 C98 284 94 304 90 316 L50 316 C46 304 42 284 34 250 C24 208 18 162 24 114 C30 68 44 32 70 18 Z';
-
-function boardMarkup(rider) {
-  const stops = shineStops(BOARD_SHINE[rider.gloss]);
-  const gradient = stops.length
-    ? `<linearGradient id="proShine" x1="0" y1="0" x2="0" y2="1">${stops.map(s => `<stop offset="${s.at * 100}%" stop-color="${s.color}"/>`).join('')}</linearGradient>`
-    : '';
-  const fill = stops.length ? 'url(#proShine)' : rider.color;
-  const lightEdge = rider.id === 'antti' || rider.gloss === 'silver' || rider.gloss === 'red';
-  const stroke = lightEdge ? 'rgba(255,255,255,0.82)' : 'rgba(0,0,0,0.35)';
-  const sw = rider.id === 'antti' ? 2.5 : 1.25;
-  const streakEnd = rider.gloss === 'silver' || rider.gloss === 'red' ? 190 : 250;
-  const streakOpacity = rider.gloss === 'gold' ? 0.72 : (stops.length ? 0.42 : 0.18);
-  return `<svg viewBox="0 0 140 330" aria-hidden="true"><defs>
-    <clipPath id="proClip"><path d="${BOARD_PREVIEW_PATH}"/></clipPath>
-    ${gradient}
-  </defs>
-    <ellipse cx="70" cy="322" rx="30" ry="4" fill="rgba(0,0,0,0.35)"/>
-    <path d="${BOARD_PREVIEW_PATH}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="miter"/>
-    <g clip-path="url(#proClip)">
-      <path d="M78 46 C92 100 88 150 74 ${streakEnd}" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" opacity="${streakOpacity}"/>
-    </g>
-  </svg>`;
-}
-
-const proWide = window.matchMedia('(min-width: 1000px)');
-function rackIsWide() { return proWide.matches; }
-
-function paintSlider(row, value = riderState.tunes[riderState.id][row.key]) {
-  const lim = RIDER_LIMITS[row.key];
-  const t = (value - lim.min) / (lim.max - lim.min);
-  const fill = document.getElementById(row.id + 'Fill');
-  const thumb = document.getElementById(row.id + 'Thumb');
-  const label = document.getElementById(row.id + 'Val');
-  const track = document.getElementById(row.id);
-  const text = `${formatTuneValue(value, row.digits)} ${row.unit}`;
-  if (fill) fill.style.width = `${t * 100}%`;
-  if (thumb) thumb.style.left = `${t * 100}%`;
-  if (label) label.textContent = text;
-  if (track) {
-    track.setAttribute('aria-valuenow', String(value));
-    track.setAttribute('aria-valuetext', text);
-  }
-}
-
-function applySlider(row, raw) {
-  riderState.tunes[riderState.id] = clampTune({
-    ...riderState.tunes[riderState.id],
-    [row.key]: raw
-  });
-  applyActiveRider();
-  paintSlider(row);
-  const save = document.getElementById('proSave');
-  if (save) save.classList.toggle('dirty', proTuneDirty());
-}
-
-function syncProSelection() {
-  const rows = document.querySelectorAll('#proSliders .proSlider');
-  rows.forEach((row, i) => {
-    const on = i === proSliderIndex;
-    row.classList.toggle('active', on);
-    const track = row.querySelector('.proTrack');
-    if (track) track.tabIndex = on ? 0 : -1;
-  });
-  if (!document.body.classList.contains('pro-open')) return;
-  const track = rows[proSliderIndex] && rows[proSliderIndex].querySelector('.proTrack');
-  if (track && document.activeElement !== track) track.focus({ preventScroll: true });
-}
-
-function saveProTune() {
-  savedTunes[riderState.id] = clampTune(riderState.tunes[riderState.id]);
-  riderState.tunes[riderState.id] = clampTune(savedTunes[riderState.id]);
-  persistSavedRiders();
-  syncProRack();
-}
-
-function revertProAndClose() {
-  if (proReverting) return;
-  const id = riderState.id;
-  const from = { ...riderState.tunes[id] };
-  const to = { ...savedTunes[id] };
-  const same = Object.keys(to).every(key => from[key] === to[key]);
-  if (same) {
-    setProRackOpen(false);
-    return;
-  }
-  proReverting = true;
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const t0 = performance.now();
-  const dur = reduce ? 0 : 380;
-  const tick = now => {
-    const u = dur === 0 ? 1 : Math.min(1, (now - t0) / dur);
-    const e = 1 - Math.pow(1 - u, 3);
-    const mixed = {};
-    for (const key of Object.keys(to)) mixed[key] = from[key] + (to[key] - from[key]) * e;
-    riderState.tunes[id] = clampTune(mixed);
-    applyActiveRider();
-    for (const row of PRO_SLIDERS) paintSlider(row, mixed[row.key]);
-    const save = document.getElementById('proSave');
-    if (save) save.classList.toggle('dirty', u < 1);
-    if (u < 1) requestAnimationFrame(tick);
-    else {
-      riderState.tunes[id] = clampTune(to);
-      applyActiveRider();
-      proReverting = false;
-      setProRackOpen(false);
-    }
-  };
-  requestAnimationFrame(tick);
-}
-
-function cycleProSlider(dir) {
-  proSliderIndex = (proSliderIndex + dir + PRO_SLIDERS.length) % PRO_SLIDERS.length;
-  syncProSelection();
-}
-
-function nudgeProSlider(dir) {
-  const row = PRO_SLIDERS[proSliderIndex];
-  const lim = RIDER_LIMITS[row.key];
-  applySlider(row, riderState.tunes[riderState.id][row.key] + dir * lim.step);
-}
-
-function handleProKey(e) {
-  if (!document.body.classList.contains('pro-open')) return false;
-  if (proReverting) {
-    e.preventDefault();
-    return true;
-  }
-  if (e.key === 'ArrowUp') { e.preventDefault(); cycleProSlider(-1); return true; }
-  if (e.key === 'ArrowDown') { e.preventDefault(); cycleProSlider(1); return true; }
-  if (e.shiftKey && rackIsWide() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-    e.preventDefault();
-    if (!e.repeat) stepPro(e.key === 'ArrowRight' ? 1 : -1);
-    return true;
-  }
-  if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeProSlider(-1); return true; }
-  if (e.key === 'ArrowRight') { e.preventDefault(); nudgeProSlider(1); return true; }
-  if (e.key === 'Enter' && !e.repeat) { e.preventDefault(); saveProTune(); return true; }
-  if (e.key === 'Escape') { e.preventDefault(); revertProAndClose(); return true; }
-  if ((e.key === 'c' || e.key === 'C') && !e.repeat) { e.preventDefault(); setProRackOpen(false); return true; }
-  return false;
-}
-
-function syncProRack() {
-  const rider = riderById(riderState.id);
-  const front = document.getElementById('proFront');
-  if (!front) return;
-  const wide = rackIsWide();
-  const card = document.getElementById('proCard');
-  if (wide && card) card.classList.remove('flipped');
-  front.innerHTML = `<div class="proBoard">${boardMarkup(rider)}</div>`;
-  const name = document.getElementById('proName');
-  if (name) name.textContent = rider.name;
-  if (wide) {
-    front.removeAttribute('role');
-    front.removeAttribute('aria-pressed');
-    front.tabIndex = -1;
-    front.setAttribute('aria-label', `${rider.name}'s board`);
-  } else {
-    front.setAttribute('role', 'button');
-    front.tabIndex = 0;
-    front.setAttribute('aria-label', `Flip ${rider.name}'s board to customize`);
-    front.setAttribute('aria-pressed', card && card.classList.contains('flipped') ? 'true' : 'false');
-  }
-  for (const row of PRO_SLIDERS) paintSlider(row);
-  syncProSelection();
-  const save = document.getElementById('proSave');
-  if (save) save.classList.toggle('dirty', proTuneDirty());
-  const nameBtn = document.getElementById('ghostLabelBtn');
-  if (nameBtn) {
-    nameBtn.setAttribute('aria-pressed', riderState.showLabel ? 'true' : 'false');
-    nameBtn.classList.toggle('off', !riderState.showLabel);
-  }
-}
-
-function selectPro(id) {
-  if (!RIDERS.some(r => r.id === id)) return;
-  riderState.id = id;
-  applyActiveRider();
-  persistSavedRiders();
-  syncProRack();
-}
-
-function stepPro(dir) {
-  const i = RIDERS.findIndex(r => r.id === riderState.id);
-  const next = RIDERS[(i + dir + RIDERS.length) % RIDERS.length];
-  selectPro(next.id);
+function handleSetupKey(e) {
+  if (!boardSetup.open) return false;
+  // Tab and the button it stands on work as on any page.
+  if (e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('#boardSetup button'))) return true;
+  const done = e.key === 'Escape' || e.key === 'Enter' || e.key === 'c' || e.key === 'C';
+  if (done && !e.repeat) boardSetup.set(false);
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') stepBoard(-1);
+  else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') stepBoard(1);
+  // The other keys belong to the ride, which is waiting.
+  e.preventDefault();
+  return true;
 }
 
 function toggleGhostLabel() {
-  riderState.showLabel = !riderState.showLabel;
-  persistSavedRiders();
-  syncProRack();
+  boardState.showLabel = !boardState.showLabel;
+  saveBoardState(boardState);
+  syncGhostLabelBtn();
 }
 
-function initProRack() {
-  const btn = document.getElementById('pickProBtn');
-  const rack = document.getElementById('proRack');
-  const front = document.getElementById('proFront');
-  if (!btn || !rack || !front) return;
+function syncGhostLabelBtn() {
+  const btn = document.getElementById('ghostLabelBtn');
+  btn.setAttribute('aria-pressed', boardState.showLabel ? 'true' : 'false');
+  btn.classList.toggle('off', !boardState.showLabel);
+}
 
-  const sliders = document.getElementById('proSliders');
-  for (const row of PRO_SLIDERS) {
-    const lim = RIDER_LIMITS[row.key];
-    const wrap = document.createElement('div');
-    wrap.className = 'proSlider';
-    wrap.innerHTML = `<div class="proSliderHead"><span>${row.label}</span><b id="${row.id}Val"></b></div>
-      <div class="proTrack" id="${row.id}" role="slider" tabindex="0" aria-label="${row.label}" aria-orientation="horizontal" aria-valuemin="${lim.min}" aria-valuemax="${lim.max}">
-        <div class="proTrackLine"></div>
-        <div class="proTrackFill" id="${row.id}Fill"></div>
-        <div class="proThumb" id="${row.id}Thumb"></div>
-      </div>`;
-    sliders.appendChild(wrap);
-    const track = wrap.querySelector('.proTrack');
-    const valueFromX = clientX => {
-      const rect = track.getBoundingClientRect();
-      const span = rect.width || 1;
-      const t = Math.max(0, Math.min(1, (clientX - rect.left) / span));
-      return lim.min + t * (lim.max - lim.min);
-    };
-    track.addEventListener('pointerdown', e => {
-      if (e.button) return;
-      e.preventDefault();
-      e.stopPropagation();
-      proSliderIndex = PRO_SLIDERS.indexOf(row);
-      syncProSelection();
-      track.setPointerCapture(e.pointerId);
-      applySlider(row, valueFromX(e.clientX));
-    });
-    track.addEventListener('pointermove', e => {
-      if (!track.hasPointerCapture(e.pointerId)) return;
-      e.preventDefault();
-      applySlider(row, valueFromX(e.clientX));
-    });
+boardSetup = createBoardSetup({
+  root: document.getElementById('boardSetup'),
+  draw: drawBoardPortrait,
+  bindTap: bindChromeTap,
+  onPick: pickBoard,
+  // The ride waits, a timed lap and its clock too.
+  onOpen() {
+    for (const key of Object.keys(keys)) keys[key] = false;
+    setupPausedRide = !atlas.open && !rideSimPaused;
+    if (setupPausedRide) pauseRideSim();
+  },
+  onClose() {
+    if (setupPausedRide) resumeRideSim({ music: true });
+    setupPausedRide = false;
   }
+});
+let setupPausedRide = false;
+boardSetup.show(boardState.colour);
+bindChromeTap(document.getElementById('boardSetupBtn'), openBoardSetup);
+bindChromeTap(document.getElementById('ghostLabelBtn'), toggleGhostLabel);
+bindChromeTap(document.getElementById('editTrackLink'), editCurrentTrack);
+syncGhostLabelBtn();
 
-  const card = document.getElementById('proCard');
-  const setRackOpen = open => {
-    rack.classList.toggle('open', open);
-    document.body.classList.toggle('pro-open', open);
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (!open && card) card.classList.remove('flipped');
-    if (open) {
-      proSliderIndex = 0;
-      syncProRack();
-    }
-  };
-  setProRackOpen = setRackOpen;
-  bindChromeTap(btn, () => setRackOpen(!rack.classList.contains('open')));
-  const bindStep = (el, dir) => {
-    if (!el) return;
-    let swallowClick = 0;
-    el.addEventListener('pointerdown', e => {
-      if (e.button) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.pointerType === 'mouse') return;
-      swallowClick = performance.now() + 700;
-      stepPro(dir);
-    });
-    el.addEventListener('click', e => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (performance.now() < swallowClick) return;
-      stepPro(dir);
-    });
-  };
-  bindStep(document.getElementById('proPrev'), -1);
-  bindStep(document.getElementById('proNext'), 1);
-  bindChromeTap(document.getElementById('proSave'), () => saveProTune());
-  bindChromeTap(document.getElementById('proReset'), () => {
-    const stock = clampTune(presetTune(riderById(riderState.id)));
-    riderState.tunes[riderState.id] = stock;
-    savedTunes[riderState.id] = stock;
-    applyActiveRider();
-    persistSavedRiders();
-    syncProRack();
-  });
-  bindChromeTap(document.getElementById('ghostLabelBtn'), toggleGhostLabel);
-  bindChromeTap(document.getElementById('editTrackLink'), editCurrentTrack);
-
-  rack.addEventListener('click', e => {
-    if (e.target === rack) setRackOpen(false);
-  });
-  proWide.addEventListener('change', () => {
-    if (rackIsWide() && card) card.classList.remove('flipped');
-    syncProRack();
-  });
-
-  let drag = null;
-  front.addEventListener('pointerdown', e => {
-    if (e.button) return;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
-    front.setPointerCapture(e.pointerId);
-  });
-  front.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 10) drag.moved = true;
-  });
-  const endDrag = e => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const dx = e.clientX - drag.x;
-    const dy = e.clientY - drag.y;
-    const moved = drag.moved;
-    drag = null;
-    if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      stepPro(dx < 0 ? 1 : -1);
-      return;
-    }
-    if (!moved && !rackIsWide()) {
-      card.classList.toggle('flipped');
-      syncProRack();
-    }
-  };
-  front.addEventListener('pointerup', endDrag);
-  front.addEventListener('pointercancel', () => { drag = null; });
-  front.addEventListener('keydown', e => {
-    if (rackIsWide()) return;
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    card.classList.toggle('flipped');
-    syncProRack();
-  });
-
-  syncProRack();
-}
-
-initProRack();
 
 requestAnimationFrame(gameLoop);
 

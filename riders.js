@@ -1,12 +1,12 @@
 ////////////////////////////////////////////////////////////
-// riders.js — rider presets, saved fine-tuning, and the
-// mapping from those numbers onto the physics in engine.js
+// riders.js — how the board rides: the numbers, and how
+// they become the physics in engine.js
 ////////////////////////////////////////////////////////////
 
 export const SPEED_CONVERSION = 0.6;
 export const BOARD_LIFT_KMH = 15;
 export const BANK_ANGLE_MAX = 55;
-/** Internal units per second. × 0.6 ≈ 7.4 km/h/s, shared by every rider. */
+/** Internal units per second. × 0.6 ≈ 7.4 km/h/s, whatever the setup. */
 export const DECEL_RATE = 12.333;
 
 /** Full-lean arc at 60 km/h on the stock table (80 m at 30° × 0.90). */
@@ -39,55 +39,8 @@ export const RIDER_LIMITS = {
 
 const TUNE_KEYS = Object.keys(RIDER_LIMITS);
 
-/**
- * Rack order. These are the stock tunes. Reset restores them.
- * gloss paints the board from nose to tail. Silver and red stay
- * their color through 70% of the length, then fall off to black.
- */
-export const RIDERS = [
-  { id: 'standard', name: 'Standard', color: '#00ccff', gloss: 'solid', topKmh: 48, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72, railSec: 1.5 },
-  { id: 'antti', name: 'KOSKINEN', color: '#141414', gloss: 'solid', topKmh: 52, accelKmhS: 3.4, lean0: 60, lean30: 28, arc60: 62, railSec: 1.5 },
-  { id: 'carmine', name: 'MAKA', color: '#d5d8de', gloss: 'silver', topKmh: 54.5, accelKmhS: 4.5, lean0: 70, lean30: 30, arc60: 66, railSec: 1.5 },
-  { id: 'piet', name: 'VARKEVISSER', color: '#d4a017', gloss: 'gold', topKmh: 57.5, accelKmhS: 5, lean0: 61, lean30: 22, arc60: 70, railSec: 1.5 },
-  { id: 'manel', name: 'ARPA', color: '#e53935', gloss: 'red', topKmh: 59.5, accelKmhS: 5.2, lean0: 72, lean30: 42, arc60: 50, railSec: 1.5 }
-];
-
-/** Stock before this tune pass. A save that still matches it takes the new stock. */
-const PREVIOUS_STOCK = {
-  standard: { topKmh: 60, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72 },
-  antti: { topKmh: 60, accelKmhS: 3.3, lean0: 60, lean30: 28, arc60: 62 },
-  carmine: { topKmh: 66, accelKmhS: 3.3, lean0: 60, lean30: 28, arc60: 92 },
-  piet: { topKmh: 66, accelKmhS: 5.1, lean0: 40, lean30: 10, arc60: 100 },
-  manel: { topKmh: 66, accelKmhS: 5.1, lean0: 60, lean30: 28, arc60: 50 }
-};
-
-/**
- * Nose-to-tail paint. `at` is 0 at the nose and 1 at the tail.
- * A string list is spaced evenly, which is how the gold shine is drawn.
- */
-export const BOARD_SHINE = {
-  gold: ['#fff6cf', '#f2d56a', '#fff4c2', '#d4a017', '#8a6410'],
-  silver: [
-    { at: 0, color: '#f5f6f8' },
-    { at: 0.28, color: '#ffffff' },
-    { at: 0.7, color: '#d5d8de' },
-    { at: 1, color: '#080808' }
-  ],
-  red: [
-    { at: 0, color: '#ff564c' },
-    { at: 0.4, color: '#e53935' },
-    { at: 0.7, color: '#e53935' },
-    { at: 1, color: '#080808' }
-  ]
-};
-
-const STORAGE_KEY = 'efoil_rider_v1';
-
-export function presetTune(rider) {
-  const tune = {};
-  for (const key of TUNE_KEYS) tune[key] = rider[key];
-  return tune;
-}
+/** How every board rides until the wings and propellers have numbers of their own. */
+export const STANDARD_TUNE = { topKmh: 48, accelKmhS: 3.3, lean0: 40, lean30: 10, arc60: 72, railSec: 1.5 };
 
 export function clampTune(tune) {
   const out = {};
@@ -100,10 +53,6 @@ export function clampTune(tune) {
     out[key] = Math.round((lim.min + steps * lim.step) * 1000) / 1000;
   }
   return out;
-}
-
-export function riderById(id) {
-  return RIDERS.find(r => r.id === id) || RIDERS.find(r => r.id === 'standard');
 }
 
 /** Scale only the 40 and 60 km/h rows so full lean at 60 km/h equals arc60. */
@@ -130,38 +79,4 @@ export function riderDynamics(tune) {
     baseline: tables.baseline,
     reduce: tables.reduce
   };
-}
-
-function tunesMatch(a, b) {
-  const left = clampTune(a);
-  const right = clampTune(b);
-  return TUNE_KEYS.every(key => left[key] === right[key]);
-}
-
-export function loadRiderState() {
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'); } catch { saved = null; }
-  const tunes = {};
-  for (const rider of RIDERS) {
-    const preset = clampTune(presetTune(rider));
-    const stored = saved && saved.tunes && saved.tunes[rider.id];
-    const previous = PREVIOUS_STOCK[rider.id];
-    if (stored && !(previous && tunesMatch(stored, previous))) {
-      tunes[rider.id] = clampTune({ ...preset, ...stored });
-    } else {
-      tunes[rider.id] = preset;
-    }
-  }
-  const id = RIDERS.some(r => r.id === (saved && saved.id)) ? saved.id : 'standard';
-  return { id, showLabel: !(saved && saved.showLabel === false), tunes };
-}
-
-export function saveRiderState(state) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      id: state.id,
-      showLabel: state.showLabel !== false,
-      tunes: state.tunes
-    }));
-  } catch { /* private mode */ }
 }

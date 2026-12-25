@@ -64,7 +64,7 @@ function el(tag, className, text) {
 // The name a rider last saved a lap under, offered again next time.
 const NICKNAME_KEY = 'efoil_nickname';
 
-function lastNickname() {
+export function lastNickname() {
   try { return (localStorage.getItem(NICKNAME_KEY) || '').slice(0, 24); } catch { return ''; }
 }
 
