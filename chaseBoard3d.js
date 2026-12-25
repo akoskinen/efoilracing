@@ -420,7 +420,7 @@ for (int i = 0; i < 6; i++) {
 vec3 in_ = foot + level * (s / max(away, 1e-3));
 float after = length(wp.xyz - in_);
 vec3 ray = normalize(in_ - uEye);
-wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.55;
+wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.2;
 float cosAir = clamp(up / max(after, 1e-3), 0.0, 1.0);
 vShow = 0.92 * (1.0 - pow(1.0 - cosAir, 3.0));` : ''}
 vWay = length(wp.xyz - uEye) / uPpm;
@@ -471,7 +471,7 @@ float top_ = dot(normalize(normal), normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 
 vec2 n_ = vSpot * 7.0;
 n_ += vec2(sin(n_.y * 0.7 + uTime * 1.3), sin(n_.x * 0.8 - uTime * 1.1)) * 1.3;
 float net_ = pow(1.0 - abs(sin(n_.x * 0.6 + uTime) * cos(n_.y * 0.55 - uTime * 0.8)), 5.0);
-outgoingLight *= ${kind === WET.over ? '0.42' : '0.30 + 0.34 * smoothstep(-0.5, 0.8, top_) + 0.75 * net_ * smoothstep(-0.35, 0.5, top_)'};
+outgoingLight *= ${kind === WET.over ? '0.42 + 0.35 * smoothstep(-0.6, 0.8, top_)' : '0.30 + 0.34 * smoothstep(-0.5, 0.8, top_) + 0.75 * net_ * smoothstep(-0.35, 0.5, top_)'};
 diffuseColor.a *= vShow;
 #include <opaque_fragment>`).replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
 gl_FragColor.rgb = mix(mix(uFog, uFogUp, clamp(vRise * 0.5 + 0.5, 0.0, 1.0)), gl_FragColor.rgb, exp(-vec3(0.30, 0.10, 0.085) * vWay));`);

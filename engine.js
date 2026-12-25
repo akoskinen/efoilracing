@@ -17,7 +17,7 @@ import {
   RIDERS, RIDER_LIMITS, BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_SHINE, BOARD_LIFT_KMH,
   riderById, riderDynamics, loadRiderState, saveRiderState, presetTune, clampTune
 } from "./riders.js";
-import {
+import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, speedLens, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
@@ -1077,21 +1077,23 @@ function stepGaze(dt, cam, overM, r) {
 
 // --- The eye under water (underwater.js) ---
 // On a breaking wave the camera goes where it goes, into the water too, and
-// anywhere else the player can take it down past the surface. It never rests
-// in the surface: it keeps to one side by DIVE_CLEAR_M, and changes sides once
-// the place it wants to be is DIVE_PAST_M beyond, so it cannot flicker there.
+// anywhere the player can take it down past the surface. Nothing holds it at
+// the surface then: it goes where the stick or the finger puts it, half in too.
+// Left alone on a wave it does not rest in the surface: it keeps to one side by
+// DIVE_CLEAR_M, and changes sides once the place it wants to be is DIVE_PAST_M
+// beyond, so it cannot flicker there.
 const DIVE_CLEAR_M = 0.35;
 const DIVE_PAST_M = 0.25;
 const DIVE_TAU = 0.1;
-const DIVE_DEEPEST_M = 3;
-const DIVE_PER_CLIMB_M = 1.3;
+const DIVE_DEEPEST_M = 5;
+const DIVE_REEF_M = 3;      // where there is a bottom
 const DIVE_WAVE_S = [-1, 5];
 const DIVE_ASK_S = 0.12;
 const DIVE_STAY_S = 0.9;
 const DIVE_FAR_M = 1;
 // `off` is how far the eye is from where the pose has it, metres. `eye` is
 // what the picture needs to know, or null with the eye well clear of the water.
-const dive = { sideS: 9, askS: 0, wet: false, free: false, k: 0, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null };
+const dive = { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null };
 const bubbles = createBubbles();
 let diveWarm = 0;
 let diveScape = null;
@@ -1110,7 +1112,7 @@ function stepDive(dt) {
   const venue = isChaseZoom() && !atlas.open && !camFlight ? venueWater() : null;
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
   if (!venue || venue.amount < 1 || introLineCameraFocus(rideIntroFrame)) {
-    Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null });
+    Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null });
     stepGaze(dt, viewCamera(), 0, r);
     return;
   }
@@ -1126,33 +1128,40 @@ function stepDive(dt) {
   const still = cam.eyeZ / ppm - dive.off[2];
   const riding = waveRide.state.mode !== 'off' && !ghostReplaySample && !lapActive;
   const fr = riding && sea.surf && sea.up > 0 ? surfFrame(sea.surf.place, sea.surf.waves, x * ppm, y * ppm) : null;
-  dive.sink += ((padChase?.sinkM || 0) - dive.sink) * (1 - Math.exp(-dt / 0.12));
+  dive.sink += ((padChase?.sinkM || 0) - dive.sink) * (1 - Math.exp(-dt / 0.04));
   if (dive.sink < 0.002) dive.sink = 0;
-  dive.free = dive.sink > 0.02 || !!(fr && fr.T > DIVE_WAVE_S[0] && fr.T < DIVE_WAVE_S[1]);
-  dive.clamp += ((dive.free ? 0 : 1) - dive.clamp) * (1 - Math.exp(-dt / 0.25));
+  const steered = dive.sink > 0.02;
+  dive.keep += ((steered ? 0 : 1) - dive.keep) * (1 - Math.exp(-dt / (steered ? 0.05 : 0.4)));
+  dive.free = steered || !!(fr && fr.T > DIVE_WAVE_S[0] && fr.T < DIVE_WAVE_S[1]);
+  dive.clamp += ((dive.free ? 0 : 1) - dive.clamp) * (1 - Math.exp(-dt / 0.15));
   const z = still - dive.sink;
   const at = eyeWater(x, y, z);
   // A place it only brushes is not worth a splash, and once in it stays a while.
-  const change = dive.wet ? at.depth < -DIVE_PAST_M : dive.free && at.depth > DIVE_PAST_M;
+  const past = steered ? 0.03 : DIVE_PAST_M;
+  const change = dive.wet ? at.depth < -past : dive.free && at.depth > past;
   dive.sideS += dt;
   dive.askS = change ? dive.askS + dt : 0;
-  if (change && (dive.askS > DIVE_ASK_S && dive.sideS > DIVE_STAY_S || Math.abs(at.depth) > DIVE_FAR_M)) {
+  if (change && (steered || dive.askS > DIVE_ASK_S && dive.sideS > DIVE_STAY_S || Math.abs(at.depth) > DIVE_FAR_M)) {
     dive.wet = !dive.wet;
     dive.sideS = dive.askS = 0;
   }
-  if (dive.wet && !dive.sideS) {
+  if (dive.wet && !dive.sideS && dive.dryS > 1) {
     bubbles.dive(rideNowMs() / 1000, x, y, z);
   }
+  dive.dryS = dive.wet ? 0 : (dive.dryS || 0) + dt;
   let out = 0;
   if (dive.wet) out = Math.max(-1, Math.min(0, at.depth - DIVE_CLEAR_M));
   else if (dive.free) out = Math.min(1, Math.max(0, at.depth + DIVE_CLEAR_M));
+  out *= dive.keep;
   const a = 1 - Math.exp(-dt / DIVE_TAU);
   dive.push = dive.push.map((v, i) => {
     const next = v + (at.n[i] * out - v) * a;
     return Math.abs(next) < 1e-4 ? 0 : next;
   });
   dive.off = [dive.push[0], dive.push[1], dive.push[2] - dive.sink];
-  dive.k += ((dive.wet ? 1 : 0) - dive.k) * a;
+  // Steered through, the look turns with the depth, not all at once.
+  const under = steered ? smooth01(-0.3, 0.7, at.depth) : dive.wet ? 1 : 0;
+  dive.k += (under - dive.k) * a;
   if (dive.k < 1e-3) dive.k = 0;
   const now = eyeWater(x + dive.off[0], y + dive.off[1], still + dive.off[2]);
   dive.eye = now.depth > -LENS_M && (dive.wet || dive.free || dive.k > 0) ? now : null;
@@ -4598,7 +4607,7 @@ const SURF_NEAR_M = 3.3;
 function stepSurfOver(dt, w) {
   let want = 0;
   let near = 1;
-  if (surfHold.on && !dive.wet && !(w && w.cover >= 0.3)) {
+  if (surfHold.on && !dive.wet && !(padChase?.sinkM > 0) && !(w && w.cover >= 0.3)) {
     const cam = viewCamera();
     const { place: p, waves } = sea.surf;
     const base = (padChase || padChaseFromBlend()).heightM;
@@ -4656,7 +4665,7 @@ function stepSurfRide(dt) {
     ? smooth01(-8, -5, w.T) * (1 - smooth01(3.2, 5, w.T)) * smooth01(1, 1.8, w.waveM) * (1 - smooth01(3.2, 5, w.u / w.waveM)) : 0;
   // A wave between the eye and the board also brings the camera in.
   // It stays in for a while, or it would go in and out by turns.
-  surfRide.hiddenS = w && !dive.wet && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
+  surfRide.hiddenS = w && !dive.wet && !(padChase?.sinkM > 0) && surfHides(pos.x, pos.y, w) ? 2.5 : Math.max(0, surfRide.hiddenS - dt);
   const hidden = surfRide.hiddenS > 0 ? 1 : 0;
   stepSurfOver(dt, w);
   stepSurfHold(dt, w, riding * smooth01(0.35, 0.6, line));
@@ -5082,15 +5091,12 @@ function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   if (!padChase) padChase = padChaseFromBlend();
   padChase.orbit = angleDelta(0, padChase.orbit + orbit);
   const [hLo, hHi] = CHASE_LIMITS.heightM;
-  // All the way down it goes on through the surface, and up from there first.
-  const sunk = padChase.sinkM || 0;
-  if (climb > 0 && sunk > 0) {
-    padChase.sinkM = Math.max(0, sunk - climb * DIVE_PER_CLIMB_M);
-    climb = 0;
-  } else if (climb < 0 && padChase.heightM <= hLo * 1.001 && venueWater()) {
-    padChase.sinkM = Math.min(DIVE_DEEPEST_M, sunk - climb * DIVE_PER_CLIMB_M);
-  }
-  padChase.heightM = Math.max(hLo, Math.min(hHi, padChase.heightM * Math.exp(climb)));
+  // One height all the way down, on through the surface and back.
+  const was = padChase.heightM - (padChase.sinkM || 0);
+  const deepest = venueWater() ? hLo - (sea.surf ? DIVE_REEF_M : DIVE_DEEPEST_M) : hLo;
+  const to = Math.max(deepest, Math.min(hHi, climbTo(was, climb, Math.hypot(padChase.behindM, padChase.heightM))));
+  padChase.heightM = Math.max(hLo, to);
+  padChase.sinkM = Math.max(0, hLo - to);
   // A glide keeps the angle down to the board and changes the distance.
   const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
   const want = Math.max(PAD_CHASE_NEAR_M, Math.min(Math.max(farM, d), d * Math.exp(zoom)));

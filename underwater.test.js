@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SUN_UNDER, tintLift, waterFog } from './underwater.js';
+import { SUN_UNDER, beamStep, tintLift, waterFog } from './underwater.js';
 import { BUBBLES_MAX, TRAIL_S, createBubbles, mastAir, tipAir } from './bubbles.js';
-import { SURF_SPOTS, placeSurf, surfAt, surfDepth, surfStart, surfWaves } from './surf.js';
-import { makeCamera } from './chaseCam.js';
+import { SURF_UNDER_VERT, SURF_VERT, SURF_SPOTS, placeSurf, surfAt, surfDepth, surfStart, surfWaves } from './surf.js';
+import { climbTo, makeCamera } from './chaseCam.js';
 import { underHz } from './waterSound.js';
 
 const near = (a, b, e, why) => assert.ok(Math.abs(a - b) < e, `${why || ''} ${a} is not ${b}`);
@@ -122,4 +122,28 @@ test('the sound goes dull under water', () => {
   assert.equal(underHz(0), 20000);
   near(underHz(1), 420, 1e-6);
   assert.ok(underHz(0.5) < 4000);
+});
+
+test('a held stick takes the camera through the surface at one pace', () => {
+  let h = 1.2;
+  const steps = [];
+  for (let i = 0; i < 60; i++) {
+    const to = climbTo(h, -0.02, 6);
+    steps.push(h - to);
+    h = to;
+  }
+  assert.ok(h < -1, `it gets under: ${h}`);
+  assert.ok(Math.max(...steps) - Math.min(...steps) < 1e-9, 'no slower at the water');
+  near(climbTo(20, -0.02, 25), 20 * Math.exp(-0.02), 1e-9, 'high up as before');
+});
+
+test('the beams of light keep their place for a slow eye and never flash by for a fast one', () => {
+  near(beamStep(0.001, 1 / 60), 0.001, 1e-4);
+  for (const ms of [5, 12, 25]) assert.ok(beamStep(ms / 60, 1 / 60) * 60 < 1.4, `${ms} m/s`);
+  assert.equal(beamStep(50, 1 / 60), 0, 'a jump of the camera is no movement');
+});
+
+test('the wave from inside is softened, and from outside as it was', () => {
+  assert.notEqual(SURF_UNDER_VERT, SURF_VERT);
+  assert.ok(SURF_VERT.includes('float ds = 0.4;') && !SURF_UNDER_VERT.includes('float ds = 0.4;'));
 });

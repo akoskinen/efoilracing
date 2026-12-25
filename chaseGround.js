@@ -416,7 +416,7 @@ export function createGroundRenderer(canvas) {
           if (surf === undefined) surf = createSurfGpu(gl, link);
           gl.clear(gl.DEPTH_BUFFER_BIT);
           if (surf) surf.draw(sea.surf, camera, air, view, surface, 8, p => deep.look(p, eye, air, tint));
-        } : null);
+        } : null, sea ? sea.surf : null);
       };
       if (eye && air && venue && eye.depth >= LENS_M) {
         drawUnder();

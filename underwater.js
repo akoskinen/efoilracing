@@ -8,8 +8,12 @@
 //
 // Three layers: the water itself with its shafts of light, the level surface
 // or the bottom at the end of each sight line; then the breaking wave from
-// inside (the same mesh as surf.js, another look); then specks that hang in
-// the water, which show how fast it goes by.
+// inside (the same mesh as surf.js, another look); then what hangs in the
+// water: specks, near and far, that show how the eye moves, and the air that
+// white water drives down, on its way back up.
+//
+// Every layer gets the light in the water from one function (lightIn), with
+// the same beams, so no layer ends in an edge of its own.
 //
 // While the eye goes through the surface both pictures are drawn, and each
 // pixel takes the one its own piece of the lens is in: the waterline runs
@@ -38,6 +42,24 @@ export const SUN_UNDER = (() => {
   return [SUN_DIR[0] * k, SUN_DIR[1] * k, Math.sqrt(1 - (s * k) ** 2)];
 })();
 
+// Two ways across the beams of light, which all run along SUN_UNDER.
+const BEAM_SIDE = (() => {
+  const [x, y, z] = SUN_UNDER;
+  const l = Math.hypot(x, y);
+  const a = [-y / l, x / l, 0];
+  return [a, [-z * a[1], z * a[0], x * a[1] - y * a[0]]];
+})();
+// The beams stay where they are while the eye moves slowly. Faster than this,
+// m/s, they come along, or they would flash by at riding speed.
+const BEAM_PASS_MS = 1.4;
+
+/** How far the beams' pattern moves for an eye that moved `m` metres in `dt`. */
+export function beamStep(m, dt) {
+  if (!(dt > 0)) return 0;
+  const v = Math.abs(m) / dt;
+  return v > 200 ? 0 : m / (1 + v / BEAM_PASS_MS);
+}
+
 /** The water's own light, straight ahead: what far things fade into (chaseBoard3d.js). */
 export function waterFog(tint, up = 0) {
   const t = Math.max(0, Math.min(1, up * 0.5 + 0.5));
@@ -57,8 +79,11 @@ const UNDER_GLSL = `
 uniform vec4 u_lens;     // the way out of the water, and metres under it
 uniform float u_waterUp; // metres of water over the eye
 uniform vec3 u_lift;
+uniform vec2 u_beamAt;   // where the eye is among the beams, metres
 const vec3 SHAFTS = vec3(0.11, 0.21, 0.19);
 const vec3 SUN_IN = ${vec3(SUN_UNDER)};
+const vec3 BEAM_A = ${vec3(BEAM_SIDE[0])};
+const vec3 BEAM_B = ${vec3(BEAM_SIDE[1])};
 bool dryLens(vec3 dir, float ahead) {
   return u_lens.w < ${f(LENS_M)} && u_lens.w - ${f(LENS_AHEAD_M)} / max(ahead, 0.2) * dot(dir, u_lens.xyz) < 0.0;
 }
@@ -71,6 +96,31 @@ vec3 waterGlow(vec3 d) {
 }
 vec3 through(vec3 c, vec3 d, float m) {
   return mix(waterGlow(d), c, exp(-vec3(0.30, 0.066, 0.052) * m));
+}
+// The sun in the water between the eye and what is \`far\` metres off. Swells
+// gather it into beams that run down from the surface, all the same way, so
+// they seem to spread from where the sun stands. Looked up on three rounds
+// about the eye along that way: there a beam is one straight line by itself.
+float beamsIn(vec3 d, float far) {
+  vec2 q = vec2(dot(d, BEAM_A), dot(d, BEAM_B));
+  float s = max(length(q), 0.03);
+  q /= s;
+  float sum = 0.0;
+  float r = 3.5;
+  for (int i = 0; i < 3; i++) {
+    float t = r / s;
+    float over = max(u_waterUp - t * d.z, 0.0);
+    vec2 p = (u_beamAt + q * r) / (0.20 * r) + float(i) * vec2(2.1, 4.7);
+    float v = sin(p.x + 1.3 * sin(p.y * 0.7 + 0.13 * u_time)) * sin(p.y * 1.1 + 1.1 * sin(p.x * 0.6 - 0.10 * u_time));
+    sum += smoothstep(-0.15, 1.0, v) * exp(-0.045 * t - 0.075 * over) * smoothstep(0.75 * t, 1.4 * t, far);
+    r *= 2.3;
+  }
+  return sum;
+}
+vec3 lightIn(vec3 d, float far) {
+  float toSun = max(dot(d, SUN_IN), 0.0);
+  float haze = 0.85 * (1.0 - exp(-0.13 * min(far, 24.0))) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
+  return SHAFTS * (haze + beamsIn(d, far) * (0.5 + 0.8 * toSun * toSun)) * u_lift;
 }
 `;
 
@@ -93,28 +143,6 @@ ${WAVE_GLSL}
 ${SWELL_GLSL}
 ${WATER_GLSL}
 ${UNDER_GLSL}
-// Thin bright lines that drift and cross, as sunlight does under ripples. In
-// sines, not from a texture: added up along a sight line, a texture's own
-// steps show as a weave.
-float netAt(vec2 m) {
-  vec2 p = m * 1.5;
-  p += 1.2 * vec2(sin(p.y * 0.8 + 0.5 * u_time), sin(p.x * 0.7 - 0.4 * u_time));
-  p += 0.5 * vec2(sin(p.y * 1.9 - 0.7 * u_time), sin(p.x * 2.1 + 0.6 * u_time));
-  float c = 1.0 - abs(0.5 * sin(p.x) + 0.5 * sin(p.y * 1.13 + 0.9));
-  return c * c * c;
-}
-float shafts(vec3 d, float far) {
-  float sum = 0.0;
-  float go = min(far, 16.0);
-  for (int i = 0; i < 12; i++) {
-    float t = go * (float(i) + 0.5) / 12.0;
-    vec3 p = d * t;
-    float over = max(u_waterUp - p.z, 0.05);
-    vec2 q = u_eyeM.xy + p.xy + SUN_IN.xy / SUN_IN.z * over;
-    sum += netAt(q) * exp(-0.13 * t - 0.10 * over);
-  }
-  return sum * go / 12.0;
-}
 void main() {
   float vx = gl_FragCoord.x - u_view.x * 0.5;
   float vu = gl_FragCoord.y - u_view.y * 0.5;
@@ -150,14 +178,15 @@ void main() {
       seen = mix(sky, mirror, 0.02 + 0.98 * pow(1.0 - cosOut, 4.0));
     }
     seen = mix(seen, vec3(0.80, 0.93, 0.95), wave.z * 0.85);
-    c = through(seen, d, t);
+    // No line where the surface runs out into the distance.
+    c = mix(c, through(seen, d, t), smoothstep(0.004, 0.10, d.z));
     far = t;
   } else if (d.z < -0.04) {
     vec4 reef = reefSee(vec3(0.0, 0.0, u_eyeUp / u_ppm), d);
     c = c * reef.a + reef.rgb * 0.8;
     if (reef.a < 0.9) far = 5.0 / -d.z;
   }
-  c += SHAFTS * 0.8 * shafts(d, far) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
+  c += lightIn(d, far);
   c = mix(c, WASH, u_dim);
   // Banding shows in smooth dark water.
   c += (waveHash(gl_FragCoord.xy + 7.3) - 0.5) / 160.0;
@@ -224,7 +253,7 @@ void main() {
   float sgn = n0.z < 0.0 ? -1.0 : 1.0;
   vec3 tx = vec3(1.0 - n0.x * n0.x * k, -n0.x * n0.y * k, -n0.x * sgn);
   vec3 ty = vec3(-n0.x * n0.y * k, 1.0 - n0.y * n0.y * k, -n0.y * sgn);
-  vec3 n = normalize(n0 - tx * a.x - ty * a.y - vec3(-way.y, way.x, 0.0) * comb * smoothstep(0.1, 0.6, steep));
+  vec3 n = normalize(n0 - tx * a.x - ty * a.y - vec3(-way.y, way.x, 0.0) * comb * smoothstep(0.1, 0.6, steep) * smoothstep(0.5, 5.0, abs(on.x)));
   n = normalize(mix(n0, n, smoothstep(0.0, 0.25, abs(out0))));
   if (dot(d, n) < 0.03) n = normalize(n + d * (0.03 - dot(d, n)));
   vec3 out_ = refract(d, -n, 1.333);
@@ -248,7 +277,11 @@ void main() {
     seen = mix(air, mirror, 0.02 + 0.98 * pow(1.0 - cosOut, 4.0));
   }
   // White water from inside is cloud on cloud, lit from above.
-  float much = v_look.x;
+  // Where its two halves shut on each other it is all white water, and along
+  // the surface one sees the water mirrored in it, not the foam on it.
+  float peak = 1.0 - smoothstep(1.5, 6.0, abs(on.x) / u_surfSlow);
+  float much = max(v_look.x, 0.9 * peak * smoothstep(1.7, 2.6, T) * (1.0 - smoothstep(5.0, 8.0, T)) * (1.0 - smoothstep(${f(rows.flat + 2)}, ${f(rows.flat + 8)}, q)));
+  much *= smoothstep(0.0, 0.16, abs(out0));
   if (much > 0.01) {
     float s = sqrt(u_surfSlow);
     vec2 p = vec2(on.x, on.y + u_surfWave.z * u_surfWave.x) / s;
@@ -263,18 +296,16 @@ void main() {
     seen = mix(seen, mix(vec3(0.02, 0.17, 0.21), vec3(0.80, 0.95, 0.94), light), min(thick + 0.35 * much, 1.0));
   }
   vec3 c = through(seen, d, distM);
-  // The shafts between here and there, all in one.
-  c += SHAFTS * 1.9 * (1.0 - exp(-0.13 * min(distM, 16.0))) * (0.35 + 0.65 * smoothstep(-0.7, 0.6, d.z));
+  c += lightIn(d, distM);
   c = mix(c, WASH, u_dim);
   gl_FragColor = vec4(c, v_look.w);
 }
 `;
 
-// Specks that hang in the water, in a box that goes along with the eye.
-const BOX_M = 9;
-const SPECK_VERT = `
-attribute vec4 a_speck;
-uniform float u_eyeZ;
+// What hangs in the water, in a box that goes along with the eye. Each point
+// keeps its own place in the world. The small box shows the eye's own moves,
+// the large one gives the water its depth.
+const POINT_CAMERA = `
 uniform vec2 u_f;
 uniform vec3 u_r3;
 uniform vec3 u_u3;
@@ -283,36 +314,107 @@ uniform float u_cp;
 uniform float u_focal;
 uniform vec2 u_view;
 uniform float u_ppm;
-uniform vec3 u_box;  // the eye's place in the box, 0..1
-uniform float u_ceil; // the surface over the eye, metres
+uniform float u_boxM;
+uniform vec3 u_box;    // the eye's place in the box, 0..1
+uniform float u_time;
+uniform float u_in;    // 0..1 as the lens goes under
 varying float v_a;
-void main() {
-  vec3 p = (fract(a_speck.xyz - u_box) - 0.5) * ${f(BOX_M)};
-  float r = length(p);
+varying float v_far;
+float seePoint(vec3 p) {
   vec3 d = p * u_ppm;
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
-  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
-  float px = (0.004 + 0.010 * a_speck.w * a_speck.w) * u_ppm * u_focal / max(vd, 1.0);
-  gl_PointSize = clamp(px, 1.2, 9.0);
-  v_a = (1.0 - smoothstep(0.30, 0.5, r / ${f(BOX_M)})) * smoothstep(0.25, 0.8, r) * step(p.z, u_ceil) * min(px, 1.0) * (0.25 + 0.5 * a_speck.w);
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 1.0, vd);
+  v_far = length(p);
+  return u_ppm * u_focal / max(vd, 1.0);
+}
+`;
+const SPECK_VERT = `
+attribute vec4 a_speck;
+uniform float u_ceil;  // the surface over the eye, metres
+uniform vec2 u_size;   // of the smallest, and how much larger the largest
+${POINT_CAMERA}
+void main() {
+  vec3 p = (fract(a_speck.xyz - u_box) - 0.5) * u_boxM;
+  p += 0.12 * sin(u_time * (0.25 + 0.3 * a_speck.yzx) + 6.28 * a_speck.zxy);
+  float px = (u_size.x + u_size.y * a_speck.w * a_speck.w) * seePoint(p);
+  float r = v_far / u_boxM;
+  gl_PointSize = clamp(px, 1.5, 11.0);
+  v_a = u_in * (1.0 - smoothstep(0.30, 0.5, r)) * smoothstep(0.25, 0.9, v_far) * step(p.z, u_ceil) * min(px / 1.5, 1.0) * (0.35 + 0.5 * a_speck.w);
 }
 `;
 const SPECK_FRAG = `
 precision mediump float;
 varying float v_a;
+varying float v_far;
 void main() {
   vec2 g = gl_PointCoord * 2.0 - 1.0;
-  float a = v_a * (1.0 - smoothstep(0.2, 1.0, dot(g, g)));
+  float a = v_a * (1.0 - smoothstep(0.15, 1.0, dot(g, g))) * exp(-0.05 * v_far);
   if (a < 0.01) discard;
   gl_FragColor = vec4(0.72, 0.93, 0.92, a);
 }
 `;
-const SPECKS = 420;
+const SPECKS = 450;
+const SPECK_BOXES = [[9, 0.004, 0.010], [30, 0.014, 0.024]];
+
+// The air under white water. The wave drives it down where it has broken and
+// runs on, and the air comes up behind it, thinning out, in clouds.
+const RISE_VERT = `
+attribute vec4 a_speck;
+uniform float u_plane;
+uniform vec4 u_surfPlace;
+uniform vec4 u_surfWave;
+uniform float u_surfFull;
+uniform float u_surfSlow;
+uniform float u_surfWide;
+uniform vec2 u_surfSide;
+${POINT_CAMERA}
+void main() {
+  float big = step(0.96, a_speck.w);
+  float up = mix(0.20 + 0.55 * a_speck.w, 0.12, big);
+  vec3 p = (fract(a_speck.xyz - u_box) - 0.5) * u_boxM;
+  // Up and down only as far as the air goes, by a size that never changes.
+  float low = 1.0 + 0.75 * u_surfFull;
+  float tall = low + 0.3 * u_surfFull;
+  p.z = u_plane - low + tall * fract(a_speck.z + up * u_time / tall);
+  vec2 rel = p.xy - u_surfPlace.xy / u_ppm;
+  // Drawn together into clouds.
+  vec2 pull = 0.75 * u_surfSlow * vec2(sin(rel.x * 2.1 / u_surfSlow + sin(rel.y * 0.7)), sin(rel.y * 1.9 / u_surfSlow + sin(rel.x * 0.6)));
+  p.xy += 0.6 * pull;
+  rel += 0.6 * pull;
+  vec2 way = u_surfPlace.zw;
+  float along = dot(rel, way);
+  float across = dot(rel, vec2(-way.y, way.x));
+  float s = abs(across);
+  float h = u_surfWave.y;
+  // Seconds since the wave came by here, and how long it had been breaking.
+  float age = u_surfWave.x - s * s / (1400.0 * u_surfWide * u_surfWave.z) - along / u_surfWave.z;
+  float r3 = 3.0 * u_surfWide;
+  float T = (u_surfWave.x - age - (sqrt(s * s + r3 * r3) - r3) / u_surfWave.w) / u_surfSlow;
+  float old = max(age, 0.0) / u_surfSlow;
+  float much = smoothstep(0.6, 1.6, T) * (1.0 - smoothstep(u_surfSide.x, u_surfSide.y, s / u_surfWide))
+    * smoothstep(-1.1 * h / u_surfWave.z, 0.1, age) * exp(-old / 3.5);
+  vec2 c = vec2(across, along) / u_surfSlow;
+  float cloud = 0.5 + 0.5 * sin(c.x * 0.8 + 1.7 * sin(c.y * 0.5)) * sin(c.y * 0.9 + 1.4 * sin(c.x * 0.45 + 2.0));
+  float deepest = (0.8 + h * (0.30 + 0.30 * exp(-old / 2.0))) * (0.45 + 0.9 * cloud);
+  float deep = u_plane - p.z;
+  much *= (1.0 - smoothstep(0.35 * deepest, deepest, deep)) * (0.25 + 0.75 * cloud);
+  p.xy += 0.05 * sin(u_time * (2.0 + 2.5 * a_speck.yx) + 6.28 * a_speck.xy);
+  float px = mix(0.016 + 0.050 * a_speck.w * a_speck.w * a_speck.w, 0.12 + 6.0 * (a_speck.w - 0.96), big) * seePoint(p);
+  gl_PointSize = clamp(px, 1.5, 130.0);
+  v_a = u_in * much * min(px / 1.5, 1.0) * mix(0.95, 0.22, big) * smoothstep(0.4, mix(1.2, 3.5, big), v_far)
+    * (1.0 - smoothstep(0.36, 0.5, v_far / u_boxM));
+  if (v_a < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+`;
+const RISES = 9000;
+const RISE_BOX_M = [24, 56];
 
 /** Everything here in the ground renderer's context. `link` builds a program. */
 export function createUnderwater(gl, link) {
   const full = link(FULL_VERT, UNDER_FRAG);
   const specks = link(SPECK_VERT, SPECK_FRAG);
+  const rise = link(RISE_VERT, SPECK_FRAG);
+  const coarse = !!globalThis.matchMedia?.('(pointer: coarse)').matches;
   const quad = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -320,7 +422,21 @@ export function createUnderwater(gl, link) {
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
   const speckBuf = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, speckBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from({ length: SPECKS * 4 }, rnd), gl.STATIC_DRAW);
+  gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from({ length: RISES * 4 }, rnd), gl.STATIC_DRAW);
+
+  const beam = { at: [0, 0], eye: null, time: 0 };
+  function stepBeams(eyeM, time) {
+    const dt = time - beam.time;
+    if (beam.eye && dt > 0 && dt < 0.5) {
+      const moved = eyeM.map((v, i) => v - beam.eye[i]);
+      const across = BEAM_SIDE.map(a => a[0] * moved[0] + a[1] * moved[1] + a[2] * moved[2]);
+      const go = Math.hypot(...across);
+      const k = go > 0 ? beamStep(go, dt) / go : 0;
+      beam.at = beam.at.map((v, i) => v + across[i] * k);
+    }
+    beam.eye = [...eyeM];
+    beam.time = time;
+  }
 
   /** What every program with UNDER_GLSL needs, for `eye` (see draw). */
   function look(p, eye, air, tint) {
@@ -328,6 +444,7 @@ export function createUnderwater(gl, link) {
     gl.uniform4f(at('u_lens'), eye.n[0], eye.n[1], eye.n[2], eye.depth);
     gl.uniform1f(at('u_waterUp'), Math.max(0.05, eye.up));
     gl.uniform3fv(at('u_lift'), tintLift(tint));
+    gl.uniform2f(at('u_beamAt'), beam.at[0], beam.at[1]);
     gl.uniform3f(at('u_eyeM'), air.eyeM[0], air.eyeM[1], air.eyeM[2]);
     gl.uniform1f(at('u_skyTime'), air.time);
     gl.uniform1f(at('u_time'), air.time % 1000);
@@ -346,9 +463,11 @@ export function createUnderwater(gl, link) {
     look,
     /**
      * `eye`: { depth, n, up, plane } in metres (engine.js eyeWater). `view` and
-     * `surface` as in chaseGround.js. `wave()` draws the breaking wave.
+     * `surface` as in chaseGround.js. `wave()` draws the breaking wave of
+     * `surf` ({ place, waves }, surf.js), with its depth.
      */
-    draw(eye, camera, air, tint, view, surface, wave) {
+    draw(eye, camera, air, tint, view, surface, wave, surf = null) {
+      stepBeams(air.eyeM, air.time);
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
       view(full);
@@ -358,15 +477,44 @@ export function createUnderwater(gl, link) {
       points(full, 'a_pos', quad, 2, gl.TRIANGLES, 3);
       if (wave) wave();
       if (eye.depth < LENS_M) return;
-      view(specks);
-      const at = name => uniformLoc(gl, specks, name);
-      gl.uniform1f(at('u_ppm'), air.ppm);
-      const wrap = v => { const k = v / BOX_M; return k - Math.floor(k); };
-      gl.uniform3f(at('u_box'), wrap(air.eyeM[0]), wrap(air.eyeM[1]), wrap(air.eyeM[2] + 0.02 * air.time));
-      gl.uniform1f(at('u_ceil'), eye.up);
       gl.enable(gl.BLEND);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-      points(specks, 'a_speck', speckBuf, 4, gl.POINTS, SPECKS);
+      // The wave left its depth: what is behind its face does not show.
+      if (wave) gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      const hang = (p, boxM) => {
+        view(p);
+        const at = name => uniformLoc(gl, p, name);
+        const wrap = v => v / boxM - Math.floor(v / boxM);
+        gl.uniform1f(at('u_ppm'), air.ppm);
+        gl.uniform1f(at('u_boxM'), boxM);
+        gl.uniform3f(at('u_box'), wrap(air.eyeM[0]), wrap(air.eyeM[1]), wrap(air.eyeM[2]));
+        gl.uniform1f(at('u_time'), air.time % 1000);
+        gl.uniform1f(at('u_in'), Math.min(1, (eye.depth - LENS_M) / 0.4));
+        return at;
+      };
+      for (const [boxM, small, more] of SPECK_BOXES) {
+        const at = hang(specks, boxM);
+        gl.uniform1f(at('u_ceil'), Math.max(eye.up, eye.plane));
+        gl.uniform2f(at('u_size'), small, more);
+        points(specks, 'a_speck', speckBuf, 4, gl.POINTS, SPECKS);
+      }
+      for (const w of surf ? surf.waves : []) {
+        if (w.t < 0 || w.h < 0.3) continue;
+        const p = surf.place;
+        const at = hang(rise, Math.max(RISE_BOX_M[0], Math.min(RISE_BOX_M[1], w.full * 5)));
+        const off = w.off * p.ppm;
+        gl.uniform1f(at('u_plane'), eye.plane);
+        gl.uniform4f(at('u_surfPlace'), p.x - p.dy * off - camera.eyeX, p.y + p.dx * off - camera.eyeY, p.dx, p.dy);
+        gl.uniform4f(at('u_surfWave'), w.t, w.h, p.speed, p.peel);
+        gl.uniform1f(at('u_surfFull'), w.full);
+        gl.uniform1f(at('u_surfSlow'), p.slow);
+        gl.uniform1f(at('u_surfWide'), p.wide);
+        gl.uniform2f(at('u_surfSide'), p.side[0], p.side[1]);
+        points(rise, 'a_speck', speckBuf, 4, gl.POINTS, coarse ? RISES / 3 : RISES);
+      }
+      gl.depthMask(true);
+      gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.BLEND);
     }
   };

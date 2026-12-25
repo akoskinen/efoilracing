@@ -394,17 +394,21 @@ Antti's brief: white water hit the board like something hard, a tiny ripple jolt
 
 **The camera** (`stepDive`, `eyeWater` in `engine.js`, `surfDepth` in `surf.js`)
 
-- `surfDepth` says how far any point is inside a wave's section, the tube counting as air. The eye keeps 0.35 m to one side of the surface, changes sides only when the place it wants to be is well past it, and then stays at least 0.9 s, so it cannot flicker.
-- It may go in on a breaking wave, or when the player takes the chase camera down past its lowest height (`padChase.sinkM`, to 3 m). While a wave only passes a waiting rider the eye is still lifted over it.
+- `surfDepth` says how far any point is inside a wave's section, the tube counting as air. Left alone on a wave the eye keeps 0.35 m to one side of the surface, changes sides only when the place it wants to be is well past it, and then stays at least 0.9 s, so it cannot flicker.
+- It may go in on a breaking wave, or when the player takes the chase camera down past its lowest height (`padChase.sinkM`, to 3 m over a reef and 5 m elsewhere). Steered down there it is free: no push off the surface, and the same pace all the way through it (`climbTo` in `chaseCam.js`). Before, the height went by e-folds, so it crawled toward the water and then stuck (Antti, 25 December 2026). While a wave only passes a waiting rider the eye is still lifted over it.
 - Under water the eye may look over the horizon, up at the board. `makeCamera` takes the eye's own place (`eye`) for that.
 
 **The picture** (`underwater.js`)
 
-- One pass over the screen: the surface from below, bent by Snell's law into a round window with the sky in it, a mirror outside it, the reef, and shafts of sun marched through a drifting net of light. Then the breaking wave, the same mesh as from above with another look (`underSurfFrag`). Then specks in the water.
+- One pass over the screen: the surface from below, bent by Snell's law into a round window with the sky in it, a mirror outside it, the reef, and beams of sun. Then the breaking wave, the same mesh as from above with another look (`underSurfFrag`). Then specks in the water.
 - While the lens is within 0.34 m of the surface both pictures are drawn and each pixel takes its own side, so there is a waterline.
 - The board is drawn three ways: what is in the water, its mirror image, and what is in the air bent through the surface. At most 1.1 million pixels, for the phone.
 - The mirror image is only a short smudge where the mast comes through. A full one is right by the physics, but it looked like a second foil (Antti, 25 December 2026). The part in the air is half clear, so its depth is drawn first, or the deck shows through the hull.
-- The light shafts come from sines (`netAt`), not a texture or a dither: both showed as a weave on the iPhone.
+- The light between the eye and anything comes from `lightIn`, for the water and the wave alike. Each had its own before, and where the wave ended the two met in a hard line.
+- The beams all run along the bent sun (`SUN_UNDER`), looked up on three rounds about the eye along that way (`beamsIn`), so each is one straight line down from the surface that spreads from where the sun stands. They come from sines, not a texture or a dither: both showed as a weave on the iPhone. A fast eye would make them flash by, so their pattern passes at 1.4 m/s at most (`beamStep`).
+- From inside, the wave's foam and slopes run into each other over a few rows (`SURF_UNDER_VERT` in `surf.js`), so its folds have no sharp edges. The view from above uses `SURF_VERT` as it was.
+- Specks hang in two boxes round the eye, 9 m and 30 m, each at its own place in the world, so near ones pass quickly and far ones slowly. Under white water a cloud of bubbles is driven down and rises behind the wave (`RISE_VERT`), a third as many on touch.
+- What stands in the air over the board's waterline shivers less than the waves would have it, so one can make out the board (Antti).
 - The shaders are built a moment after a place opens (`warmUnder`), not on the first dive.
 - The place's water colour carries over (`tintLift`).
 

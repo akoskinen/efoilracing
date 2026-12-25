@@ -1069,6 +1069,21 @@ void main() {
 }
 `;
 
+// From inside, a fold in the wave is seen through water full of air, so its
+// foam and its slopes run into each other over a few rows and metres.
+const softly = (what, wide) => `(${what('q')} * 2.0 + ${what(`max(q - ${f(wide)}, 0.0)`)} + ${what(`min(q + ${f(wide)}, ${f(SURF_Q - 1)})`)}
+    + ${what(`max(q - ${f(2 * wide)}, 0.0)`)} + ${what(`min(q + ${f(2 * wide)}, ${f(SURF_Q - 1)})`)}) / 6.0`;
+export const SURF_UNDER_VERT = [
+  ['vec4 look = surfLook(q, T);', `vec4 look = ${softly(q => `surfLook(${q}, T)`, 3)};`],
+  ['vec2 n = surfFace(q, T);', `vec2 n = normalize(${softly(q => `surfFace(${q}, T)`, 2)} + vec2(0.0, 1e-4));`],
+  ['float ds = 0.4;', 'float ds = 1.5 * u_surfSlow;'],
+  // Its two halves meet at the peak without a crease.
+  ['float ns = -dot(n, along) * a_surf.z;', 'float ns = -dot(n, along) * a_surf.z * smoothstep(0.0, 6.0 * u_surfSlow, s);']
+].reduce((vert, [from, to]) => {
+  if (!vert.includes(from)) throw new Error('surf.js: ' + from);
+  return vert.replace(from, to);
+}, SURF_VERT);
+
 // The sea's own shading (waterFace) on the wave's shape. All that is added
 // here is light through the lip, and foam.
 export const SURF_FRAG = `
@@ -1396,7 +1411,7 @@ export function createSurfGpu(gl, link) {
   const program = link(SURF_VERT, SURF_FRAG);
   const drops = link(DROP_VERT, DROP_FRAG);
   let inside = null;
-  const warmUnder = () => { if (!inside) inside = link(SURF_VERT, underSurfFrag({ root: FROM[3], flat: FROM[4] })); };
+  const warmUnder = () => { if (!inside) inside = link(SURF_UNDER_VERT, underSurfFrag({ root: FROM[3], flat: FROM[4] })); };
   const word = (v, [lo, hi]) => Math.max(0, Math.min(65535, Math.round((v - lo) / (hi - lo) * 65535)));
   const byte = v => Math.max(0, Math.min(255, Math.round(v * 255)));
   const texture = bytes => {

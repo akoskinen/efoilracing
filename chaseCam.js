@@ -60,6 +60,16 @@ export const CHASE_FIRST_PERSON = Object.freeze({
   fastLookDownDeg: 14
 });
 
+// Low down the chase camera turns about the board, at the same pace all the
+// way, on through the surface. By e-folds alone it would crawl toward the water.
+const TURN_PER_CLIMB = 0.45;
+
+/** The chase camera's height after `climb` e-folds, metres; below 0 it is under water. */
+export function climbTo(heightM, climb, reachM) {
+  const pace = TURN_PER_CLIMB * reachM;
+  return heightM > pace ? heightM * Math.exp(climb) : heightM + climb * pace;
+}
+
 export const CHASE_LIMITS = Object.freeze({
   kmh: [0, 80],
   heightM: [0.3, 150],
