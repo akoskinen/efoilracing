@@ -47,8 +47,8 @@ const OUTLINES = {
 /**
  * Span and how far the tips hang (cm), how thick against its chord, `stem`
  * from the joint to the back wing's leading edge, and `fold`, the height of
- * bent tips (cm). They bend down, or with `up` the whole wing is the other way
- * up and they are winglets, as on the 33 Carve (Antti has one).
+ * bent tips (cm). With `up` the whole wing is the other way up and they are
+ * winglets, as on the 31 Flow and 33 Carve (Antti).
  */
 export const WING_SIZES = {
   havoc105: { span: 68.9, droop: 4.2, thick: 0.115 },
@@ -56,7 +56,7 @@ export const WING_SIZES = {
   lcx72: { span: 65.1, droop: 3.6, thick: 0.1 },
   vario90: { span: 80.5, droop: 3.6, thick: 0.115 },
   glide25: { span: 33.5, droop: 1, thick: 0.09, stem: 18.2 },
-  flow31: { span: 37.9, droop: 0.8, thick: 0.09, stem: 23.7, fold: 1.3 },
+  flow31: { span: 37.9, droop: 0.8, thick: 0.09, stem: 23.7, fold: 1.3, up: true },
   carve33: { span: 36, droop: 0.8, thick: 0.09, stem: 16.2, fold: 1.3, up: true },
   glide36: { span: 40.3, droop: 1.1, thick: 0.09, stem: 21.9 },
   surf38: { span: 41.8, droop: 1.3, thick: 0.095, stem: 20.4 }

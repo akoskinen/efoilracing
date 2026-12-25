@@ -68,9 +68,9 @@ test('every wing is a solid of its real span, its front edge the foremost point'
   }
 });
 
-test('the 33 Carve has its winglets up', () => {
-  const { pos } = backWingShape('carve33');
-  const half = WING_SIZES.carve33.span / 100;   // model units
+for (const id of ['flow31', 'carve33']) test(`the ${id} has its winglets up`, () => {
+  const { pos } = backWingShape(id);
+  const half = WING_SIZES[id].span / 100;   // model units
   let [tip, mid] = [-9, -9];
   for (let i = 0; i < pos.length; i += 3) {
     if (Math.abs(pos[i]) > half * 0.92) tip = Math.max(tip, pos[i + 1]);
