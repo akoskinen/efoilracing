@@ -36,7 +36,7 @@ import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
 } from "./railTurn.js";
-import { inferGhostPose } from "./ghostPose.js";
+import { inferGhostPose, pathHeading } from "./ghostPose.js";
 import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, hullDip
 } from "./rideHeight.js";
 import {
@@ -6303,6 +6303,12 @@ function ensureGhostPose(frames) {
   });
 }
 
+// The first or last frame of a lap, heading the way the path goes there.
+function atPathEnd(frames, i) {
+  const heading = pathHeading(frames, i);
+  return heading == null ? { ...frames[i] } : { ...frames[i], heading, headingSpace: 'trackMeters' };
+}
+
 function getGhostPosition(t, ghostData) {
   if (!ghostData || !ghostData.frames || !Array.isArray(ghostData.frames) || ghostData.frames.length === 0) {
     return null;
@@ -6313,13 +6319,13 @@ function getGhostPosition(t, ghostData) {
   
   // Handle case where time is before first frame
   if (t <= frames[0].time) {
-    return { ...frames[0] };
+    return atPathEnd(frames, 0);
   }
   
   // Handle case where time is after last frame
   const lastIndex = frames.length - 1;
   if (t >= frames[lastIndex].time) {
-    return { ...frames[lastIndex] };
+    return atPathEnd(frames, lastIndex);
   }
   
   // Binary search to find closest frame pair more efficiently
@@ -6341,7 +6347,7 @@ function getGhostPosition(t, ghostData) {
       const p0 = frames[Math.max(0, mid - 1)];
       const p3 = frames[Math.min(lastIndex, mid + 2)];
       const xy = centripetalCatmullRom(p0, prev, next, p3, ratio);
-      const tangent = ghostSplineHeading(p0, prev, next, p3, ratio);
+      const tangent = ghostSplineHeading(p0, prev, next, p3, ratio) ?? pathHeading(frames, mid);
 
       return {
         x: xy.x,

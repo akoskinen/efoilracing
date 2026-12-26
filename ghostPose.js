@@ -79,6 +79,25 @@ function gaussianSmooth(times, values, sigma) {
   return out;
 }
 
+/**
+ * The way the board moves at frame `i`, radians in track metres, from the path
+ * for half a metre or more round it. Null for a board that never moved. A
+ * lap's own heading is no use here: it is the way the course lay on the map
+ * the day it was ridden.
+ */
+export function pathHeading(frames, i) {
+  let a = i;
+  let b = i;
+  while (a > 0 || b < frames.length - 1) {
+    if (a > 0) a--;
+    if (b < frames.length - 1) b++;
+    const dx = frames[b].x - frames[a].x;
+    const dy = frames[b].y - frames[a].y;
+    if (Math.hypot(dx, dy) >= 0.5) return Math.atan2(dy, dx);
+  }
+  return null;
+}
+
 /** Heading (radians, track metres, unwrapped) at every frame. */
 export function frameHeadings(frames) {
   const out = new Array(frames.length);

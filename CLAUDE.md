@@ -344,6 +344,7 @@ Branch `cursor/replay-race`, on top of `cursor/board-setup`, 26 December 2026. D
 - **R** (or D-pad left) asks what to replay: the last lap, the best and last lap together, laps picked from the leaderboard, or the ghost you race. **R** or ○ goes back to riding, Space or ✕ is pause and play, ↑/↓ or D-pad left/right move the camera to another rider.
 - Picking on the leaderboard: ↑/↓, Space, Return, or D-pad, □, ✕, ○. A race replay starts with 3, 2, 1 while the boards run in to the line (`COUNT_S`).
 - Up to 20 laps on one clock (`replayCast.js`). In a replay every board is solid, in the colour and setup its lap was ridden on, never the pink ghost.
+- A lap's stored `heading` is the way it pointed on the screen where it was ridden. The same layout elsewhere on the map lies another way, so take a board's direction from its path (`pathHeading` in `ghostPose.js`), never from that number: finished boards shot off sideways (Antti, 26 December 2026).
 - The three numbers round the rider (speed, power, lean) are gone. Do not bring them back (Antti: not helpful).
 - A lap also stores its colour now. The live board can't yet: the same migration as for the setups adds the column.
 - The buoys show from under water: the sunken hull straight (`drawBuoysFromBelow`), and what stands over the surface bent and broken up by the ripples (`buoyAt` in `underwater.js`, from pictures made in `buoyViews`).
