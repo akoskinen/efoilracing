@@ -1828,6 +1828,7 @@ const AudioManager = {
     },
 
     fadeStart: null,
+    lapLevel: 1,
     fadeOutMusic() {
         this.fadeStart = performance.now();
     },
@@ -1874,13 +1875,19 @@ const AudioManager = {
                 this.fadeStart = null;
             }
         }
-        if (!testingPlayer(music) && !music.paused) setStreamLevel(music, mix.music * fade);
+        // The save dialog hushes the ride, but the finish fade goes on under it.
+        // Hushed too, the old music came back when the dialog closed early.
+        if (active) this.lapLevel = mix.music;
+        const level = this.fadeStart !== null ? this.lapLevel * fade : mix.music;
+        if (!testingPlayer(music) && !music.paused) setStreamLevel(music, level);
     },
 
     // Only a lap starts the music, so only music that was playing goes on again.
     musicHeld: false,
     pauseMusic() {
         const music = this.sounds[this.musicId];
+        // A finished lap's music fades out and is never held for later.
+        if (this.fadeStart !== null) return;
         if (!music || music.paused || testingPlayer(music)) return;
         this.musicHeld = true;
         try { music.pause(); } catch (error) {
