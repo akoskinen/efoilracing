@@ -104,7 +104,7 @@ export function tipAir(ms, depthM) {
 /** The mast's, which always reaches up through the surface. */
 export const mastAir = (ms, leanDeg) => smooth(3, 10, ms) * (0.6 + 0.4 * smooth(15, 50, Math.abs(leanDeg)));
 
-/** `share` draws fewer of them, for a phone. */
+/** `share` draws fewer of them, for a phone or one board among many. It can be changed later. */
 export function createBubbles(share = 1) {
   // Rings of samples: per source x, y (metres on the map), z, strength, depth.
   const at = new Float64Array(KEEP);
@@ -212,7 +212,7 @@ export function createBubbles(share = 1) {
   const q = new Float64Array(PROP_N);
   function fillProp(out, now, o, n) {
     for (let j = 0; j < SPIRAL + WASH; j++) {
-      if (j % 10 >= 10 * share) continue;
+      if ((j * 7) % 20 >= 20 * share) continue;
       const wash = j >= SPIRAL;
       const key = j * 2.3 + 500;
       // The spiral is dense right behind the blades, where it is still whole.
@@ -394,5 +394,23 @@ export function createBubbles(share = 1) {
     return spot;
   }
 
-  return { step, fill, veils, dive, clear };
+  /**
+   * True when some of the trail is in front of an eye at x, y that looks along
+   * fx, fy (level, not scaled), and within `m` metres of it.
+   */
+  function seenFrom(x, y, fx, fy, m) {
+    const w = way[2];
+    const now = at[head];
+    for (let n = 0; n < held; n += 6) {
+      const i = (head + KEEP - n) % KEEP;
+      if (now - at[i] > TRAIL_S) return false;
+      if (!(way[0][i * 5 + 3] > 0.02 || way[1][i * 5 + 3] > 0.02 || w[i * 5 + 3] > 0.02)) continue;
+      const dx = w[i * 5] - x;
+      const dy = w[i * 5 + 1] - y;
+      if (dx * dx + dy * dy < m * m && dx * fx + dy * fy > -1) return true;
+    }
+    return false;
+  }
+
+  return { step, fill, veils, dive, clear, seenFrom, get share() { return share; }, set share(v) { share = v; } };
 }

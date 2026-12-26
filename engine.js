@@ -36,7 +36,8 @@ import {
   RAIL_BANK_MAX, RAIL_WAKE_SCALE, createRailDrag, createRailTurn, railLateralM, railRadiusScale,
   noteRailSideChange, railSprayGain, railWingDepthM, stepRailDrag, stepRailTurn, tipWakeScale, RAIL_TOUCH_DEG, railClearanceM, smoothstep01
 } from "./railTurn.js";
-import { inferGhostPose, pathHeading } from "./ghostPose.js";
+import { inferGhostPose } from "./ghostPose.js";
+import { lapPath } from "./lapPath.js";
 import { RIDE_NOMINAL_M, RIDE_TUNING, createRideHeight, railFloorM, mastEquivalentM, speedScaleAt, boardPitchDeg, createPitch, createSplash, hullDip
 } from "./rideHeight.js";
 import {
@@ -66,7 +67,7 @@ import {
   hasGeo, metersToLatLng, latLngToMeters, latLngToWorldPx, worldPxToLatLng, courseTransform, WORLD_PX_PER_M,
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
-  applySparseGhostSmoothing, centripetalCatmullRom, sampleCentripetalPolyline,
+  applySparseGhostSmoothing, sampleCentripetalPolyline,
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
@@ -1102,7 +1103,11 @@ const DIVE_FAR_M = 1;
 // `off` is how far the eye is from where the pose has it, metres. `eye` is
 // what the picture needs to know, or null with the eye well clear of the water.
 const dive = { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null };
-const bubbles = createBubbles(fingerPointer.matches ? 0.55 : 1);
+const BUBBLE_SHARE = fingerPointer.matches ? 0.55 : 1;
+const bubbles = createBubbles(BUBBLE_SHARE);
+const ghostBubbles = createBubbles(BUBBLE_SHARE * 0.6);
+/** The trail of the board the camera is on, which gets the splash of the eye going in. */
+const eyeBubbles = () => (cast ? cast.on.bubbles : bubbles);
 let diveWarm = 0;
 let diveScape = null;
 
@@ -1157,7 +1162,7 @@ function stepDive(dt) {
     dive.sideS = dive.askS = 0;
   }
   if (dive.wet && !dive.sideS && dive.dryS > 1) {
-    bubbles.dive(rideNowMs() / 1000, x, y, z);
+    eyeBubbles().dive(rideNowMs() / 1000, x, y, z);
   }
   dive.dryS = dive.wet ? 0 : (dive.dryS || 0) + dt;
   let out = 0;
@@ -1182,15 +1187,25 @@ function stepDive(dt) {
 /** True with the eye itself under the water. */
 const underWater = () => !!dive.eye && dive.eye.depth > 0;
 
-/** What drawChaseBoards needs for a board seen from under water. `own` has the bubbles. */
-function boardUnder(own, x, y) {
+/** What drawChaseBoards needs for a board seen from under water, with its trail of `air` (createBubbles) or null. */
+function boardUnder(air, x, y) {
   const tint = lastScape?.tint;
   const ppm = pixelsPerMeter();
+  const at = [x / ppm, y / ppm, seaHeight(x, y)];
+  const now = rideNowMs() / 1000;
   return {
+    trail: !!air && trailInView(air),
     fog: [waterFog(tint, -1), waterFog(tint, 1)],
-    bubbles: own ? out => bubbles.fill(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null,
-    veils: own ? out => bubbles.veils(out, rideNowMs() / 1000, [x / ppm, y / ppm, seaHeight(x, y)]) : null
+    bubbles: air ? out => air.fill(out, now, at) : null,
+    veils: air ? out => air.veils(out, now, at) : null
   };
+}
+
+/** True when some of a trail is near enough ahead of the eye to be seen in the water. */
+function trailInView(air) {
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  return air.seenFrom(cam.eyeX / ppm, cam.eyeY / ppm, cam.fx, cam.fy, CAST_SEEN_WET_M);
 }
 
 // The propellers: the rider's, and the one on the pink ghost or the replayed lap.
@@ -1207,8 +1222,8 @@ function stepOwnProp(dt) {
 // The model's parts from the wing under the mast, in metres.
 const PROP_AT_M = { ahead: PROP.z / 2, up: PROP.y / 2 };
 
-/** Lay the air the wing tips and the mast drag down, for whichever board the camera is on. */
-function stepBubbles(r) {
+/** Lay the air a board's wing tips, mast and propeller drag down, into its own trail. */
+function stepBubbles(air, r) {
   const ppm = pixelsPerMeter();
   const x = r.x / ppm;
   const y = r.y / ppm;
@@ -1248,19 +1263,19 @@ function stepBubbles(r) {
     return [x + v[0], y + v[1], level + v[2], quiet * pull(d), Math.max(0, d)];
   };
   const part = (at, out = 0) => wing.map((v, i) => v + side[i] * out + up[i] * at.up + ahead[i] * at.ahead);
-  const wide = r.own ? ownRide.tip : ghostTip();
+  const wide = r.own ? ownRide.tip : wingTip(r.setup.front);
   const tip = sign => part({ ahead: wide.aheadM, up: -wide.droopM }, sign * wide.halfM);
   const spin = r.prop && r.prop.open > 0.5 ? {
     at: point(part(PROP_AT_M), d => propAir(r.prop.revs) * Math.max(0, Math.min(1, d / 0.1))),
     angle: r.prop.angle, side, up, back: ahead.map(v => -v), radiusM: PROP.radius / 2,
-    blades: (r.own ? boardState.setup : ghostSetup()).prop !== 'fixed' ? 2 : FIXED_BLADES
+    blades: (r.own ? boardState.setup : r.setup).prop !== 'fixed' ? 2 : FIXED_BLADES
   } : null;
   const rise = Math.max(0.2, up[0] * n[0] + up[1] * n[1] + up[2] * n[2]);
   const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
   const cut = wing.map((v, i) => v + up[i] * far);
-  const air = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
-  bubbles.step(rideNowMs() / 1000,
-    [point(tip(-1), air), point(tip(1), air), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
+  const tips = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
+  air.step(rideNowMs() / 1000,
+    [point(tip(-1), tips), point(tip(1), tips), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
     r.flowMs, spin);
 }
 
@@ -5521,7 +5536,10 @@ function clearGhostTrails() {
   ghostOdoLast = null;
   clearTrail(ghostTrail);
   clearGhostSpray();
+  ghostBubbles.clear();
+  if (ghostReplay) bubbles.clear();
   for (const mate of cast?.mates || []) {
+    mate.bubbles.clear();
     clearTrail(mate.trail);
     if (mate.cloud) clearCloud(mate.cloud);
     mate.splash.reset();
@@ -5931,6 +5949,9 @@ function resetFollowCamera() {
   resetHeadTilt();
 }
 
+// Where the camera was going in the last frame.
+const followAim = { tx: 0, ty: 0, s: 0 };
+
 function updateFollowCamera(dt) {
   const w = canvas.width;
   const h = canvas.height;
@@ -6034,9 +6055,17 @@ function updateFollowCamera(dt) {
     tau = Math.max(tau, 0.9);
   }
 
-  const a = 1 - Math.exp(-dt / tau);
-  followCam.tx += (tx - followCam.tx) * a;
-  followCam.ty += (ty - followCam.ty) * a;
+  // The camera trails the board by a little. In a frame that took several times
+  // as long it would catch up on some of that and jerk, so such a
+  // frame is taken in the usual steps, with the board moving on between them.
+  const steps = Math.max(1, Math.min(8, Math.round(dt * 60)));
+  const a = 1 - Math.exp(-dt / steps / tau);
+  const moved = steps > 1 && followAim.s === s ? [tx - followAim.tx, ty - followAim.ty] : [0, 0];
+  for (let i = steps - 1; i >= 0; i--) {
+    followCam.tx += (tx - moved[0] * i / steps - followCam.tx) * a;
+    followCam.ty += (ty - moved[1] * i / steps - followCam.ty) * a;
+  }
+  Object.assign(followAim, { tx, ty, s });
   if (introCamReturning && !focus) {
     const dx = tx - followCam.tx;
     const dy = ty - followCam.ty;
@@ -6310,108 +6339,26 @@ function ensureGhostPose(frames) {
   });
 }
 
-// The first or last frame of a lap, heading the way the path goes there.
-function atPathEnd(frames, i) {
-  const heading = pathHeading(frames, i);
-  return heading == null ? { ...frames[i] } : { ...frames[i], heading, headingSpace: 'trackMeters' };
-}
-
+// Each lap is made one smooth ride the first time it plays (lapPath.js).
+const ghostPaths = new WeakMap();
 function getGhostPosition(t, ghostData) {
-  if (!ghostData || !ghostData.frames || !Array.isArray(ghostData.frames) || ghostData.frames.length === 0) {
-    return null;
-  }
-  
-  const frames = ghostData.frames;
+  const frames = ghostData?.frames;
+  if (!Array.isArray(frames) || !frames.length) return null;
   ensureGhostPose(frames);
-  
-  // Handle case where time is before first frame
-  if (t <= frames[0].time) {
-    return atPathEnd(frames, 0);
+  let path = ghostPaths.get(frames);
+  if (path === undefined) {
+    path = lapPath(frames);
+    ghostPaths.set(frames, path);
   }
-  
-  // Handle case where time is after last frame
-  const lastIndex = frames.length - 1;
-  if (t >= frames[lastIndex].time) {
-    return atPathEnd(frames, lastIndex);
-  }
-  
-  // Binary search to find closest frame pair more efficiently
-  let low = 0;
-  let high = frames.length - 1;
-  
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    
-    if (frames[mid].time <= t && (mid === lastIndex || frames[mid + 1].time >= t)) {
-      // Found the lower bound frame
-      const prev = frames[mid];
-      const next = frames[mid + 1];
-      
-      // How far between these two saved samples (0.0 to 1.0).
-      const ratio = (t - prev.time) / (next.time - prev.time || 1);
-      // A curve through the saved points. The lap stays the same size on
-      // disk; only the ride between samples is filled in.
-      const p0 = frames[Math.max(0, mid - 1)];
-      const p3 = frames[Math.min(lastIndex, mid + 2)];
-      const xy = centripetalCatmullRom(p0, prev, next, p3, ratio);
-      const tangent = ghostSplineHeading(p0, prev, next, p3, ratio) ?? pathHeading(frames, mid);
-
-      return {
-        x: xy.x,
-        y: xy.y,
-        heading: tangent ?? lerpAngle(prev.heading || 0, next.heading || 0, ratio),
-        headingSpace: tangent != null ? 'trackMeters' : (prev.headingSpace || next.headingSpace),
-        time: t,
-        speedKmh: lerpRecorded(prev.speedKmh, next.speedKmh, ratio),
-        leanDeg: lerpRecorded(prev.leanDeg, next.leanDeg, ratio),
-        liftM: lerpRecorded(prev.liftM, next.liftM, ratio),
-        rideM: lerpRecorded(prev.rideM, next.rideM, ratio),
-        pitchDeg: lerpRecorded(prev.pitchDeg, next.pitchDeg, ratio),
-        power: lerpRecorded(prev.power, next.power, ratio)
-      };
-    }
-    
-    if (frames[mid].time > t) {
-      high = mid - 1;
-    } else {
-      low = mid + 1;
-    }
-  }
-  
-  // Fallback: use first frame (should not reach here if data is valid)
-  return { ...frames[0] };
-}
-
-// A field a recorded lap stores and an imported log does not. Hold whichever
-// side has it, and leave it off when neither does.
-function lerpAngle(a, b, t) {
-  let d = (Number(b) || 0) - (Number(a) || 0);
-  const pi2 = Math.PI * 2;
-  while (d > Math.PI) d -= pi2;
-  while (d < -Math.PI) d += pi2;
-  return (Number(a) || 0) + d * t;
-}
-
-// Direction of the curve a short step either side of this sample, in track
-// meters. A stopped board has no tangent and keeps the heading it stored.
-function ghostSplineHeading(p0, p1, p2, p3, ratio) {
-  const fwd = Math.min(1, ratio + 0.12);
-  const back = Math.max(0, ratio - 0.12);
-  const a = fwd > ratio + 1e-4 ? centripetalCatmullRom(p0, p1, p2, p3, fwd) : centripetalCatmullRom(p0, p1, p2, p3, ratio);
-  const b = back < ratio - 1e-4 ? centripetalCatmullRom(p0, p1, p2, p3, back) : centripetalCatmullRom(p0, p1, p2, p3, ratio);
-  const dx = a.x - b.x;
-  const dy = a.y - b.y;
-  if (Math.hypot(dx, dy) < 0.02) return null;
-  return Math.atan2(dy, dx);
-}
-
-function lerpRecorded(a, b, t) {
-  const x = Number(a);
-  const y = Number(b);
-  if (!Number.isFinite(x) && !Number.isFinite(y)) return undefined;
-  if (!Number.isFinite(x)) return y;
-  if (!Number.isFinite(y)) return x;
-  return x + (y - x) * t;
+  if (!path) return { ...frames[0] };
+  const at = path.at(t);
+  // A stored heading may be the way it was on the screen where the lap was
+  // ridden, so only the path says where the board points.
+  if (at.heading == null) {
+    at.heading = frames[0].heading || 0;
+    at.headingSpace = frames[0].headingSpace;
+  } else at.headingSpace = 'trackMeters';
+  return at;
 }
 
 // GPS / session ghosts store heading in track-meter radians; legacy sim ghosts
@@ -6507,12 +6454,15 @@ function mateWorld(mate, t) {
   return w;
 }
 
+// About this many boards' worth of bubbles for all the others together.
+const CAST_BUBBLES = 2.5;
+const castBubbles = c => Math.max(0.15, Math.min(0.6, CAST_BUBBLES / Math.max(1, c.mates.length - 1)));
+
 /** Hand the camera to another board. It flies over by itself. */
 function watchMate(mate) {
   if (!cast || !mate || mate === cast.on) return;
   cast.on = mate;
   currentGhost = mate.ghost;
-  bubbles.clear();
   renderReplayList();
 }
 
@@ -6553,7 +6503,11 @@ function startReplay(ghosts, { count = false } = {}) {
   if (!list.length) return false;
   const next = list.length > 1 ? makeCast(list, g => g.replayName || ghostNameText(g) || 'Rider', formatLapShort) : null;
   for (const mate of next?.mates || []) {
-    Object.assign(mate, { trail: createTrail(), cloud: null, splash: createSplash(), prop: createPropeller(), world: null });
+    Object.assign(mate, {
+      trail: createTrail(), cloud: null, splash: createSplash(), prop: createPropeller(), world: null,
+      // The one with the camera has all of its bubbles, the others share.
+      bubbles: createBubbles(BUBBLE_SHARE * castBubbles(next))
+    });
   }
   setReplayMenuOpen(false);
   // The tour along the racing line would keep the camera.
@@ -8599,7 +8553,7 @@ function stepWakes(dt) {
   const rail = quiet ? null : railSpraySource(stance, bankAngleDeg, shownBoardLiftM, pos.x, pos.y, heading);
   layTrail(riderTrail, dt, { x: cut.x, y: cut.y, heading, speedMs, foil: quiet ? 0 : foil, ppm, rail });
   const wave = sprayOnWave();
-  if (!quiet || !waveRide.busy()) stepBubbles({ own: true, x: pos.x, y: pos.y, heading, ms: speed * speedConversion / 3.6, stance, flowMs: wave?.wave?.flowMs, pitchRad: boardPitchRad, prop: ownProp });
+  if (!quiet || !waveRide.busy()) stepBubbles(bubbles, { own: true, x: pos.x, y: pos.y, heading, ms: speed * speedConversion / 3.6, stance, flowMs: wave?.wave?.flowMs, pitchRad: boardPitchRad, prop: ownProp });
   // The mast throws its plume on a wall too, however steep.
   const wall = !!(wave && wave.wave);
   stepSpray(dt, {
@@ -8646,6 +8600,14 @@ function wetRecorded(dt, w, stance, { trail, splash, throwSpray }) {
   });
 }
 
+/** The trail of a recorded board. `w.pitchRad` is there for one of several, `w.pitchDeg` if the lap has it. */
+function recordedBubbles(air, w, stance, setup, prop) {
+  stepBubbles(air, {
+    x: w.x, y: w.y, heading: w.heading, ms: (w.speedKmh || 0) / 3.6, stance,
+    pitchRad: w.pitchRad ?? (w.pitchDeg || 0) * Math.PI / 180, prop, setup
+  });
+}
+
 // The replay board throws the same sheet. A pause passes dt 0, so the
 // droplets stay in the air where the pause caught them.
 function stepReplaySpray(dt) {
@@ -8656,8 +8618,10 @@ function stepReplaySpray(dt) {
   const stance = foilStance(replay.liftM, replay.roll, replay.rideM, ghostTip());
   const prop = cast ? cast.on.prop : ghostProp;
   if (dt > 0) {
-    if (!cast) prop.follow(dt, replay.speedKmh || 0, activeRider.maxSpeed * speedConversion);
-    stepBubbles({ x: replay.x, y: replay.y, heading: replay.heading, ms: (replay.speedKmh || 0) / 3.6, stance, pitchRad: (replay.pitchDeg || 0) * Math.PI / 180, prop });
+    if (!cast) {
+      prop.follow(dt, replay.speedKmh || 0, activeRider.maxSpeed * speedConversion);
+      recordedBubbles(bubbles, replay, stance, ghostSetup(), prop);
+    }
   }
   if (!cast) wetRecorded(dt, replay, stance, { trail: riderTrail, splash: riderSplash, throwSpray: stepSpray });
 }
@@ -8680,8 +8644,11 @@ function stepCastWater(dt) {
       m.cloud ||= createSpray();
       m.cloud.share = m === cast.on ? 1 : share;
     }
+    m.bubbles.share = BUBBLE_SHARE * (m === cast.on ? 1 : castBubbles(cast));
     const tip = m.ghost.setup ? wingTip(m.ghost.setup.front) : STANDARD_TIP;
-    wetRecorded(dt, w, foilStance(w.liftM, w.roll, w.rideM, tip), {
+    const stance = foilStance(w.liftM, w.roll, w.rideM, tip);
+    if (dt > 0) recordedBubbles(m.bubbles, w, stance, m.ghost.setup || STANDARD_SETUP, m.prop);
+    wetRecorded(dt, w, stance, {
       trail: m.trail, splash: m.splash, throwSpray: m.cloud && ((d, src) => stepCloud(m.cloud, d, src))
     });
   }
@@ -8699,8 +8666,12 @@ function stepGhostSpray(dt) {
   const world = ghostWorldAt(ghostPlaybackTimeSec(), currentGhost);
   if (!world) return;
   const tracing = lapActive || isGhostPreviewPlaying();
-  if (tracing) ghostProp.follow(dt, world.speedKmh || 0, activeRider.maxSpeed * speedConversion);
-  wetRecorded(tracing ? dt : 0, world, foilStance(world.liftM, world.roll, world.rideM, ghostTip()),
+  const stance = foilStance(world.liftM, world.roll, world.rideM, ghostTip());
+  if (tracing) {
+    ghostProp.follow(dt, world.speedKmh || 0, activeRider.maxSpeed * speedConversion);
+    recordedBubbles(ghostBubbles, world, stance, ghostSetup(), ghostProp);
+  }
+  wetRecorded(tracing ? dt : 0, world, stance,
     { trail: ghostTrail, splash: ghostSplash, throwSpray: stepGhostSprayCloud });
 }
 
@@ -9054,6 +9025,8 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
     through = !underWater() && surfHides(x, y, wave) ? 0.3 : 1;
   }
   const wet = underWater();
+  // Each board has its own trail. The rider's own board, parked in a replay, has none.
+  const air = mate ? mate.bubbles : ghost ? ghostBubbles : (showSpray == null || showSpray) ? bubbles : null;
   const pose = {
     x,
     y,
@@ -9072,7 +9045,7 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
     setup,
     skin,
     prop: mate ? mate.prop : ghost || (ghostReplay && ghostReplaySample && showSpray) ? ghostProp : ownProp,
-    ...(wet ? { under: boardUnder(mate ? mate === cast.on : showSpray == null ? !ghost : !!showSpray, x, y) } : null),
+    ...(wet ? { under: boardUnder(air, x, y) } : null),
     ...(mate ? { cloud: mate.cloud } : null),
     spray: !wet && (showSpray == null ? !ghost : !!showSpray)
   };
@@ -9132,7 +9105,7 @@ function drawCast() {
   const away = m => Math.hypot(m.world.x - cam.eyeX, m.world.y - cam.eyeY);
   // Far to near, the one with the camera last.
   const seen = cast.mates
-    .filter(m => m.world && m.world.alpha > 0.01 && (!wet || m === cast.on || away(m) < CAST_SEEN_WET_M * pixelsPerMeter()))
+    .filter(m => m.world && m.world.alpha > 0.01 && (!wet || m === cast.on || away(m) < CAST_SEEN_WET_M * pixelsPerMeter() || trailInView(m.bubbles)))
     .sort((a, b) => away(b) - away(a));
   const crafts = seen.map(m => {
     const w = m.world;
@@ -9682,7 +9655,12 @@ function gameLoop(timestamp) {
   if (!lastTimestamp) lastTimestamp = timestamp;
   let dt = (timestamp - lastTimestamp) / 1000;
   lastTimestamp = timestamp;
-  if (dt > 0.1) dt = 0.1;
+  if (dt > 0.1) {
+    // The camera and the water move on by a tenth at most, so a replay waits
+    // too, or its board would leap ahead of them.
+    if (ghostReplay && !lapActive && ghostPreviewStart) ghostPreviewStart += (dt - 0.1) * 1000;
+    dt = 0.1;
+  }
   // Carry the same capped frame clock through the handoff to the board.
   // A slow frame or background tab mustn't skip a stretch of the intro.
   const flight = atlas.anim?.flight ?? camFlight;

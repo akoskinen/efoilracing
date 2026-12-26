@@ -18,7 +18,7 @@
     'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js',
     'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'foilSetup.js', 'foilShapes.js', 'ghostPose.js', 'glLocations.js', 'globe.js', 'haptics.js',
     'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js', 'hillRing.js',
-    'inflatedTetraBuoy.js', 'mapPad.js', 'motorSound.js', 'propeller.js', 'railTurn.js', 'realLaps.js', 'reef.js', 'replayCast.js', 'foam.js', 'rideHeight.js', 'riders.js', 'shoreGeom.js',
+    'inflatedTetraBuoy.js', 'lapPath.js', 'mapPad.js', 'motorSound.js', 'propeller.js', 'railTurn.js', 'realLaps.js', 'reef.js', 'replayCast.js', 'foam.js', 'rideHeight.js', 'riders.js', 'shoreGeom.js',
     'shoreBreak.js', 'soundCheck.js', 'surf.js', 'swell.js', 'swellPanel.js', 'touchDrive.js', 'touchView.js', 'townFile.js', 'trackSchema.js', 'underwater.js', 'venueScape.js', 'waterMask.js', 'waterSound.js',
     'waveRide.js'
   ];

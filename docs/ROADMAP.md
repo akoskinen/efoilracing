@@ -196,6 +196,16 @@ Antti's words: the race should be the focus, and the UI as minimal as possible. 
 - **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
 - **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
 
+### Smooth playback (26 December 2026)
+
+Antti saw the replay jerk, and the camera with it. A saved lap is about 200 points. Played straight from them, the board changed speed by up to 0.5 m/s at the points, and by 14 m/s at the hole that `sampleGhostFrames` left before the finish.
+
+- `lapPath.js` prepares a lap once, when it is first played: it fills holes, evens out the time of each point by the distance and the lap's own speed (within about a second, the start and the finish stay), and lays a cubic spline through all of it. Lean, height and pitch run between the points without going past them.
+- On a recorded test lap the biggest change of speed between two frames is now 0.05 m/s. The board is at most about 0.5 m from the raw points, right after a hang, since the hang is spread out.
+- Saved laps are spread evenly up to the finish now, one point each 0.3 s at least, up to 400.
+- After a frame of more than 0.1 s the replay's clock waits, as the camera does, and `updateFollowCamera` takes a slow frame in the usual small steps. A 0.2 s hang used to shift the board 87 cm in front of the camera, now 1.5 cm.
+- Under water every board has its own trail, also when the board itself is behind the eye or too far off to see. With 20 riders the boards take about twice as long to draw as before (6.5 ms on Antti's Mac, still 60 fps); not measured on the iPhone.
+
 ## Milestone: wave simulation (14 December 2026, waiting for Antti's check in Safari)
 
 Antti asked for water that looks like water: the stroked wave fans and the bead line behind the hull were "not the most beautiful effects", and the whitewash should come from the middle of the tail. Three.js `Water`/`Water2` were ruled out: they replace the satellite water with their own surface, render the scene twice for the mirror, and their ripples do not react to the board. Branch `cursor/wave-sim`, stacked on `cursor/wake-start`.

@@ -1091,8 +1091,11 @@ export function simplifyPath(points, toleranceM = 1.5) {
 }
 
 // A leaderboard ghost keeps this many samples. A saved line uses the same cap
-// so the two replays are the same density.
+// so the two replays are the same density. A long lap keeps more, one each
+// GHOST_STEP_S, or its turns would come out cut.
 export const GHOST_REPLAY_FRAMES = 200;
+const GHOST_FRAMES_MOST = 400;
+const GHOST_STEP_S = 0.3;
 
 function roundDigits(value, digits) {
   const p = 10 ** digits;
@@ -1113,17 +1116,18 @@ export function ghostControlFields(frame) {
   return out;
 }
 
-export function sampleGhostFrames(frames, maxFrames = GHOST_REPLAY_FRAMES) {
+/**
+ * The frames of a lap worth keeping, spread evenly from the first to the last.
+ * (They used to stop short of the finish, which left a hole of seconds there.)
+ */
+export function sampleGhostFrames(frames, maxFrames) {
   if (!frames?.length) return [];
-  const cap = Math.max(2, maxFrames);
-  const interval = Math.max(1, Math.floor(frames.length / cap));
-  const sampled = [];
-  for (let i = 0; i < frames.length && sampled.length < cap; i += interval) {
-    sampled.push(frames[i]);
-  }
-  const last = frames[frames.length - 1];
-  if (sampled.length && sampled[sampled.length - 1] !== last) sampled.push(last);
-  return sampled;
+  const last = frames.length - 1;
+  const time = f => Number(f.time ?? f.t) || 0;
+  const cap = Math.max(2, maxFrames
+    ?? Math.min(GHOST_FRAMES_MOST, Math.max(GHOST_REPLAY_FRAMES, Math.ceil((time(frames[last]) - time(frames[0])) / GHOST_STEP_S))));
+  if (last <= cap) return frames.slice();
+  return Array.from({ length: cap + 1 }, (_, k) => frames[Math.round(k * last / cap)]);
 }
 
 export function packLeaderboardGhostFrame(frame) {
@@ -1160,7 +1164,7 @@ export function expandGhostFrames(frames) {
 // The ghost is packed like a leaderboard lap: the same sample count, the same
 // time precision, and the lean, height, and power from the ride.
 export function buildRacingLineFromGhost(rawFrames, lapTime, options = {}) {
-  const { toleranceM = 1.5, maxGhostFrames = GHOST_REPLAY_FRAMES } = options;
+  const { toleranceM = 1.5, maxGhostFrames } = options;
   if (!rawFrames || rawFrames.length < 2) return null;
 
   const pathPoints = rawFrames.map(f => ({ x: f.x, y: f.y }));

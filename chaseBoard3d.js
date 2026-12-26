@@ -1499,7 +1499,12 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  if (!(maxD > 1)) return null;
+  // With the board behind the eye its trail may still lie ahead.
+  if (!(maxD > 1)) {
+    if (!pose.under?.trail) return null;
+    minD = 1;
+    maxD = 2;
+  }
   // Bent light and bubbles go anywhere in the picture.
   if (behind || pose.under) {
     minX = 0;
@@ -1624,7 +1629,7 @@ function renderJob(cam, job, ppm) {
  * the wings and which propeller (foilSetup.js), the standard ones without. `skin` is its
  * colour's picture, null for the model's own blue; without it the board has the rider's.
  * `cloud` is its own spray, for a board among many.
- * `under` { fog: [dark, light], bubbles(out), veils(out) } is set with the eye under water. Returns false until the
+ * `under` { fog: [dark, light], bubbles(out), veils(out), trail } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {
