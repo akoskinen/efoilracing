@@ -309,12 +309,24 @@ Praia do Norte with its big peak, the cliff with the fort and the red lighthouse
 node tools/bakeTown.mjs 39.606_-9.089 <folder with the MDT-2m and MDS-2m files>
 ```
 
-Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland here), `style` 1 is whitewash, `skip` drops a building by name, `marks` adds blocks, towers and lighthouses, `rocks` adds rocks the scan left out, `turbines` is [east, north, foot, hub, rotor] in metres. The fort is two blocks at the scan's heights, 43 m and 48 m, with the lighthouse from 43 to 52 m. The rock heights are judged from the photo.
+Per venue in `index.json`: `near` moves the fine 3 m grid (over the headland here), `style` 1 is whitewash, `skip` drops a building by name, `marks` adds blocks, towers and lighthouses, `rocks` adds rocks the scan left out, `filmed` is the filmed cliff (next milestone), `turbines` is [east, north, foot, hub, rotor] in metres. The lighthouse goes from 43 to 52 m, so its red lantern stands on the filmed fort's roof.
 
-**Painted.** Where the ground is steep, `cliffRock` replaces the photo with layers of limestone, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
+**Painted.** Where the ground is steep, `cliffRock` replaces the photo with the filmed rock's texture (`CRAG_GLSL` in `chaseRock.js`), in paler and rustier layers, wet at the waterline. The photo's hard shadows on slopes become rock too, and its sea on ground that is dry in the scan becomes sand.
 
 - **Start.** `surfLineup` puts the rider behind the break at both spots, scaled by the wave's height, and `lineupWait` keeps the board there until the first power. On a desktop the camera waits 7 m up (`CHASE_SURF`), so the wave is in the picture.
 - **Height.** 15 m unless the player or the address asks for another. `heightM: 15` is also the size the spot's other numbers are written for: change that and every size changes shape. To change only the usual height, set `usualM`, as Peniche does. Ridden by autopilot at 30 m: 35 s on the shoulder, up to 102 km/h. Right under the peak the white water throws the rider.
+
+## Milestone: the filmed cliff
+
+Branch `cursor/nazare-cliff`, 27 December 2026. Nazaré's lighthouse rock, the fort, the sea stacks and the south wall as far as the overhanging tip are models built from the drone film Antti shared. Waiting for Antti's check in Safari and on the iPhone.
+
+- **How it is made.** Apple's photogrammetry turns 150 and 130 stills into two models, which are fitted to the 50 cm laser scan (0.6 and 0.8 m off it in the middle case) and baked. Steps, commands and settings are in `tools/rock/README.md`. The models themselves, 195 MB, are in `~/Sites/efoilracing-backups/nazare-rock/`, not in the project.
+- **Drawing.** `chaseRock.js` holds the file format and the shader, `chaseLand.js` draws it before the ground, about 115,000 triangles. The film was shot under cloud, so its picture has no shadows. How much sky and sun each corner gets is worked out in the baking, with `SUN_DIR`. If that ever changes, bake again.
+- **Where the film shows sea, mist or foam** instead of rock, the baking marks it (`film` 0) and the shader puts plain rock there, a seamless square from the same film. The same square covers every other cliff at Nazaré.
+- **The old ground** is left out where the rock stands (`runs` in the file, `cellsUnder`). If the rock doesn't load, the measured ground stands there as before, without the fort.
+- **The sea at its foot.** `filmed.sea` in `index.json` is the area where `bakeShore.mjs` brings the sea up to the rock, or the low shelves are painted as sand.
+- **A strip of sea across the cliffs.** At a surf spot the swell's surface had its near plane at one pixel and the land at half, so water up to twice as far off as a cliff was drawn over it. They share one now (`u_fanNear` in `chaseGround.js`).
+- It adds 4.6 MB, loaded only at Nazaré.
 
 ## Milestone: the sound of the sea
 

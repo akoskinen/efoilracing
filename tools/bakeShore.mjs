@@ -34,6 +34,17 @@ function landAt(town) {
 export function shoreFromLand(id, at, bytes, win, stepM) {
   const raw = readFileSync(new URL(`${id}-town.bin`, OUT));
   const land = landAt(readTown(new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))));
+  // Low shelves round a filmed rock (chaseRock.js) are awash: the sea goes up to
+  // the rock's own foot there.
+  const sea = at.filmed?.sea || [];
+  const awash = (x, y) => {
+    let inside = false;
+    sea.forEach(([ax, ay], i) => {
+      const [bx, by] = sea[(i + 1) % sea.length];
+      if (ay > y !== by > y && x < ax + (y - ay) / (by - ay) * (bx - ax)) inside = !inside;
+    });
+    return inside;
+  };
   // The scan's own edge of the sea goes in steps of some ten metres. A mean of
   // land and sea round each place rounds them off.
   const RING = Array.from({ length: 24 }, (_, i) => [i % 8 * Math.PI / 4 + (i >> 3) * 0.26, SOFT_M * [0.4, 0.75, 1][i >> 3]]);
@@ -42,6 +53,7 @@ export function shoreFromLand(id, at, bytes, win, stepM) {
     const y = (lat - at.lat) * 111320;
     const here = land(x, y);
     if (here === null || here > 6) return here === null ? null : false;
+    if (awash(x, y)) return true;
     let wet = 0;
     let all = 0;
     for (const [a, r] of RING) {

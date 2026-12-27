@@ -260,7 +260,15 @@ Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Detail
 - The clock there is "Ride time": seconds on the face.
 - At a surf spot the town is drawn inside the ground's own picture (`chaseLand.js`), with a depth shared with the waves, so a wave hides the cliff. On the race courses the town is still the layer over the water (`chaseShore.js`). Both use the meshes and shaders of `chaseTown.js`.
 - Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
-- Cliffs are painted (`cliffRock`), since a photo from above smears down them. The fort, lighthouse, church towers, rocks and wind turbines are in `data/venues/index.json` (`marks`, `rocks`, `turbines`).
+- The headland, fort and south wall are filmed (next section). Other cliffs wear the same film's rock (`cliffRock`), since a photo from above smears down them. The lighthouse, church towers and wind turbines are in `data/venues/index.json` (`marks`, `turbines`).
+
+## Just landed: Nazaré's cliff from the drone film (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/nazare-cliff`, 27 December 2026. Details are in the roadmap under "Milestone: the filmed cliff".
+
+- The lighthouse rock, the fort, the sea stacks and the south wall are 3D models made from Antti's drone film (the Jana folder) and fitted to the laser scan. `chaseRock.js` draws them, `tools/rock/README.md` says how to make them again. Never edit `-rock.bin` by hand.
+- The sun and its shadows on the rock are baked, from the same `SUN_DIR` as everything else. Move the sun and the rock must be baked again.
+- Anything drawn with the land's depth needs the same near plane as `chaseLand.js`, or the sea shows through the cliff.
 
 ## Just landed: starting behind the break (waiting for Antti's check in Safari and with the pad)
 
