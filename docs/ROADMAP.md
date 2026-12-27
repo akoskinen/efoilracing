@@ -18,7 +18,7 @@ node --test *.test.js
 
 ## Which branch has what
 
-Everything below is in `main` now. `main` is served by GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Cut new work from `main` and open pull requests against it.
+Everything below is in `main` now. `main` is served by GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address), so a push to `main` goes live. Cut new work from `main` and open pull requests against it.
 
 The stack that was merged, for history:
 
@@ -257,9 +257,11 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 - Lean and ride height come from `ghostPose.js`, as for any GPS ghost.
 - The list has no distance or top speed, so the rides of the ten fastest laps are looked up for those columns and dropped when the board closes.
 
-**Next, in this order:** the move to sim.efoil.racing; then sign-in, sending sim laps and showing challenges (Piet's note "eFoil Racing Simulator sign-in and challenges"). Before that:
+**The address.** The sim is at sim.efoil.racing. In Squarespace, where efoil.racing's DNS is, `sim` is a CNAME to `akoskinen.github.io`; the `CNAME` file in this repo does the rest. Take neither away without the other. Old akoskinen.github.io/efoilracing links are sent on with their path and `?track=` or `?data=`. A browser keeps saved tracks, name, setup and swell per address, so those start afresh on the new one. The track publishing token has to be entered again too.
 
-- Piet's server allows sign-in only from akoskinen.github.io and localhost, so sim.efoil.racing has to be added.
+**Next:** sign-in, sending sim laps and showing challenges (Piet's note "eFoil Racing Simulator sign-in and challenges"). Before that:
+
+- Piet's server allows sign-in only from akoskinen.github.io and localhost, so Piet has to add https://sim.efoil.racing. Reading the real laps already works from there.
 - The sim does not check that every buoy was rounded; his server does, and refuses the lap.
 - The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 - Marti's Track is our Race Days 2026 course (buoys within 8 cm), but the server has every buoy side the wrong way round. Our side names the side the rider passes on; his names where the buoy is, so `right` here is `left` there.
