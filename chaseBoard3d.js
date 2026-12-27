@@ -184,11 +184,23 @@ const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
 // The board's own: angle to the hull, length (m) and slope. They run nearly
 // along it, so they bend it from side to side and leave its width alone (one
 // that runs across makes it fat and thin by turns). The short one ruffles the edge.
-export const HULL_RIPPLES = [[0.42, 1.9, 0.055], [-0.5, 1.15, 0.036], [0.4, 0.62, 0.032]];
+export const HULL_RIPPLES = [[0.42, 1.9, 0.066], [-0.5, 1.15, 0.046], [0.4, 0.62, 0.038]];
 // How much of the shift along the hull is kept: it stretches the drawing on it.
 const RIPPLE_ALONG = 0.4;
-// Rad/s a ripple may pass the board with. At speed it would be a shiver.
-export const RIPPLE_PASS = 4;
+// How fast a ripple passes under the board, in rad/s. As fast as it really does
+// would be a shiver at speed, and one pace for all speeds hides the speed (Antti,
+// 27 December 2026). So it is slowed more the faster it gets, but never stops
+// growing: the long one makes about 0.3 waves a second at 10 km/h, 1.2 at 25
+// and 2 at 48.
+const PASS_FROM = 4;
+const PASS_SLOWED = 0.45;
+export const ripplePace = pass => pass / (1 + Math.abs(pass) / PASS_FROM) ** PASS_SLOWED;
+// A ripple faster than this (rad/s) blurs, so it fades instead of flickering.
+const PASS_BLUR = 30;
+// The water is not equally rough everywhere: metres from one rough patch to the
+// next, for each ripple, and how much rougher. They pass at the true speed.
+const PATCH_M = [17, 23, 11];
+const PATCH_MORE = 0.35;
 
 // A point mirrored h below a surface tilted by slope g appears 2·h·g along
 // the slope, so the reflection wobbles most where it is deepest. Only as long
@@ -445,7 +457,9 @@ for (int i = 0; i < 6; i++) {
 vec3 in_ = foot + level * (s / max(away, 1e-3));
 float after = length(wp.xyz - in_);
 vec3 ray = normalize(in_ - uEye);
-wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.2;
+// Only what is over the surface. The foil under it was moved too, up past the
+// surface, and cut its own shape out of the hull (Antti, 27 December 2026).
+if (high > 0.0) wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.2;
 float cosAir = clamp(up / max(after, 1e-3), 0.0, 1.0);
 vShow = 0.92 * (1.0 - pow(1.0 - cosAir, 3.0));` : ''}
 vWay = length(wp.xyz - uEye) / uPpm;
@@ -774,24 +788,37 @@ export function setReflectionRipple(x, y, ppm, time, heading) {
   HULL_RIPPLES.forEach(([off, lengthM, slope], i) => {
     const k = Math.PI * 2 / lengthM;
     waveUniforms.uRipple.value[i].set(Math.cos(heading + off) * k, Math.sin(heading + off) * k, hullPhase.at[i], slope);
-    const along = slope * RIPPLE_ALONG * Math.cos(off);
-    const side = slope * Math.sin(off);
+    const now = slope * hullPhase.amp[i];
+    const along = now * RIPPLE_ALONG * Math.cos(off);
+    const side = now * Math.sin(off);
     waveUniforms.uRippleWay.value[i].set(along * c - side * s, along * s + side * c);
   });
 }
 
-const hullPhase = { at: HULL_RIPPLES.map(() => 0), x: 0, y: 0, time: -1 };
+/** Where each ripple stands under the board (`at`, rad) and how strong it is (`amp`). */
+export const newHullRipples = () => ({ at: HULL_RIPPLES.map(() => 0), amp: HULL_RIPPLES.map(() => 1), way: 0, x: 0, y: 0, time: -1 });
+const hullPhase = newHullRipples();
 
-/** Moves each ripple on past a board now at (x, y) metres, never quicker than RIPPLE_PASS. */
+/** Moves each ripple on past a board now at (x, y) metres, at ripplePace. */
 export function stepHullRipples(state, x, y, time, heading) {
   const dt = time - state.time;
   if (state.time >= 0 && dt > 0 && dt < 0.5) {
-    HULL_RIPPLES.forEach(([off, lengthM], i) => {
-      const dir = heading + off;
-      const k = Math.PI * 2 / lengthM;
-      const pass = k * (Math.cos(dir) * (x - state.x) + Math.sin(dir) * (y - state.y)) / dt - Math.sqrt(9.81 * k);
-      state.at[i] = (state.at[i] + RIPPLE_PASS * Math.tanh(pass / RIPPLE_PASS) * dt) % (Math.PI * 2);
-    });
+    const dx = x - state.x;
+    const dy = y - state.y;
+    const gone = Math.hypot(dx, dy);
+    // Put somewhere else, not ridden there.
+    if (gone < 40 * dt + 0.5) {
+      state.way += gone;
+      const ease = 1 - Math.exp(-dt / 0.15);
+      HULL_RIPPLES.forEach(([off, lengthM], i) => {
+        const dir = heading + off;
+        const k = Math.PI * 2 / lengthM;
+        const pace = ripplePace(k * (Math.cos(dir) * dx + Math.sin(dir) * dy) / dt - Math.sqrt(9.81 * k));
+        state.at[i] = (state.at[i] + pace * dt) % (Math.PI * 2);
+        const amp = (1 + PATCH_MORE * Math.sin(state.way * Math.PI * 2 / PATCH_M[i] + i * 2)) / (1 + (pace / PASS_BLUR) ** 2);
+        state.amp[i] += (amp - state.amp[i]) * ease;
+      });
+    }
   }
   state.x = x;
   state.y = y;
