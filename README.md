@@ -6,7 +6,7 @@ Practice a course **at the real venue**: satellite imagery, meter-accurate motio
 
 - Simulator: [`index.html`](index.html)
 - Track designer: [`designer.html`](designer.html)
-- Live (GitHub Pages): https://akoskinen.github.io/efoilracing/
+- Live (GitHub Pages): https://sim.efoil.racing/
 
 Fully static — no backend, no accounts. Tracks are JSON in **meters**. Geo-anchored tracks add a lat/lng origin and rotation so the same layout sits on Esri World Imagery.
 

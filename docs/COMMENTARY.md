@@ -14,7 +14,7 @@ A buoy hit is the only incident in the sim. It adds 10 seconds and the lap can't
 
 ## The studio, for the commentator
 
-`studio/index.html` (on GitHub Pages: https://akoskinen.github.io/efoilracing/studio/) walks the commentator through every moment. Each one loops a small top-down scene of the situation, with the sim's HUD, and **NOW** flashes when it's time to speak. He sends the code as a WhatsApp message, then his takes as voice messages, then ticks the moment off. Progress stays in his browser; **Copy progress** puts a summary on the clipboard to paste into WhatsApp.
+`studio/index.html` (on GitHub Pages: https://sim.efoil.racing/studio/) walks the commentator through every moment. Each one loops a small top-down scene of the situation, with the sim's HUD, and **NOW** flashes when it's time to speak. He sends the code as a WhatsApp message, then his takes as voice messages, then ticks the moment off. Progress stays in his browser; **Copy progress** puts a summary on the clipboard to paste into WhatsApp.
 
 ## Still to build in the game
 

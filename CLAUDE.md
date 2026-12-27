@@ -20,9 +20,9 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great". That branch is history now.
 
-`main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
+`main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
 Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
 
@@ -262,7 +262,7 @@ Branch `cursor/nazare`, on top of `cursor/ocean-sound`, 24 December 2026. Detail
 - Land heights: Portugal's laser scan (DGT, CC BY 4.0). Keep its credit in `updateGeoAttribution`. The files need a free account, so ask Antti before a rebake; `tools/townSources.mjs` says which ones.
 - The headland, fort and south wall are filmed (next section). Other cliffs wear the same film's rock (`cliffRock`), since a photo from above smears down them. The lighthouse, church towers and wind turbines are in `data/venues/index.json` (`marks`, `turbines`).
 
-## Just landed: Nazaré's cliff from the drone film (waiting for Antti's check in Safari, on the iPhone and with the pad)
+## Just landed: Nazaré's cliff from the drone film (Antti has it running well on the iPhone)
 
 Branch `cursor/nazare-cliff`, 27 December 2026. Details are in the roadmap under "Milestone: the filmed cliff".
 
@@ -303,7 +303,7 @@ Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with 
 - On the Official Speedtrack courses the leaderboard lists the app's real laps as "On water", and **Race** puts one on the water as the pink ghost. `realLaps.js` fetches them.
 - **Never store these laps or copy them to our own board** (`cloud.js`). They are asked for again each time the board opens or one is raced. Show the rider's name exactly as given.
 - The GPS is cleaned as a lap loads (`ghostFromFrames`): a clock that slips back, and strays from a second track.
-- Antti chose **sim.efoil.racing** as the sim's own address (24 December 2026). It is not set up yet. Sign-in and challenges come after that move.
+- The sim's own address is **sim.efoil.racing** (Antti, 24 December 2026). Sign-in and challenges come next; Piet has to allow the new address on the server first.
 
 ## Just landed: soft white water and the view from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
@@ -363,7 +363,7 @@ Branch `cursor/replay-race`, on top of `cursor/board-setup`, 26 December 2026. D
 
 ## Next: commentary
 
-Antti's friend Kai, a professional commentator, records the clips with the studio at https://akoskinen.github.io/efoilracing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
+Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
 
 ## How to work
 
