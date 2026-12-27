@@ -55,7 +55,7 @@ import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./wa
 import { leftS } from './shoreBreak.js';
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfPast, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
 import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
-import { buoyAim, BUOY_EYE_M, buoyStops, buoyZoom, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
+import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
@@ -6003,7 +6003,7 @@ function updateFollowCamera(dt) {
   const replayLive = refreshGhostReplaySample();
   const replay = focus ? null : replayLive;
   if (focus) ghostReplaySample = null;
-  if (view === 'buoy' && replay && stepBuoyShot()) return;
+  if (view === 'buoy' && replay && stepBuoyShot(dt)) return;
   stepLens(dt);
   if (view === 'padlock' && replay && cast) return stepPadlock(dt, newS);
   shot.lock = null;
@@ -6738,10 +6738,12 @@ function renderReplayList() {
 }
 
 // --- The camera in a replay (replayShots.js) ---
-// `lock` is the padlock camera's own motion, `eye` the buoy the camera is on,
+// `lock` is the padlock camera's own motion, `eye` where the buoy camera is,
 // `was` the view of the last frame and `cut` a jump the water has to follow.
 // `mine` is the rider's own camera from before a padlock was taken over by hand.
-const shot = { view: 'chase', was: 'chase', cut: false, lock: null, eye: null, spot: -1, mine: undefined };
+const shot = { view: 'chase', was: 'chase', cut: false, lock: null, eye: null, mine: undefined, swing: null };
+const buoyCamera = createBuoyCamera();
+const SWING_S = 1.8;            // no cut this soon after going over to another rider
 const PADLOCK_LAG_S = 0.7;
 const lapStops = new WeakMap();
 
@@ -6854,31 +6856,46 @@ function stepPadlock(dt, scale) {
   placeEye(w.x - Math.cos(L.az.v) * back, w.y - Math.sin(L.az.v) * back, L.height.v, L.az.v + L.aside.v, L.down.v);
 }
 
-/** The camera on the buoy the rider comes to next. False when the lap passes none. */
-function stepBuoyShot() {
-  const ghost = watchedLap();
-  const { stops, spots } = stopsOf(ghost);
+/**
+ * The buoy to be on now, of this lap's { stops, spots }. On the way over to another
+ * rider it is already the one they need at the end of it, or a cut would follow at once.
+ */
+function buoyStopNow({ stops }) {
   const t = ghostPlaybackTimeSec();
-  const stop = stopAt(stops, t);
+  const s = shot.swing;
+  return stopAt(stops, s && t >= s.t && t < s.t + SWING_S ? s.t + SWING_S : t);
+}
+
+/**
+ * The camera on the buoy the rider comes to next. False when the lap passes none.
+ * It cuts to the next buoy, and swings over to another rider.
+ */
+function stepBuoyShot(dt) {
+  const ghost = watchedLap();
+  const known = stopsOf(ghost);
+  const t = ghostPlaybackTimeSec();
+  if (!shot.eye) shot.swing = { rider: ghost, t: Infinity };
+  else if (shot.swing.rider !== ghost) shot.swing = { rider: ghost, t };
+  const stop = buoyStopNow(known);
   if (!stop) return false;
-  const spot = spots[stop.spot];
+  const spot = known.spots[stop.spot];
   const ppm = pixelsPerMeter();
-  if (!shot.eye || shot.spot !== stop.spot) {
-    resetHeadTilt();
-    shot.cut = true;
-  }
-  shot.spot = stop.spot;
-  shot.eye = spot.px;
-  shot.lock = null;
+  if (!shot.eye) buoyCamera.reset();
   const at = s => {
     const w = cast ? mateWorld(cast.on, s) : ghostWorldAt(s, ghost);
     return { x: w.x / ppm, y: w.y / ppm };
   };
-  const aim = buoyAim(at, spot, t);
-  const zoom = buoyZoom(aim.farM);
-  lensOpen = zoom < 1 ? (1 - zoom) / (1 - CHASE_LENS.wide) : 1 - zoom;
+  // By its place: each lap has its own list of the buoys.
+  const p = buoyCamera.step({ rider: ghost, spot: `${spot.x},${spot.y}`, eye: spot, at, t, dt });
+  if (p.cut) {
+    resetHeadTilt();
+    shot.cut = true;
+  }
+  shot.eye = { x: p.x * ppm, y: p.y * ppm };
+  shot.lock = null;
+  lensOpen = p.zoom < 1 ? (1 - p.zoom) / (1 - CHASE_LENS.wide) : 1 - p.zoom;
   followCam.scale = 1;
-  placeEye(spot.px.x, spot.px.y, BUOY_EYE_M, aim.yaw, Math.atan2(BUOY_EYE_M - 0.7, Math.max(0.4, aim.farM)));
+  placeEye(shot.eye.x, shot.eye.y, p.heightM, p.yaw, p.down);
   return true;
 }
 
@@ -6894,7 +6911,7 @@ function shotText() {
   if (view === 'padlock') return `Padlock \u00b7 ${name} \u2192 ${cast.mates[rivalOf(cast.mates.indexOf(cast.on))].name}`;
   if (view === 'buoy') {
     const known = stopsOf(watchedLap());
-    const stop = stopAt(known.stops, ghostPlaybackTimeSec());
+    const stop = buoyStopNow(known);
     return [`Buoy ${known.spots[stop.spot].name}`, name].filter(Boolean).join(' \u00b7 ');
   }
   return [isChaseZoom() ? 'Chase' : zoomStopTitle(zoomStopIndex), name].filter(Boolean).join(' \u00b7 ');

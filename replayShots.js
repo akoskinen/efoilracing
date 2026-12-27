@@ -5,7 +5,7 @@
 //   padlock  follows one rider and keeps another in the picture: close by at
 //            the start, 50 m up looking down halfway round, close again at the end
 //   buoy     from the buoy the rider comes to next. Halfway to the one after
-//            it, a hard cut to that one
+//            it, a hard cut to that one. To another rider it swings over
 //
 // Metres and radians, and no drawing: the camera itself is in engine.js.
 ////////////////////////////////////////////////////////////
@@ -201,4 +201,80 @@ export function buoyAim(at, eye, t) {
 /** How much the buoy's lens magnifies, against the usual one: wide close by, long far off. */
 export function buoyZoom(farM) {
   return clamp(0.72 + (farM - 7) / 20, 0.72, 3.2);
+}
+
+// Another rider: the camera swings over about this far behind, and it opens its
+// lens on the way, since a long one would only show a blur.
+const SWING_LAG_S = 0.7;
+const SWING_WIDE = 0.5;
+const SWING_LIFT = 0.12;       // rises this share of the way when it has to change buoys
+const SWING_LIFT_MOST_M = 7;
+
+/**
+ * The camera on the buoys. From one buoy to the next is a cut; to another rider
+ * it swings, and flies to that rider's buoy when it is another one. Each part of
+ * the pose is where it belongs plus what is left of the way there.
+ */
+export function createBuoyCamera() {
+  let s = null;
+  const still = () => ({ v: 0, rate: 0 });
+  const wide = (farM, off) => {
+    const z = Math.log(buoyZoom(farM));
+    return z > 0 ? z / (1 + (off / SWING_WIDE) ** 2) : z;
+  };
+  const downTo = (h, farM) => Math.atan2(h - 0.7, Math.max(0.4, farM));
+  return {
+    reset() { s = null; },
+    /**
+     * `rider` and `spot` say who and which buoy, `eye` is the buoy's { x, y } and
+     * `at(t)` the rider's. Gives { x, y, heightM, yaw, down, zoom, cut }.
+     */
+    step({ rider, spot, eye, at, t, dt }) {
+      const cut = !s || !(dt > 0) || (s.rider === rider && s.spot !== spot);
+      const swap = !cut && s.rider !== rider;
+      const old = s;
+      if (cut) s = { x: still(), y: still(), up: still(), yaw: still(), down: still(), zoom: still(), trip: 0 };
+      else s = { ...old };
+      if (swap) {
+        s.trip = Math.hypot(old.pose.x - eye.x, old.pose.y - eye.y);
+        s.x = { v: old.pose.x - eye.x, rate: old.rate.x };
+        s.y = { v: old.pose.y - eye.y, rate: old.rate.y };
+        s.up = { v: old.pose.heightM - BUOY_EYE_M, rate: old.rate.heightM };
+      }
+      for (const k of ['x', 'y', 'up']) glide(s[k], 0, SWING_LAG_S, dt);
+      const left = s.trip > 1 ? clamp(Math.hypot(s.x.v, s.y.v) / s.trip, 0, 1) : 0;
+      const lift = 4 * left * (1 - left) * Math.min(SWING_LIFT_MOST_M, s.trip * SWING_LIFT);
+      const x = eye.x + s.x.v;
+      const y = eye.y + s.y.v;
+      const heightM = BUOY_EYE_M + s.up.v + lift;
+      // As seen from the buoy, also on the way there: flying right over a rider,
+      // the camera would spin round.
+      const aim = buoyAim(at, eye, t);
+      if (swap) {
+        // Where the look would have been on the new rider a frame ago. A rider
+        // who had finished brings the clock back too.
+        const jumped = Math.abs(t - old.t) > 0.5;
+        const was = buoyAim(at, eye, jumped ? t : old.t);
+        s.yaw = { v: turn(was.yaw, old.pose.yaw), rate: old.rate.yaw - turn(was.yaw, aim.yaw) / dt };
+        s.down = { v: old.pose.down - downTo(old.pose.heightM, was.farM), rate: 0 };
+        s.zoom = { v: Math.log(old.pose.zoom) - wide(was.farM, s.yaw.v), rate: 0 };
+      }
+      for (const k of ['yaw', 'down', 'zoom']) glide(s[k], 0, SWING_LAG_S, dt);
+      const pose = {
+        x, y, heightM,
+        yaw: aim.yaw + s.yaw.v,
+        down: downTo(heightM, aim.farM) + s.down.v,
+        zoom: Math.exp(wide(aim.farM, s.yaw.v) + s.zoom.v),
+        cut
+      };
+      s.rate = cut ? { x: 0, y: 0, heightM: 0, yaw: 0 } : {
+        x: (x - old.pose.x) / dt,
+        y: (y - old.pose.y) / dt,
+        heightM: (heightM - old.pose.heightM) / dt,
+        yaw: turn(old.pose.yaw, pose.yaw) / dt
+      };
+      Object.assign(s, { rider, spot, t, pose });
+      return pose;
+    }
+  };
 }

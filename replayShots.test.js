@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buoyAim, buoyStops, buoyZoom, glide, padlockPose, PADLOCK, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
+import { buoyAim, buoyStops, buoyZoom, createBuoyCamera, glide, padlockPose, PADLOCK, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 
 const HALF_V = 37 * Math.PI / 180;
 
@@ -125,4 +125,40 @@ test('the lens at a buoy is long far off and wide close by', () => {
   assert.equal(buoyZoom(0), 0.72);
   assert.ok(buoyZoom(40) > 2);
   assert.ok(buoyZoom(500) < 3.3);
+});
+
+test('at the buoys another rider is a smooth swing, the next buoy a cut', () => {
+  const eyes = [{ x: 0, y: 0 }, { x: 70, y: 30 }];
+  const near = t => ({ x: t * 12 - 20, y: 3 });
+  const far = t => ({ x: 60 - t * 12, y: 35 });
+  const dt = 1 / 60;
+  const camera = createBuoyCamera();
+  let was = null;
+  const run = (from, to, shot) => {
+    const seen = { cuts: 0, turn: 0, move: 0, zoom: 0 };
+    for (let t = from; t < to - 1e-9; t += dt) {
+      const p = camera.step({ ...shot, eye: eyes[shot.spot], t, dt });
+      if (p.cut) seen.cuts++;
+      else {
+        seen.turn = Math.max(seen.turn, Math.abs(Math.atan2(Math.sin(p.yaw - was.yaw), Math.cos(p.yaw - was.yaw))));
+        seen.move = Math.max(seen.move, Math.hypot(p.x - was.x, p.y - was.y));
+        seen.zoom = Math.max(seen.zoom, Math.abs(Math.log(p.zoom / was.zoom)));
+      }
+      was = p;
+    }
+    return seen;
+  };
+  run(0, 1, { rider: 'a', spot: 0, at: near });
+  // Another rider on their way to another buoy, and back again halfway over.
+  for (const seen of [run(1, 1.4, { rider: 'b', spot: 1, at: far }), run(1.4, 5, { rider: 'a', spot: 0, at: near })]) {
+    assert.equal(seen.cuts, 0);
+    assert.ok(seen.turn < 0.14, `turns ${seen.turn} in a frame`);
+    assert.ok(seen.move < 2, `moves ${seen.move} m in a frame`);
+    assert.ok(seen.zoom < 0.08, `zooms ${seen.zoom} in a frame`);
+  }
+  // It ends up exactly on the buoy, looking at the rider.
+  assert.ok(Math.hypot(was.x, was.y) < 0.05);
+  assert.ok(Math.abs(was.yaw - buoyAim(near, eyes[0], 5 - dt).yaw) < 0.01);
+  assert.equal(run(5, 5.5, { rider: 'a', spot: 1, at: near }).cuts, 1);
+  assert.deepEqual([was.x, was.y], [70, 30]);
 });
