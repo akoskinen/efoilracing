@@ -526,7 +526,7 @@ Until now the sim only asked for the start line, the finish line and no buoy hit
 - Miami is not checked: its order runs through its own start line and it has no racing lines yet (`lapRule` gives null). Its lanes have to be settled first.
 - Corrected in `efoil-tracks-2026.json`: the order and sides of the Speedtracks at Valkenburgse meer, Tuorinniemi and Empuria Brava, now the same as Martinchel's and the sim's own template, and Nice Draft A, now the same as Draft B with the same buoys. So all four Speedtracks share one leaderboard.
 - The server does not check anything. A lap posted past the page would still be accepted.
-- Of the 57 laps on the live board, four are not valid, all on the Speedtrack at Valkenburgse meer: 17.93, 25.34, 26.32 and 31.07 s. Five older laps (four on Belgium Technical, one at Tuorinniemi) have a hole of 3 to 5 s in their recording just where the last buoy is, so they can't be judged. Ask Antti before removing any.
+- The live board on 27 December 2026 had 86 laps. Four were not valid, all on the Speedtrack at Valkenburgse meer (17.93, 25.34, 26.32 and 31.07 s), and were removed with Antti's OK. Of the other 82, 48 are valid, four at Miami are not checked, and five can't be judged: four on Belgium Technical and one at Tuorinniemi have a hole of 3 to 5 s in their recording just where the last buoy is. The last 25 are on drafts and private courses, whose buoys the check doesn't know.
 
 ## Milestone: the group replay (26 December 2026, waiting for Antti's check)
 

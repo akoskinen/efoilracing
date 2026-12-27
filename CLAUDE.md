@@ -367,7 +367,7 @@ Branch `cursor/lap-check`, 27 December 2026. Details are in the roadmap under "L
 
 - `lapCheck.js` checks each finished lap. One that misses a buoy, or passes it on the wrong side, says which one, and is never saved, replayed or raced as a ghost. The app's real laps are checked by the app's server.
 - A course with two lanes needs a racing line for each lane, or no lap there counts. Miami is not checked until its lanes are settled.
-- Four invalid laps are still on the live board. Ask Antti before removing them.
+- The four invalid laps on the shared courses are gone from the live board, with Antti's OK. A backup from just before is `board-2026-12-27-before-lap-check.sql` in `~/Sites/efoilracing-backups/`.
 
 ## Next: commentary
 
