@@ -327,6 +327,7 @@ Branch `cursor/nazare-cliff`, 27 December 2026. Nazaré's lighthouse rock, the f
 - **The sea at its foot.** `filmed.sea` in `index.json` is the area where `bakeShore.mjs` brings the sea up to the rock, or the low shelves are painted as sand.
 - **A strip of sea across the cliffs.** At a surf spot the swell's surface had its near plane at one pixel and the land at half, so water up to twice as far off as a cliff was drawn over it. They share one now (`u_fanNear` in `chaseGround.js`).
 - It adds 4.6 MB, loaded only at Nazaré.
+- Antti confirmed that the film's images may be public on the live site (27 December 2026).
 
 ## Milestone: the sound of the sea
 
