@@ -1,6 +1,6 @@
 import { pauseGame, resumeGame } from './engine.js';
 import {
-  SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLaps,
+  SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLapsAsking,
   normalizeLap, lapMatches, ghostTopKmh
 } from './cloud.js';
 import {
@@ -221,6 +221,7 @@ export class HighScoreManager {
     this.courseKeys = [];
     this.localLaps = [];
     this.remoteLaps = [];
+    this.cloudLoaded = false;
     this.realLaps = [];
     this.cloudBrands = [];
     this.brands = [SIM_BRAND];
@@ -1059,24 +1060,28 @@ export class HighScoreManager {
     const ids = [...this.selected];
     if (!ids.length || !this.trackKey) return;
     const noun = ids.length === 1 ? 'this lap' : `these ${ids.length} laps`;
-    if (!confirm(`Delete ${noun} from this course?`)) return;
-    this.deleteLocalLaps(ids);
-    const remoteIds = ids.filter(id => this.remoteLaps.some(lap => lap.id === id));
-    let note = '';
-    if (remoteIds.length && cloudBase()) {
-      const result = await deleteLaps(remoteIds);
-      if (result.ok) {
-        const drop = new Set(remoteIds);
-        this.remoteLaps = this.remoteLaps.filter(lap => !drop.has(lap.id));
-      } else if (result.status === 401) {
-        note = 'Cloud laps stayed. This browser does not have the write token.';
-      } else {
-        note = 'Cloud laps stayed. The board could not remove them.';
-      }
+    // Without the shared board's list there is no knowing which laps are on it,
+    // and one deleted only here would be back next time.
+    if (cloudBase() && !this.cloudLoaded) {
+      showNote('The shared leaderboard hasn\u2019t loaded. Open it again to delete laps.', 4000);
+      return;
     }
+    const remoteIds = ids.filter(id => this.remoteLaps.some(lap => lap.id === id));
+    if (!confirm(`Delete ${noun}${remoteIds.length ? ' for everyone' : ''}? This can\u2019t be undone.`)) return;
+    // The shared board first: if it refuses, nothing goes here either.
+    if (remoteIds.length) {
+      const result = await deleteLapsAsking(remoteIds, text => window.prompt(text));
+      if (result !== 'ok') {
+        showNote(result === 'cancelled' ? 'Nothing deleted.' : 'The leaderboard could not delete that. Try again in a moment.', 4000);
+        return;
+      }
+      const drop = new Set(remoteIds);
+      this.remoteLaps = this.remoteLaps.filter(lap => !drop.has(lap.id));
+    }
+    this.deleteLocalLaps(ids);
     this.selected.clear();
-    this.cloudNote = note;
     this.render();
+    showNote(ids.length === 1 ? 'Lap deleted.' : `${ids.length} laps deleted.`, 2500);
   }
 
   getScores(trackKey) {
@@ -1290,6 +1295,7 @@ export class HighScoreManager {
     this.setPicking(pick);
     this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
+    this.cloudLoaded = false;
     this.realLaps = [];
     this.cloudBrands = [];
     this.cloudNote = '';
@@ -1364,11 +1370,13 @@ export class HighScoreManager {
       if (seq !== this.loadSeq) return;
       this.remoteLaps = results.flatMap(({ key, data }) => data.laps.map(lap => ({ ...lap, trackKey: key })));
       this.cloudBrands = results.flatMap(({ data }) => data.brands);
+      this.cloudLoaded = true;
       this.updateBrands();
       this.cloudNote = '';
     } catch {
       if (seq !== this.loadSeq) return;
       this.remoteLaps = [];
+      this.cloudLoaded = false;
       this.cloudNote = 'Couldn’t reach the cloud board. Showing laps saved on this device.';
     }
     if (this.overlay.contains(this.board)) this.render();

@@ -92,6 +92,8 @@ On the World Map, Cmd-C then Cmd-E (Ctrl on other machines) opens a picker for a
 
 ## Just landed: one leaderboard per layout (waiting for Antti's check in Safari)
 
+Deleting laps there (Cmd-C, Cmd-E) needs the board's write token, which each browser keeps per address. It asks when it has none (`deleteLapsAsking` in `cloud.js`). Never put the token in the code or in a chat.
+
 The leaderboard shows laps from every course with the same layout (same buoys, rounding and gate in metres), wherever it is on the map, and each lap shows its place. Ghosts from another copy move onto the course being ridden. Details are in the roadmap under "One leaderboard per layout". Real laps from Piet's eFoil racing app will be matched by layout too; how to line up their GPS tracks is still open.
 
 ## Just landed: one movement from rail to rail, lift-off at 15 km/h (waiting for Antti's check)
