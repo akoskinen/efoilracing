@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great". That branch is history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check` and `cursor/replay-camera`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -368,6 +368,16 @@ Branch `cursor/lap-check`, 27 December 2026. Details are in the roadmap under "L
 - `lapCheck.js` checks each finished lap. One that misses a buoy, or passes it on the wrong side, says which one, and is never saved, replayed or raced as a ghost. The app's real laps are checked by the app's server.
 - A course with two lanes needs a racing line for each lane, or no lap there counts. Miami is not checked until its lanes are settled.
 - The four invalid laps on the shared courses are gone from the live board, with Antti's OK. A backup from just before is `board-2026-12-27-before-lap-check.sql` in `~/Sites/efoilracing-backups/`.
+
+## Just landed: the replay's cameras (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap under "Milestone: the replay's cameras".
+
+- In a replay **Tab** (Shift+Tab back, D-pad down and up, or the camera button) goes through the views: chase and padlock for each rider, then the buoys. Arrow keys and the rider list change the rider and keep the view.
+- Padlock follows a rider and keeps the next faster one in sight (for the fastest, the second). It is close at the start and the finish, and 50 m up looking down halfway round. Moving it by hand makes it the free chase camera from there.
+- Buoy sits on the buoy the rider comes to next, and cuts hard to the following one halfway along the water. Changing the rider there is a smooth swing or flight, never a cut (Antti, 27 December 2026; `createBuoyCamera`). Its lens is long far off and wide close by. The buoy it sits on is not drawn.
+- The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
+- Steering the camera under water during the tour along the racing line now ends the tour and dives at the board. Before, nothing went under for those 20 seconds.
 
 ## Next: commentary
 

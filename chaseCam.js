@@ -126,10 +126,10 @@ export function focalLength(viewH, viewW = Infinity) {
  */
 export const CHASE_LENS = Object.freeze({ wide: 0.72, dolly: 1.5, widestDeg: 106 });
 
-/** The lens in screen px, opened by `open` (0 the usual one, 1 chase's). */
+/** The lens in screen px, opened by `open` (0 the usual one, 1 chase's, below 0 a long one: -1 magnifies twice). */
 export function lensAt(viewH, viewW, open = 0) {
   const f = focalLength(viewH, viewW);
-  if (!(open > 0)) return f;
+  if (!(open > 0)) return f * (1 - (open || 0));
   const long = Math.max(viewH, Number.isFinite(viewW) ? viewW : 0);
   const least = Math.min(f, long / 2 / Math.tan(CHASE_LENS.widestDeg * Math.PI / 360));
   return Math.max(least, f * (1 - (1 - CHASE_LENS.wide) * open));

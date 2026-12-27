@@ -23,7 +23,7 @@ import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FAR, CHASE_PHONE, CHASE_TOUR, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
+  CHASE_DEFAULTS, CHASE_FAR, CHASE_LENS, CHASE_PHONE, CHASE_TOUR, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
 } from "./chaseCam.js";
 import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
@@ -55,6 +55,7 @@ import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./wa
 import { leftS } from './shoreBreak.js';
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfPast, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
 import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
+import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
@@ -1040,7 +1041,7 @@ function stepSea(dt) {
   const cam = viewCamera();
   const stillEye = cam.eyeZ - (sea.up > 0 ? sea.liftPx : 0) - dive.off[2] * ppm;
   sea.up = sea.amount * (1 - smooth01(SWELL_EYE_M[0], SWELL_EYE_M[1], stillEye / ppm));
-  const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
+  const r = shot.eye || (ghostReplay && ghostReplaySample ? ghostReplaySample : pos);
   stepWingSea(dt);
   const want = (seaHeight(r.x, r.y) + wingOffWater(r.x, r.y)) * ppm;
   // Under the lip the eye stays under it, however high up the wall the board
@@ -1049,7 +1050,8 @@ function stepSea(dt) {
   const under = roof == null ? Infinity : (roof - SEA_ROOF_CLEAR_M) * ppm - stillEye;
   const inside = waveRide.state.mode === 'face' && surfRide.cover > 0.3;
   const aim = inside ? Math.min(want, under) : want;
-  let eased = sea.liftPx + (aim - sea.liftPx) * (1 - Math.exp(-dt / (aim < want ? 0.2 : SEA_LIFT_TAU)));
+  let eased = shot.cut ? aim : sea.liftPx + (aim - sea.liftPx) * (1 - Math.exp(-dt / (aim < want ? 0.2 : SEA_LIFT_TAU)));
+  shot.cut = false;
   // Never so late that the board leaves the picture on a high wave.
   eased = Math.max(aim - SEA_LIFT_LATE_M * ppm, Math.min(want + SEA_LIFT_LATE_M * ppm, eased));
   if (roof != null && cam.eyeZ / ppm < roof) eased = Math.min(eased, under);
@@ -1145,7 +1147,7 @@ function stepDive(dt) {
   const still = cam.eyeZ / ppm - dive.off[2];
   const riding = waveRide.state.mode !== 'off' && !ghostReplaySample && !lapActive;
   const fr = riding && sea.surf && sea.up > 0 ? surfFrame(sea.surf.place, sea.surf.waves, x * ppm, y * ppm) : null;
-  dive.sink += ((padChase?.sinkM || 0) - dive.sink) * (1 - Math.exp(-dt / 0.04));
+  dive.sink += ((shotNow() === 'chase' && padChase?.sinkM || 0) - dive.sink) * (1 - Math.exp(-dt / 0.04));
   if (dive.sink < 0.002) dive.sink = 0;
   const steered = dive.sink > 0.02;
   dive.keep += ((steered ? 0 : 1) - dive.keep) * (1 - Math.exp(-dt / (steered ? 0.05 : 0.4)));
@@ -2165,6 +2167,7 @@ const rideHudEls = [
   document.getElementById('lapList'),
   document.getElementById('ghostTimeline'),
   document.getElementById('replayBadge'),
+  document.getElementById('replayCamBtn'),
   document.getElementById('brandMark')
 ].filter(Boolean);
 const ATLAS_DOT_R = 9;
@@ -2648,6 +2651,13 @@ function stepRideIntro(now) {
     rideIntroPending = false;
     rideIntroT0 = now;
   }
+}
+
+/** Leave the tour along the racing line: the course is all there, and the camera goes to the board. */
+function endRideTour() {
+  rideIntroActive = false;
+  rideIntroFrame = null;
+  setRideHudOpacity(1);
 }
 
 function introFadeAt(ageMs, startMs) {
@@ -3698,6 +3708,7 @@ bindChromeTap(document.getElementById('customizeGhostBtn'), () => {
 });
 bindChromeTap(document.getElementById('zoomBtn'), () => cycleZoomStop(1));
 bindChromeTap(document.getElementById('replayBadge'), () => setGhostReplay(false));
+bindChromeTap(document.getElementById('replayCamBtn'), () => cycleShot(1));
 (function bindGhostChoices() {
   const host = document.getElementById('ghostChoices');
   if (host) {
@@ -5034,6 +5045,8 @@ function pollPadButtons(dt, list) {
     if (rose('circle')) return setGhostReplay(false);
     if (cast && rose('left')) return pickMate(mateAfter(cast, -1));
     if (cast && rose('right')) return pickMate(mateAfter(cast, 1));
+    if (rose('down')) return cycleShot(1);
+    if (rose('up')) return cycleShot(-1);
   }
   if (action === 'map') return requestAtlas();
   if (action === 'cycle') cycleZoomStop(1);
@@ -5073,6 +5086,7 @@ const padCamVel = { orbit: 0, climb: 0, zoom: 0 };
 let padViewZoom = 1;
 
 function resetPadChase() {
+  shot.view = 'chase';
   padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
   // Where the camera is held: back to the view along the wave, or off one to
   // straight behind the board as it heads now. Then held there.
@@ -5150,6 +5164,7 @@ function stepPadCamera(dt, list) {
     if (Math.abs(padCamVel[key]) < 1e-4) padCamVel[key] = 0;
   }
   if (!padCamVel.orbit && !padCamVel.climb && !padCamVel.zoom) return;
+  if (shotNow() === 'buoy') return;
   if (!isChaseZoom()) {
     padViewZoom = Math.max(1 / PAD_VIEW_ZOOM_MAX, Math.min(PAD_VIEW_ZOOM_MAX, padViewZoom * Math.exp(-padCamVel.zoom * dt)));
     return;
@@ -5159,6 +5174,7 @@ function stepPadCamera(dt, list) {
 
 /** Move the chase camera: radians round the board, e-folds of height and of distance. */
 function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
+  takeShotByHand();
   if (!padChase) padChase = padChaseFromBlend();
   padChase.orbit = angleDelta(0, padChase.orbit + orbit);
   const [hLo, hHi] = CHASE_LIMITS.heightM;
@@ -5168,6 +5184,8 @@ function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   const to = Math.max(deepest, Math.min(hHi, climbTo(was, climb, Math.hypot(padChase.behindM, padChase.heightM))));
   padChase.heightM = Math.max(hLo, to);
   padChase.sinkM = Math.max(0, hLo - to);
+  // There is nothing to see under water on the tour, so diving goes to the board.
+  if (padChase.sinkM > 0 && introLineCameraFocus(rideIntroFrame)) endRideTour();
   // A glide keeps the angle down to the board and changes the distance.
   const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
   const want = Math.max(PAD_CHASE_NEAR_M, Math.min(Math.max(farM, d), d * Math.exp(zoom)));
@@ -5192,6 +5210,7 @@ let touchResetting = false;
 /** Two quick taps: glide back behind the board, to the camera that goes by speed. */
 function resetTouchChase() {
   if (camFlight) return;
+  shot.view = 'chase';
   touchView.stop();
   if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: false });
   if (isChaseZoom()) {
@@ -5205,7 +5224,7 @@ function resetTouchChase() {
 function stepTouchCamera(dt) {
   if (!(dt > 0)) return;
   if (!touchView.fingers) { touchPinch = 0; touchPinchDone = false; }
-  if (camFlight || atlas.open || boardSetup.open) {
+  if (camFlight || atlas.open || boardSetup.open || shotNow() === 'buoy') {
     touchView.stop();
     return;
   }
@@ -5762,7 +5781,7 @@ function wantLens() {
 
 function stepLens(dt) {
   lensOpen += (wantLens() - lensOpen) * (1 - Math.exp(-dt / LENS_TAU));
-  if (lensOpen < 1e-3) lensOpen = 0;
+  if (Math.abs(lensOpen) < 1e-3) lensOpen = 0;
 }
 
 function currentChasePose(tour = false) {
@@ -5960,10 +5979,21 @@ function updateFollowCamera(dt) {
   const h = canvas.height;
   if (!w || !h) return;
   if (camFlight) {
+    shot.eye = null;
     stepLens(dt);
     stepRideFlight();
     return;
   }
+
+  const view = shotNow();
+  // From a buoy the picture cuts back to the board, it doesn't fly.
+  if (shot.was === 'buoy' && view !== 'buoy') {
+    resetHeadTilt();
+    shot.cut = true;
+    dt = 60;
+  }
+  shot.was = view;
+  if (view !== 'buoy') shot.eye = null;
 
   const targetScale = followTargetScale();
   const scaleA = 1 - Math.exp(-dt / CAM_SCALE_TAU);
@@ -5973,7 +6003,10 @@ function updateFollowCamera(dt) {
   const replayLive = refreshGhostReplaySample();
   const replay = focus ? null : replayLive;
   if (focus) ghostReplaySample = null;
+  if (view === 'buoy' && replay && stepBuoyShot(dt)) return;
   stepLens(dt);
+  if (view === 'padlock' && replay && cast) return stepPadlock(dt, newS);
+  shot.lock = null;
   const px = focus ? focus.x : (replay ? replay.x : pos.x);
   const py = focus ? focus.y : (replay ? replay.y : pos.y);
   const hd = focus ? focus.heading : (replay ? replay.heading : heading);
@@ -6514,11 +6547,7 @@ function startReplay(ghosts, { count = false } = {}) {
   }
   setReplayMenuOpen(false);
   // The tour along the racing line would keep the camera.
-  if (rideIntroActive) {
-    rideIntroActive = false;
-    rideIntroFrame = null;
-    setRideHudOpacity(1);
-  }
+  if (rideIntroActive) endRideTour();
   const target = next ? next.on.ghost : list[0];
   if (next || target !== currentGhost) {
     replayHeldGhost = currentGhost;
@@ -6532,6 +6561,7 @@ function startReplay(ghosts, { count = false } = {}) {
   ghostPlaying = true;
   clearGhostTrails();
   cast = next;
+  shot.view = 'chase';
   showGhost = true;
   if (!isChaseZoom()) {
     replayZoomIndex = zoomStopIndex;
@@ -6563,6 +6593,9 @@ function setGhostReplay(on) {
 function dropReplay() {
   ghostReplay = false;
   ghostReplaySample = null;
+  shot.view = 'chase';
+  if (shot.mine !== undefined) padChase = shot.mine;
+  shot.mine = undefined;
   cast = null;
   document.getElementById('replayCount').textContent = '';
   bubbles.clear();
@@ -6667,6 +6700,8 @@ function replayKey(e) {
     else return false;
   } else if (ghostReplay && e.key === ' ') {
     if (!e.repeat) toggleGhostPreview();
+  } else if (ghostReplay && e.key === 'Tab') {
+    if (!e.repeat) cycleShot(e.shiftKey ? -1 : 1);
   } else if (cast && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
     pickMate(mateAfter(cast, e.key === 'ArrowUp' ? -1 : 1));
   } else return false;
@@ -6700,6 +6735,186 @@ function renderReplayList() {
     b.setAttribute('aria-pressed', on ? 'true' : 'false');
     if (on) b.scrollIntoView({ block: 'nearest' });
   });
+}
+
+// --- The camera in a replay (replayShots.js) ---
+// `lock` is the padlock camera's own motion, `eye` where the buoy camera is,
+// `was` the view of the last frame and `cut` a jump the water has to follow.
+// `mine` is the rider's own camera from before a padlock was taken over by hand.
+const shot = { view: 'chase', was: 'chase', cut: false, lock: null, eye: null, mine: undefined, swing: null };
+const buoyCamera = createBuoyCamera();
+const SWING_S = 1.8;            // no cut this soon after going over to another rider
+const PADLOCK_LAG_S = 0.7;
+const lapStops = new WeakMap();
+
+/** The view a replay is in. Race zoom and the overviews are above all of them. */
+function shotNow() {
+  return ghostReplay && !lapActive && isChaseZoom() ? shot.view : 'chase';
+}
+
+const watchedLap = () => (cast ? cast.on.ghost : currentGhost);
+
+// Where the buoys are on the lane the lap is drawn on, in metres.
+function stopSpots() {
+  const ppm = pixelsPerMeter();
+  return buoys.map(b => {
+    const at = buoyMarkSpots(b);
+    const p = at[at.length - 1];
+    return { x: p.x / ppm, y: p.y / ppm, px: p, name: buoyLabel(b), turn: b.turnIndex != null };
+  });
+}
+
+/** The buoys this lap comes to, worked out once: { stops, spots }. */
+function stopsOf(ghost) {
+  const known = lapStops.get(ghost.frames);
+  if (known && known.buoys === buoys) return known;
+  const ppm = pixelsPerMeter();
+  const spots = stopSpots().filter(s => s.turn);
+  const index = new Map(buoys.map((b, i) => [b, i]).filter(([b]) => b.turnIndex != null).map(([, i], n) => [i, n]));
+  const endS = ghost.frames[ghost.frames.length - 1].time;
+  const path = [];
+  for (let t = 0; t <= endS; t += 0.1) {
+    const w = ghostWorldAt(t, ghost);
+    if (w) path.push({ t, x: w.x / ppm, y: w.y / ppm });
+  }
+  const order = (currentTrack.visits || []).map(v => index.get(v.buoy)).filter(k => k != null);
+  const out = { buoys, spots, stops: buoyStops(path, spots, order) };
+  lapStops.set(ghost.frames, out);
+  return out;
+}
+
+const shotViews = () => shotList(cast ? cast.mates.length : 1, { buoys: stopsOf(watchedLap()).stops.length > 0 });
+
+/** Tab, the camera button and the D-pad: chase and padlock for each rider, then the buoys. */
+function cycleShot(dir) {
+  if (!ghostReplay || camFlight) return;
+  if (!isChaseZoom()) {
+    zoomStopIndex = 0;
+    padViewZoom = 1;
+  }
+  const next = shotAfter(shotViews(), shot.view, cast ? cast.mates.indexOf(cast.on) : 0, dir);
+  shot.view = next.view;
+  if (cast) pickMate(cast.mates[next.rider]);
+  syncReplayUi();
+}
+
+/** Moving the camera by hand in the padlock makes it the free camera, from where it is. */
+function takeShotByHand() {
+  if (shotNow() !== 'padlock' || !shot.lock) return;
+  const { az, behind, height } = shot.lock;
+  shot.view = 'chase';
+  if (shot.mine === undefined) shot.mine = padChase;
+  padChase = {
+    behindM: behind.v, heightM: height.v,
+    orbit: angleDelta(ghostReplaySample ? ghostReplaySample.heading : az.v, az.v)
+  };
+}
+
+// Put the eye `heightM` over the water at (x, y), looking along `yaw` and `down`
+// below the horizon.
+function placeEye(x, y, heightM, yaw, down) {
+  const pitch = Math.min(GAZE_MOST_PITCH, Math.PI / 2 - down);
+  const high = Math.max(0.3, heightM) * pixelsPerMeter();
+  const ahead = high * Math.tan(pitch);
+  const s = followCam.scale;
+  viewPitch = pitch;
+  viewDistance = high / Math.cos(pitch);
+  viewBearing = yaw;
+  followCam.tx = canvas.width / 2 - (x + Math.cos(yaw) * ahead) * s;
+  followCam.ty = canvas.height / 2 - (y + Math.sin(yaw) * ahead) * s;
+}
+
+function stepPadlock(dt, scale) {
+  const ppm = pixelsPerMeter();
+  const on = cast.on;
+  const w = on.world;
+  const rival = cast.mates[rivalOf(cast.mates.indexOf(on))]?.world;
+  followCam.scale = scale;
+  if (shot.lock?.on !== on) {
+    // From wherever the eye is now, round to this rider.
+    const cam = viewCamera();
+    const dx = w.x - cam.eyeX;
+    const dy = w.y - cam.eyeY;
+    const az = Math.atan2(dy, dx);
+    const at = v => ({ v, rate: 0 });
+    shot.lock = {
+      on, az: at(az), behind: at(Math.hypot(dx, dy) / ppm), height: at((cam.eyeZ - sea.liftPx) / ppm),
+      down: at(Math.PI / 2 - viewPitch), aside: at(angleDelta(az, viewBearing))
+    };
+  }
+  const L = shot.lock;
+  const halfV = Math.atan(canvas.height / 2 / lensPx());
+  const want = padlockPose(ghostPlaybackTimeSec() / on.endS, w.heading,
+    rival ? (rival.x - w.x) / ppm : 0, rival ? (rival.y - w.y) / ppm : 0, rival ? rival.alpha : 0, halfV);
+  glide(L.az, want.az, PADLOCK_LAG_S, dt, true);
+  glide(L.behind, want.behindM, PADLOCK_LAG_S, dt);
+  glide(L.height, want.heightM, PADLOCK_LAG_S, dt);
+  glide(L.down, want.down, PADLOCK_LAG_S, dt);
+  glide(L.aside, 0, PADLOCK_LAG_S, dt, true);
+  stepHeadTilt(dt, 0);
+  const back = L.behind.v * ppm;
+  placeEye(w.x - Math.cos(L.az.v) * back, w.y - Math.sin(L.az.v) * back, L.height.v, L.az.v + L.aside.v, L.down.v);
+}
+
+/**
+ * The buoy to be on now, of this lap's { stops, spots }. On the way over to another
+ * rider it is already the one they need at the end of it, or a cut would follow at once.
+ */
+function buoyStopNow({ stops }) {
+  const t = ghostPlaybackTimeSec();
+  const s = shot.swing;
+  return stopAt(stops, s && t >= s.t && t < s.t + SWING_S ? s.t + SWING_S : t);
+}
+
+/**
+ * The camera on the buoy the rider comes to next. False when the lap passes none.
+ * It cuts to the next buoy, and swings over to another rider.
+ */
+function stepBuoyShot(dt) {
+  const ghost = watchedLap();
+  const known = stopsOf(ghost);
+  const t = ghostPlaybackTimeSec();
+  if (!shot.eye) shot.swing = { rider: ghost, t: Infinity };
+  else if (shot.swing.rider !== ghost) shot.swing = { rider: ghost, t };
+  const stop = buoyStopNow(known);
+  if (!stop) return false;
+  const spot = known.spots[stop.spot];
+  const ppm = pixelsPerMeter();
+  if (!shot.eye) buoyCamera.reset();
+  const at = s => {
+    const w = cast ? mateWorld(cast.on, s) : ghostWorldAt(s, ghost);
+    return { x: w.x / ppm, y: w.y / ppm };
+  };
+  // By its place: each lap has its own list of the buoys.
+  const p = buoyCamera.step({ rider: ghost, spot: `${spot.x},${spot.y}`, eye: spot, at, t, dt });
+  if (p.cut) {
+    resetHeadTilt();
+    shot.cut = true;
+  }
+  shot.eye = { x: p.x * ppm, y: p.y * ppm };
+  shot.lock = null;
+  lensOpen = p.zoom < 1 ? (1 - p.zoom) / (1 - CHASE_LENS.wide) : 1 - p.zoom;
+  followCam.scale = 1;
+  placeEye(shot.eye.x, shot.eye.y, p.heightM, p.yaw, p.down);
+  return true;
+}
+
+/** True for the buoy the eye sits on, which would fill the picture. */
+function eyeOnBuoy(p) {
+  return !!shot.eye && Math.hypot(p.x - shot.eye.x, p.y - shot.eye.y) < pixelsPerMeter();
+}
+
+/** What the camera button says. */
+function shotText() {
+  const name = cast ? cast.on.name : '';
+  const view = shotNow();
+  if (view === 'padlock') return `Padlock \u00b7 ${name} \u2192 ${cast.mates[rivalOf(cast.mates.indexOf(cast.on))].name}`;
+  if (view === 'buoy') {
+    const known = stopsOf(watchedLap());
+    const stop = buoyStopNow(known);
+    return [`Buoy ${known.spots[stop.spot].name}`, name].filter(Boolean).join(' \u00b7 ');
+  }
+  return [isChaseZoom() ? 'Chase' : zoomStopTitle(zoomStopIndex), name].filter(Boolean).join(' \u00b7 ');
 }
 
 function ghostNowMs() {
@@ -8142,6 +8357,7 @@ function drawChaseBuoyLayer(items) {
   for (const { b, alpha } of items) {
     if (b.turnIndex == null) continue;
     for (const p of buoyMarkSpots(b)) {
+      if (eyeOnBuoy(p)) continue;
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
@@ -8221,7 +8437,7 @@ function clipLens(dry) {
 function drawOneBuoy(b) {
   const isTurn = b.turnIndex != null;
   drawBuoyMark(b.x, b.y, isTurn, b.passSide);
-  if (isTurn) drawBuoyNumber(b);
+  if (isTurn && !eyeOnBuoy(b)) drawBuoyNumber(b);
   if (currentTrack.parallelTrack) {
     const parallel = trackMetersToPixel(
       pixelToTrackMeters(b.x, b.y).x,
@@ -10104,6 +10320,9 @@ function syncReplayUi() {
   setTextIfChanged(btn, keyLabel(ghostReplay ? 'R Back to riding' : 'R Replay \u25BE'));
   const badge = document.getElementById('replayBadge');
   badge.hidden = !ghostReplay;
+  const camera = document.getElementById('replayCamBtn');
+  camera.hidden = !ghostReplay;
+  if (ghostReplay) setTextIfChanged(camera, `${ON_PHONE ? 'Camera:' : 'Tab'} ${shotText()}`);
   if (ghostReplay) {
     setTextIfChanged(document.getElementById('replayBadgeWho'), cast ? `${cast.mates.length} laps`
       : isOwnLapGhost(currentGhost) || currentGhost.own ? 'your lap' : ghostWhoLabel(currentGhost));

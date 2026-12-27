@@ -858,7 +858,26 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
-	#replayBadge[hidden] { display: none; }
+	#replayBadge[hidden], #replayCamBtn[hidden] { display: none; }
+	/* Who and what the replay's camera is on. A tap goes to the next. */
+	#replayCamBtn {
+	  position: absolute;
+	  left: max(12px, env(safe-area-inset-left, 0px));
+	  bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 34px);
+	  z-index: 7;
+	  min-height: 36px;
+	  max-width: 70vw;
+	  padding: 0 2px;
+	  border: none;
+	  background: transparent;
+	  color: #7fd4ff;
+	  font: 600 14px/1.2 system-ui, -apple-system, Helvetica, sans-serif;
+	  text-align: left;
+	  text-shadow: 0 1px 2px #000, 0 0 2px #000;
+	  cursor: pointer;
+	  touch-action: manipulation;
+	  -webkit-tap-highlight-color: transparent;
+	}
 	#replayBadge i {
 	  width: 7px;
 	  height: 7px;
@@ -1060,6 +1079,7 @@
 	body.atlas-open #replayList,
 	body.atlas-open #ghostTimeline,
 	body.atlas-open #replayBadge,
+	body.atlas-open #replayCamBtn,
 	body.atlas-open #replayCount,
 	body.atlas-open #zoomBtn,
 	body.atlas-open #waveNow,
@@ -1405,6 +1425,7 @@
 	body.phone #menuBtn::after { display: none; }
 	body.phone #ghostTimeline { top: auto; bottom: max(20px, env(safe-area-inset-bottom, 0px)); }
 	body.phone #replayBadge { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: var(--left); min-height: 44px; }
+	body.phone #replayCamBtn { bottom: calc(max(44px, env(safe-area-inset-bottom, 0px) + 28px) + 44px); left: var(--left); min-height: 44px; }
 	body.phone #geoAttribution {
 	  left: var(--left);
 	  right: var(--right) !important;
@@ -1522,6 +1543,7 @@
   </div>
   <div id="replayCount" aria-live="assertive"></div>
   <button type="button" id="replayBadge" hidden aria-label="Leave the replay and ride (R)"><i aria-hidden="true"></i><b>Replay</b><span id="replayBadgeWho"></span><span class="dim">R to ride</span></button>
+  <button type="button" id="replayCamBtn" hidden aria-label="Next camera (Tab)"></button>
   <div id="touchControls" aria-hidden="true">
 	<svg class="ll" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
 	<svg class="l" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>

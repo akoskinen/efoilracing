@@ -541,6 +541,18 @@ Antti's idea: people submit laps for the day, and all of them are replayed as if
 
 **Buoys from under water.** The hull below the waterline is a real mesh with the water's own fog. The surface looks up what stands above it: `buoyViews` in `chaseBuoys3d.js` draws the four nearest from the side, again only when they turn against the eye, and `buoyAt` in `UNDER_FRAG` meets each bent ray with a face that leans in to the tip. The mirror outside Snell's window shows the hull the same way. With the lens half in, the canvas is clipped along the waterline (`clipLens`), and both halves are drawn. Seen within 45 m.
 
+## Milestone: the replay's cameras (27 December 2026, waiting for Antti's check)
+
+Antti's idea: watch a race the way it would be filmed. `replayShots.js` has the rules in metres and seconds, `engine.js` the camera (`shot`, `cycleShot`, `stepPadlock`, `stepBuoyShot`).
+
+- The order is `shotList`: chase and padlock for each rider, fastest first, then the buoys, watched with the fastest. A lap alone has no padlock. The replay starts in chase on the second fastest, as before.
+- **Padlock.** The eye is behind the rider on the line to the rival, so both are in the picture, the rider in front. Next to each other that line would spin, so it leans on the rider's heading by 5 m. Height goes from 3.5 to 50 m and back with the time of the lap, by the same share a second. Every part of the pose is a critically damped spring (`glide`), so a change of rider flies over.
+- **Buoys.** `buoyStops` finds when a lap passes each buoy, from the course's order. On courses where the order only lists the buoys (Munich), it takes every buoy the lap comes within 15 m of. The look is averaged over the half second round now, past and coming, so a board going by at arm's length is never late in the picture.
+- Only the way from buoy to buoy is a cut. To another rider the camera swings over (`createBuoyCamera`), and when that rider needs another buoy it flies there in a low arc, up to 7 m over the boards. It goes straight to the buoy they need when it arrives (`buoyStopNow`), or a cut would follow at once.
+- `lensOpen` below 0 is a long lens (`lensAt`), only used here.
+- Race zoom and the overviews are above all of these. Tab there comes back to a view.
+- `updateFollowCamera` with a very long step is a cut: that is how the buoy view goes back to the board.
+
 ## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
 
 Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.
