@@ -20,6 +20,8 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet.
+
 `main` is published on GitHub Pages at https://akoskinen.github.io/efoilracing/, so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
 Antti tests by pulling the branch and reloading in Safari, with a trackpad. Tell him the branch name when something is ready to try. A headless Chrome check missed both globe bugs below. Verify the map in Safari.
@@ -334,7 +336,7 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - "How it rides" is Antti's favourite part: a bar per value and a white mark for the standard setup. It must show what the ride really uses (`rideBars` reads `setupRide`), never numbers of its own.
 - Wings and propeller are locked while a lap is timed, colours are not.
 - Each lap stores its wings and propeller, never the colour (`setupCode` in `foilSetup.js`, as in `havoc105/carve33/fixed`). The leaderboard shows them, and **Try** puts them on your board. A ghost or replay wears what its lap was ridden on, or the standard setup if it doesn't say. A lap without a known setup shows "—": never guess one.
-- **The live board can't store setups yet.** It needs `cloudflare/migrate-2026-12-26-lap-setup.sql` first and then the new worker, both only with Antti's OK. Until then a setup is known only on the device that rode the lap. The old simulator laps may go at the same time: back them up and ask him once more. Real laps from the app are not on that board and stay.
+- The live board stores each lap's setup and colour since 27 December 2026 (migration and worker done, with Antti's OK). Its 76 older laps have none and show "—". A backup from just before is in `~/Sites/efoilracing-backups/`. The old simulator laps may go one day: back them up again and ask him once more. Real laps from the app are not on that board and stay.
 - The mast's leading edge has a clean piece over a dent in the scan (Antti, 26 December 2026), made in `fixFoil.mjs`.
 
 ## Just landed: replaying several laps, and the buoys from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
@@ -348,7 +350,7 @@ Branch `cursor/replay-race`, on top of `cursor/board-setup`, 26 December 2026. D
 - Every ghost and replay plays through `lapPath.js`: one smooth curve through the lap, whose speed and direction never jump. Never place a board straight from the stored points again: they are 0.15 to 0.3 s apart, laps saved before 26 December 2026 have a hole of up to 3 s just before the finish, and a moment the computer hung is in them as a stop. The board jerked and the camera with it (Antti). `lapPath.test.js` holds it to that.
 - Every board has its own bubbles under water (`mate.bubbles`, `ghostBubbles`, `createBubbles`). The others in a group replay share about two and a half boards' worth.
 - The three numbers round the rider (speed, power, lean) are gone. Do not bring them back (Antti: not helpful).
-- A lap also stores its colour now. The live board can't yet: the same migration as for the setups adds the column.
+- A lap also stores its colour, on the live board too since 27 December 2026.
 - The buoys show from under water: the sunken hull straight (`drawBuoysFromBelow`), and what stands over the surface bent and broken up by the ripples (`buoyAt` in `underwater.js`, from pictures made in `buoyViews`).
 
 ## Next: commentary

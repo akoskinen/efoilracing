@@ -548,7 +548,7 @@ Done: the three colours, and the full-screen view they are chosen in.
 - A lap carries its setup as one word, `havoc105/carve33/fixed` (`setupCode`, `setupFrom` in `foilSetup.js`). `setupFrom` gives null for anything missing or unknown, so a lap never shows a setup nobody chose. Colours are not in it.
 - `highscores.js` has the Setup column, sortable, with **Try** (44 px). `trySetup` in `engine.js` puts the parts on and opens the Board setup at "How it rides". In a timed lap it says "Finish the lap to change wings." instead. The save dialog shows the setup under the time.
 - Ghosts and replays wear `currentGhost.setup`: wings, propeller, the tips' spray and air. Exported ghosts carry it along. Real laps from the app don't say, so they wear the standard one.
-- The live board: `migrate-2026-12-26-lap-setup.sql`, then `npx wrangler deploy`, in that order, or saving and listing laps breaks. The present worker ignores the setup of a lap it is sent. `mergeLap` fills it in from the device's own copy. `worker.test.js` runs the worker on SQLite, on a new board and on the old one after the change.
+- The live board: done on 27 December 2026, `migrate-2026-12-26-lap-setup.sql` first and then `npx wrangler deploy` (the other order breaks saving and listing laps). Laps sent before that have no setup there. `mergeLap` fills it in from the device's own copy. `worker.test.js` runs the worker on SQLite, on a new board and on the old one after the change.
 - The mast's leading edge: `fixFoil.mjs` takes the mast's front at height 0.30 and carries it down over the dent where the scan's motor nose runs into it.
 
 Antti's decisions for the next steps (25 December 2026):
