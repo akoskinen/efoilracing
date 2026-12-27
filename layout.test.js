@@ -22,10 +22,17 @@ test('the default rounding equals the same rounding written out', () => {
 });
 
 test('a different rounding order is a different layout', () => {
-  assert.notEqual(
-    layoutKey(byName('Official Speedtrack - Martinchel')),
-    layoutKey(byName('Official Speedtrack - Tuorinniemi'))
-  );
+  const base = byName('Official Speedtrack - Martinchel');
+  const other = clone(base);
+  other.visits.reverse();
+  other.visits[0].side = 'left';
+  assert.notEqual(layoutKey(other), layoutKey(base));
+});
+
+test('every Official Speedtrack is one layout', () => {
+  const keys = ['Martinchel', 'Tuorinniemi', 'Valkenburgse meer', 'Empuria Brava Lake']
+    .map(place => layoutKey(byName(`Official Speedtrack - ${place}`)));
+  assert.equal(new Set(keys).size, 1);
 });
 
 test('place, rotation, start position and racing lines do not change the layout', () => {

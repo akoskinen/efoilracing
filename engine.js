@@ -59,6 +59,7 @@ import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runIn
 import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
+import { checkLap } from './lapCheck.js';
 import { HighScoreManager, lastNickname } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
 import {
@@ -71,7 +72,7 @@ import {
   createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
-  buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
+  buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL, firstVisitNumber,
   countryGroupForPlace, presetGeoLatLng, LAST_RIDE_STORAGE_KEY, geoFromSavedEntry
 } from './trackSchema.js';
 
@@ -2090,6 +2091,7 @@ function resetRideForNewTrack() {
   wakeTrail = [];
   clearTipWake();
   lapActive = false;
+  lapNote = '';
   validCrossing = false;
   idealLineData = null;
   showIdealLine = false;
@@ -5502,6 +5504,7 @@ let lastPosTelemetry = { x: 0, y: 0 };
 
 let collidedThisLap  = false;
 let penaltySeconds   = 0;
+let lapNote          = '';   // why the lap just ridden does not count
 
 // --- Ghost Data & Functions ---
 let ghostDataMap = new Map(); // Store ghosts for each track
@@ -6982,6 +6985,7 @@ function startLap(){
   // Reset collision tracking
   collidedThisLap = false;
   penaltySeconds = 0;
+  lapNote = '';
   
   // Reset telemetry
   distanceTraveled = 0;
@@ -7015,6 +7019,16 @@ function calculateAvgSpeed(distance, time) {
   return (distance / time) * 3.6; // Convert m/s to km/h
 }
 
+/** What to tell the rider about a lap that does not count, or ''. */
+function missedText({ ok, missed }) {
+  if (ok) return '';
+  if (!missed.length) return 'Not round every buoy';
+  const nos = missed.map(i => firstVisitNumber(currentTrack, i)).sort((a, b) => a - b);
+  if (nos.length > 3) return `Missed ${nos.length} buoys`;
+  const last = nos.pop();
+  return nos.length ? `Missed buoys ${nos.join(', ')} and ${last}` : `Missed buoy ${last}`;
+}
+
 function completeLap() {
     // Calculate the final lap time based on the current time
     const rawSec = (rideNowMs() - lapStartTime) / 1000;
@@ -7033,6 +7047,10 @@ function completeLap() {
     // This will match what the speedometer shows when speed is constant
     const avgSpeedKmh = frameCount > 0 ? sumSpeeds / frameCount : 0;
     
+    // Only a lap round every buoy counts (lapCheck.js). A lap recorded as a
+    // racing line may be the first one that shows how the course is ridden.
+    lapNote = recordLineId ? '' : missedText(checkLap(currentTrack, recordedGhost));
+
     // Get or create laps array for current track
     if (!lapsMap.has(currentTrackKey)) {
         lapsMap.set(currentTrackKey, []);
@@ -7049,7 +7067,8 @@ function completeLap() {
         topSpeed: topSpeedKmh,
         minSpeed: (minSpeedKmh === Infinity ? 0 : minSpeedKmh),
         avgSpeed: avgSpeedKmh,
-        collided: collidedThisLap
+        collided: collidedThisLap,
+        missed: lapNote
     });
     if (trackLaps.length > MAX_LAPS_KEPT) trackLaps.pop();
     renderLapList();
@@ -7085,7 +7104,7 @@ function completeLap() {
     drawTelemetry();
     
     // Only store ghost data if it's a valid lap
-    if (!collidedThisLap && currentLapTime > 10 && distanceTraveled > 100) {
+    if (!collidedThisLap && !lapNote && currentLapTime > 10 && distanceTraveled > 100) {
         if (recordLineId) {
             const built = buildRacingLineFromGhost(recordedGhost, currentLapTime);
             if (built) {
@@ -8298,7 +8317,7 @@ function renderLapList(force) {
     const no = lap.lapNo || laps.length - idx;
     const row = document.createElement('button');
     row.type = 'button';
-    row.className = 'lapRow' + (lap.collided ? ' penalty' : '');
+    row.className = 'lapRow' + (lap.collided || lap.missed ? ' penalty' : '');
     row.dataset.lap = String(no);
     row.style.opacity = String([1, 0.62, 0.42][idx] ?? 0.28);
     row.setAttribute('aria-expanded', expandedLapNo === no ? 'true' : 'false');
@@ -8315,7 +8334,7 @@ function renderLapList(force) {
       d.style.opacity = row.style.opacity;
       const min = lap.minSpeed > 0 ? ` · min ${lap.minSpeed.toFixed(0)}` : '';
       d.textContent = `${Math.round(lap.distance)} m · top ${lap.topSpeed.toFixed(0)}${min} · avg ${lap.avgSpeed.toFixed(1)}`
-        + (lap.collided ? '\nbuoy hit' : '');
+        + (lap.collided ? '\nbuoy hit' : '') + (lap.missed ? `\n${lap.missed}` : '');
       host.append(d);
     }
   });
@@ -10098,7 +10117,7 @@ function updateMeterSides() {
   const ghostEl = document.getElementById('meterGhost');
   const laps = lapsMap.get(currentTrackKey) || [];
   let best = Infinity;
-  for (const lap of laps) if (lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
+  for (const lap of laps) if (!lap.missed && lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
   if (bestEl) {
     const show = Number.isFinite(best) && !ghostReplay;
     bestEl.hidden = !show;
@@ -10955,13 +10974,17 @@ function updateLapTimeDisplay() {
       // At a surf spot the clock counts the seconds in the tube, or on the face.
       const surfing = !!sea.surf && !replay;
       lapEl.textContent = formatLapClock(replay ? replay.time : surfing ? surfRide.tubeS : currentLapTime);
-      lapEl.classList.toggle('invalid', !replay && !!collidedThisLap);
+      lapEl.classList.toggle('invalid', !replay && (!!collidedThisLap || !!lapNote));
     }
     const penEl = document.getElementById('lapTimePenalty');
     if (penEl) {
       if (collidedThisLap && penaltySeconds) {
         penEl.textContent = `+${penaltySeconds}s penalty`;
         penEl.style.display = '';
+      } else if (lapNote && !replay) {
+        const text = `${lapNote}. Lap doesn’t count.`;
+        if (penEl.textContent !== text) penEl.textContent = text;
+        penEl.style.display = 'block';
       } else {
         penEl.textContent = '';
         penEl.style.display = 'none';

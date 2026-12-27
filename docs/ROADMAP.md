@@ -167,7 +167,7 @@ The courses everyone sees on the World Map are a track library on the track boar
 
 A lap time compares across every course with the same layout, wherever it was ridden. Antti's call: the dimensions of a course matter, its place does not.
 
-- **Layout:** `layoutKey(track)` in `trackSchema.js`. The buoys in the order they are rounded, the side of each rounding, and the start and finish gates, measured in whole metres from the start gate. Place, map rotation, name, rider start and racing lines do not count. The default rounding equals the same rounding written out. In the bundled library: Race Days Heathrow, Martinchel and Template share one layout, and Speedtrack Valkenburgse meer, Tuorinniemi and Empuria Brava Lake share another. Speedtrack Martinchel rounds five buoys and stays apart.
+- **Layout:** `layoutKey(track)` in `trackSchema.js`. The buoys in the order they are rounded, the side of each rounding, and the start and finish gates, measured in whole metres from the start gate. Place, map rotation, name, rider start and racing lines do not count. The default rounding equals the same rounding written out. In the bundled library: Race Days Heathrow, Martinchel and Template share one layout, and all four Official Speedtracks share another (since 27 December 2026; before, three of them had a wrong order).
 - **Leaderboard:** `highscores.js` gathers this device's laps and the cloud laps of every registered course with the layout (one `/laps?track=` request per course, so the worker did not change). A lap is still saved under the course it was ridden on.
 - **Place:** when a layout has more than one course, the board says "Same layout at …" under the title, and each lap shows its place before the date: the part of the course name after the last " - " (`coursePlaceLabel`).
 - **Ghosts:** a lap from another copy moves onto the course being ridden by the difference of their start gates (`layoutOrigin`). Copies are not rotated against each other in metres; the map rotation is separate.
@@ -252,7 +252,7 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.nl/api/sim/v1`. `GET /layouts` gives the official courses, `GET /layouts/{code}/laps` their approved real laps, `GET /laps/{ref}` one lap as a ghost. No login or key.
 
 - **Piet's rules.** Never store what is read and never copy it to our board; ask again each time, uncached, so a withdrawn lap is gone. Show the name exactly as given. Never show a real lap as a sim lap or the other way round. At most 240 requests a minute from one address (opening the board makes up to 12).
-- **Finding the course.** A layout has its own metres from buoy 1. `matchLayout` turns and shifts it onto our course by the buoys (within 1 m) and checks that our start line lies on the official one. Which side each buoy is passed is not compared: the Speedtrack copies differ in that, which is also why Martinchel has its own leaderboard. The four Official Speedtrack courses fit within 3 cm.
+- **Finding the course.** A layout has its own metres from buoy 1. `matchLayout` turns and shifts it onto our course by the buoys (within 1 m) and checks that our start line lies on the official one. Which side each buoy is passed is not compared. The four Official Speedtrack courses fit within 3 cm.
 - **Cleaning the GPS.** In 7 of the first 8 laps the receiver's clock steps back 0.04 to 0.08 s now and then while the positions run on, and one lap (26.475) has a second track woven in, about 2.7 m off. `ghostFromFrames` evens the clock by the distance and the measured speed, drops the strays, and averages over 0.1 s. The first and last frame and the official time stay exact. The ghost's speed then agrees with the measured one within about 7% (18% for one moment in one lap).
 - Lean and ride height come from `ghostPose.js`, as for any GPS ghost.
 - The list has no distance or top speed, so the rides of the ten fastest laps are looked up for those columns and dropped when the board closes.
@@ -515,6 +515,18 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
+
+## Laps have to round every buoy (27 December 2026, waiting for Antti's check)
+
+Until now the sim only asked for the start line, the finish line and no buoy hit, so a lap that cut a buoy could be saved. The app's own laps ("On water") were always checked by the app's server.
+
+- `lapCheck.js` decides, `completeLap` asks it. A lap counts when it passes every buoy in the course's order, each on its side and within 30 m (`missedInOrder`), or when it can be pulled onto one of the course's racing lines without lifting it over a buoy (`wayRound`). The second is for courses with two lanes, such as Munich: the order lists the buoys of both lanes, and each lane has its own line.
+- A lap that misses a buoy says so under the time ("Missed buoy 3. Lap doesn't count.") until the next lap starts. It is red in the lap list, is never offered for saving, and is no ghost, replay or best lap. A lap recorded as a racing line is not checked.
+- **A new course with lanes needs a racing line for each lane**, starting and ending on the start line. Without one the order alone decides, and no lap there can count.
+- Miami is not checked: its order runs through its own start line and it has no racing lines yet (`lapRule` gives null). Its lanes have to be settled first.
+- Corrected in `efoil-tracks-2026.json`: the order and sides of the Speedtracks at Valkenburgse meer, Tuorinniemi and Empuria Brava, now the same as Martinchel's and the sim's own template, and Nice Draft A, now the same as Draft B with the same buoys. So all four Speedtracks share one leaderboard.
+- The server does not check anything. A lap posted past the page would still be accepted.
+- The live board on 27 December 2026 had 86 laps. Four were not valid, all on the Speedtrack at Valkenburgse meer (17.93, 25.34, 26.32 and 31.07 s), and were removed with Antti's OK. Of the other 82, 48 are valid, four at Miami are not checked, and five can't be judged: four on Belgium Technical and one at Tuorinniemi have a hole of 3 to 5 s in their recording just where the last buoy is. The last 25 are on drafts and private courses, whose buoys the check doesn't know.
 
 ## Milestone: the group replay (26 December 2026, waiting for Antti's check)
 
