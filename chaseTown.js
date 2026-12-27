@@ -14,6 +14,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { airUniforms, CITY_AIR_FRAG, SUN_DIR } from './chaseAir.js';
 import { FAR_GRID, NEAR_GRID, FLAT, FORT, LIGHTHOUSE, TOWER, WHITEWASH, readTown, spanOf } from './townFile.js';
 import { latLngToMeters } from './trackSchema.js';
+import { CRAG_GLSL, cellsUnder, readRock } from './chaseRock.js';
 
 const RETRY_MS = 60000;
 const SUN = [SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]]; // y north here
@@ -34,8 +35,8 @@ const BAY_M = 3.4;
 
 const light = (x, y, z) => 0.60 + 0.52 * Math.max(0, x * SUN[0] + y * SUN[1] + z * SUN[2]);
 
-/** Ground triangles: [x, y, z, light] per corner, shared, and an index. The sea is left out. */
-export function groundMesh(town) {
+/** Ground triangles: [x, y, z, light] per corner, shared, and an index. The sea is left out, and what `rock` replaces. */
+export function groundMesh(town, rock) {
   const pos = [];
   const index = [];
   const add = (g, z, skip) => {
@@ -74,7 +75,8 @@ export function groundMesh(town) {
   const i0 = (fine.x - FAR_GRID.x) / FAR_GRID.cell;
   const j0 = (fine.y - FAR_GRID.y) / FAR_GRID.cell;
   add(FAR_GRID, town.far, (i, j) => i >= i0 && i < i0 + k && j >= j0 && j < j0 + k);
-  add(fine, town.near, null);
+  const under = rock ? cellsUnder(rock, fine.n) : null;
+  add(fine, town.near, under && ((i, j) => under[j * fine.n + i] === 1));
   return { pos, index };
 }
 
@@ -300,6 +302,7 @@ varying float vLight;
 ${CITY_AIR_FRAG}
 #ifdef CLIFF
 uniform float u_eyeZ;
+${CRAG_GLSL}
 float stone(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -308,21 +311,18 @@ float stone(vec2 p) {
     dot(i + vec2(0.0, 1.0), vec2(12.99, 78.23)), dot(i + 1.0, vec2(12.99, 78.23)))) * 437.585);
   return mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y);
 }
-// A photo from above smears down a cliff. There the rock is painted: layers of
-// pale and rusty limestone, cracked across, darker and wet at the waterline.
-vec3 cliffRock(vec3 at, vec3 n, float m) {
+// A photo from above smears down a cliff. There the ground wears the rock the
+// drone filmed, in pale and rusty layers, dark and wet at the waterline.
+vec3 cliffRock(vec3 at, vec3 n) {
   float along = abs(n.x) > abs(n.y) ? at.y : at.x;
-  float bend = at.z + 2.5 * stone(vec2(along * 0.045, at.z * 0.05)) + 0.10 * along;
-  float fine = 1.0 - smoothstep(0.25, 1.2, m);
-  float coarse = 1.0 - smoothstep(1.5, 6.0, m);
-  float beds = mix(0.5, stone(vec2(bend * 0.42, along * 0.013)), coarse);
-  float thin = mix(0.5, stone(vec2(bend * 1.9, along * 0.06)), fine);
-  float crack = mix(0.5, stone(vec2(along * 0.5, at.z * 0.09)), coarse);
-  vec3 c = mix(vec3(0.60, 0.47, 0.33), vec3(0.83, 0.74, 0.58), beds);
-  c = mix(c, vec3(0.56, 0.36, 0.24), 0.55 * smoothstep(0.6, 0.85, stone(vec2(along * 0.03, bend * 0.16) + 7.0)));
-  c *= 0.62 + 0.34 * thin + 0.32 * crack;
-  float wet = 1.0 - smoothstep(1.5, 6.0, at.z + 2.0 * crack);
-  return mix(c, c * vec3(0.42, 0.44, 0.42), wet);
+  float bend = at.z + 0.10 * along + 3.0 * stone(vec2(along * 0.03, at.z * 0.05));
+  float bed = stone(vec2(bend * 0.16, along * 0.006));
+  vec3 c = crag(at, n);
+  c *= c;
+  c *= mix(vec3(1.7, 1.5, 1.25), vec3(3.2, 3.2, 2.9), bed);
+  c = sqrt(c);
+  float wet = 1.0 - smoothstep(1.0, 5.0, at.z + 2.0 * bed);
+  return mix(c, c * vec3(0.50, 0.50, 0.48), wet);
 }
 #endif
 void main() {
@@ -356,7 +356,7 @@ void main() {
     vec3 sand = vec3(0.77, 0.65, 0.48) * (0.93 + 0.14 * stone(vAt.xy * 0.12)) * mix(0.72, 1.0, smoothstep(0.2, 1.6, vAt.z));
     c = mix(c, sand, sea);
   }
-  if (steep > 0.0) c = mix(c, cliffRock(vAt, way, max(abs(dx.z), abs(dy.z)) + 0.1 * length(dx)), steep);
+  if (steep > 0.0) c = mix(c, cliffRock(vAt, way), steep);
 #endif
   c *= vLight;
 #ifdef CLIFF
@@ -465,13 +465,26 @@ function texture(img) {
 
 const breathe = () => new Promise(r => setTimeout(r, 0));
 
-/** Fetches a town and builds it: ground, walls and the two photos as bitmaps. */
-export async function loadTown(id) {
-  const [bin, near, far] = await Promise.all([
-    file(`${id}-town.bin`), bitmap(`${id}-town-near.jpg`), bitmap(`${id}-town-far.jpg`)
+/** The rock filmed at a venue, with its pictures. Without it the measured ground stands there instead. */
+async function loadRock(id, rocks) {
+  try {
+    const [stone, crag, ...skins] = await Promise.all([
+      file(`${id}-rock.bin`), bitmap(`${id}-rock-tile.jpg`), ...Array.from({ length: rocks }, (_, i) => bitmap(`${id}-rock-${i + 1}.jpg`))
+    ]);
+    return { ...readRock(stone), crag, skins };
+  } catch (err) {
+    console.warn('Rock unavailable', err);
+    return null;
+  }
+}
+
+/** Fetches a town and builds it: ground, walls and the two photos as bitmaps, and the `rock` filmed there, if any. */
+export async function loadTown(id, rocks = 0) {
+  const [bin, near, far, rock] = await Promise.all([
+    file(`${id}-town.bin`), bitmap(`${id}-town-near.jpg`), bitmap(`${id}-town-far.jpg`), rocks ? loadRock(id, rocks) : null
   ]);
   const data = readTown(new Int16Array(bin));
-  const ground = groundMesh(data);
+  const ground = groundMesh(data, rock);
   await breathe();
   const walls = { pos: [], at: [], col: [], index: [] };
   const triangulate = ring => THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
@@ -480,7 +493,7 @@ export async function loadTown(id) {
     // A slice at a time, so a phone keeps riding while the town goes up.
     if (i % 600 === 599) await breathe();
   }
-  return { ground, walls, near, far, nearGrid: data.nearGrid, count: data.buildings.length };
+  return { ground, walls, near, far, rock, nearGrid: data.nearGrid, count: data.buildings.length };
 }
 
 async function load(id) {

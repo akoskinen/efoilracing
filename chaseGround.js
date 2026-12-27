@@ -97,6 +97,7 @@ const FAN_VERT = `
 attribute vec2 a_fan;
 uniform float u_fanHalf;
 uniform vec2 u_fanSink; // metres down at the eye, and none left this far off
+uniform float u_fanNear; // the depth's near plane, the same as what may stand in front
 uniform float u_eyeZ;
 uniform vec2 u_f;
 uniform vec3 u_r3;
@@ -118,7 +119,7 @@ void main() {
   float sink = u_fanSink.x * (1.0 - smoothstep(0.4 * u_fanSink.y, u_fanSink.y, a_fan.y));
   vec3 d = vec3(dl, (swellLift(dl) - sink) * u_ppm - u_eyeZ);
   float vd = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
-  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0, vd);
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 2.0 * u_fanNear, vd);
   v_delta = dl;
   v_up = d.z;
 }
@@ -570,6 +571,8 @@ export function createGroundRenderer(canvas) {
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
         const trough = sea.surf ? surfAt(sea.surf.place, sea.surf.waves, camera.eyeX, camera.eyeY, {}, true) : null;
         gl.uniform2f(uniformLoc(gl, fan, 'u_fanSink'), trough ? Math.max(0, -trough.h) : 0, trough ? 8 * trough.waveM : 1);
+        // The land (chaseLand.js) has its near plane at half a pixel, the banks at one.
+        gl.uniform1f(uniformLoc(gl, fan, 'u_fanNear'), ashore ? 0.5 : 1);
         swell.drawFan(fan, camera);
         gl.disable(gl.BLEND);
         if (ashore) gl.disable(gl.DEPTH_TEST);

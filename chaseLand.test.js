@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { turbineMesh } from './chaseLand.js';
+import { ORIGIN, ROCK_STRIDE, STEP_M, cellsUnder, readRock } from './chaseRock.js';
 import { addBuilding, groundMesh } from './chaseTown.js';
 import { FORT, LIGHTHOUSE, WHITEWASH, readTown } from './townFile.js';
 import { SURF_SPOTS } from './surf.js';
@@ -13,6 +14,14 @@ const town = (() => {
   const raw = readFileSync(new URL(`data/venues/${naz.id}-town.bin`, import.meta.url));
   return readTown(new Int16Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length)));
 })();
+const rock = (() => {
+  const raw = readFileSync(new URL(`data/venues/${naz.id}-rock.bin`, import.meta.url));
+  return readRock(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length));
+})();
+const corners = rock.parts.flatMap(({ corners: c }) => {
+  const at = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  return Array.from({ length: c.length / ROCK_STRIDE }, (_, i) => ORIGIN.map((o, k) => o + STEP_M * at.getInt16(i * ROCK_STRIDE + 2 * k, true)));
+});
 const groundAt = (x, y) => {
   const g = town.nearGrid;
   return town.near[Math.round((y - g.y) / g.cell) * (g.n + 1) + Math.round((x - g.x) / g.cell)] / 10;
@@ -27,10 +36,30 @@ test('Nazaré has its cliff, beach, fort and lighthouse in the right places', ()
   assert.ok([380, 400, 420].every(x => groundAt(x, 100) > 0.5 && groundAt(x, 100) < 10));
   const lamp = town.buildings.find(b => b.kind === LIGHTHOUSE);
   assert.ok(lamp.base > 40 && lamp.ridge < 55);
-  const fort = town.buildings.filter(b => b.kind === FORT);
-  assert.equal(fort.length, 2);
-  assert.ok(Math.abs(lamp.ring[0][0] - fort[0].ring[0][0]) < 40);
-  assert.ok(groundAt(299, -264) > 3, 'the rock off the point');
+  assert.equal(town.buildings.filter(b => b.kind === FORT).length, 0, 'the fort is filmed, not built');
+  // The fort's roof under the lantern, and the sea stack off the point.
+  const top = (x, y, r) => Math.max(...corners.filter(c => Math.hypot(c[0] - x, c[1] - y) < r).map(c => c[2]));
+  const [x, y] = [0, 1].map(k => (lamp.ring[0][k] + lamp.ring[2][k]) / 2);
+  assert.ok(top(x, y, 6) > 46 && top(x, y, 6) < lamp.ridge);
+  assert.ok(top(300, -262, 12) > 5);
+});
+
+test('the filmed rock is whole and stands on the coast', () => {
+  assert.equal(rock.parts.length, naz.filmed.parts);
+  for (const p of rock.parts) {
+    const n = p.corners.length / ROCK_STRIDE;
+    assert.ok(n > 1000 && n <= 65535 && p.count % 3 === 0 && p.count === p.index.length);
+    assert.ok(p.index.every(i => i < n));
+  }
+  // The south wall, 30 m and more, all the way to the overhanging tip.
+  for (const x of [420, 480, 560, 640, 740]) assert.ok(Math.max(...corners.filter(c => Math.abs(c[0] - x) < 8).map(c => c[2])) > 30, `wall at ${x}`);
+  // The ground it replaces is left out, and nothing else.
+  const cells = town.nearGrid.n;
+  const gone = cellsUnder(rock, cells);
+  const count = gone.reduce((a, b) => a + b, 0);
+  assert.ok(count > 1000 && count < 0.1 * cells * cells, `${count} cells`);
+  const all = groundMesh(town).index.length;
+  assert.ok(groundMesh(town, rock).index.length < all);
 });
 
 test('the wave runs in clear water, past the rocks', () => {

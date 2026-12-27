@@ -13,6 +13,7 @@ import { AIR_GLSL } from './chaseAir.js';
 import { GROUND_FRAG, WALL_FRAG, loadTown } from './chaseTown.js';
 import { SHORE_MAP_GLSL } from './chaseWater.js';
 import { SWASH_GLSL } from './shoreBreak.js';
+import { ROCK_FRAG, ROCK_STRIDE, rockStreams, rockVert } from './chaseRock.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const RETRY_MS = 60000;
@@ -148,7 +149,7 @@ export function createLand(gl, link) {
     gl.bufferData(kind, data, gl.STATIC_DRAW);
     return b;
   };
-  const photo = img => {
+  const photo = (img, wrap = gl.CLAMP_TO_EDGE) => {
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, t);
@@ -156,8 +157,8 @@ export function createLand(gl, link) {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
     if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4);
     return t;
   };
@@ -173,22 +174,24 @@ export function createLand(gl, link) {
       ground: buffer(A, new Float32Array(t.ground.pos)), groundIndex: buffer(E, new Uint32Array(t.ground.index)), groundCount: t.ground.index.length,
       pos: buffer(A, new Float32Array(t.walls.pos)), at: buffer(A, new Float32Array(t.walls.at)), paint: buffer(A, new Uint8Array(t.walls.col)),
       wallIndex: buffer(E, new Uint32Array(t.walls.index)), wallCount: t.walls.index.length,
-      near: photo(t.near), far: photo(t.far),
+      near: photo(t.near), far: photo(t.far), crag: t.rock ? photo(t.rock.crag, gl.REPEAT) : null,
+      rock: (t.rock ? t.rock.parts : []).map((p, i) => ({ corners: buffer(A, p.corners), index: buffer(E, p.index), count: p.count, skin: photo(t.rock.skins[i]) })),
       mills: buffer(A, turbineMesh(mills || [])), millCount: (mills || []).length * 24
     };
     gl.bindBuffer(E, null);
-    out.buffers = [out.ground, out.groundIndex, out.pos, out.at, out.paint, out.wallIndex, out.mills];
-    out.textures = [out.near, out.far];
+    out.buffers = [out.ground, out.groundIndex, out.pos, out.at, out.paint, out.wallIndex, out.mills, ...out.rock.flatMap(p => [p.corners, p.index])];
+    out.textures = [out.near, out.far, ...out.rock.map(p => p.skin), ...(out.crag ? [out.crag] : [])];
     return out;
   };
-  const load = (id, mills) => {
+  const load = (id, mills, rocks) => {
     wanted = id;
-    loadTown(id).then(t => {
+    loadTown(id, rocks).then(t => {
       if (wanted !== id) return;
       if (held) drop(held);
       held = upload(id, t, mills);
       t.near.close?.();
       t.far.close?.();
+      for (const s of t.rock ? [t.rock.crag, ...t.rock.skins] : []) s.close?.();
     }).catch(err => {
       if (wanted !== id) return;
       wanted = null;
@@ -202,12 +205,13 @@ export function createLand(gl, link) {
     draw(venue, camera, air, view, unit, beach) {
       const s = venue && venue.scape;
       if (!s || !s.town || !(venue.amount > 0)) return false;
-      if (wanted !== s.town && performance.now() > retryAt) load(s.town, s.turbines);
+      if (wanted !== s.town && performance.now() > retryAt) load(s.town, s.turbines, s.filmed);
       if (!held || held.id !== s.town) return false;
       programs = programs || {
         ground: link(LAND_VERT, DERIVATIVES + '#define CLIFF\n' + alphaOut(GROUND_FRAG).replace('void main() {', `${SHORE_MAP_GLSL}\n${SWASH_GLSL}\nvoid main() {`)),
         walls: link(HOUSE_VERT, DERIVATIVES + alphaOut(WALL_FRAG)),
-        mills: link(TURBINE_VERT, TURBINE_FRAG)
+        mills: link(TURBINE_VERT, TURBINE_FRAG),
+        rock: link(rockVert(SEE), ROCK_FRAG)
       };
       const mid = venue.toWorldLatLng(s.lat, s.lng);
       const east = venue.toWorldLatLng(s.lat, s.lng + 1000 / (111320 * Math.cos(s.lat * Math.PI / 180)));
@@ -224,11 +228,11 @@ export function createLand(gl, link) {
         gl.uniform1f(loc('u_alpha'), venue.amount);
         return loc;
       };
-      const stream = (p, name, buf, size, type, stride, from) => {
+      const stream = (p, name, buf, size, type, stride, from, norm = type === gl.UNSIGNED_BYTE) => {
         const at = attribLoc(gl, p, name);
         gl.bindBuffer(gl.ARRAY_BUFFER, buf);
         gl.enableVertexAttribArray(at);
-        gl.vertexAttribPointer(at, size, type, type === gl.UNSIGNED_BYTE, stride || 0, from || 0);
+        gl.vertexAttribPointer(at, size, type, norm, stride || 0, from || 0);
         return at;
       };
       gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -252,11 +256,26 @@ export function createLand(gl, link) {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, held.wallIndex);
       gl.drawElements(gl.TRIANGLES, held.wallCount, gl.UNSIGNED_INT, 0);
       for (const a of on.splice(0)) gl.disableVertexAttribArray(a);
+      if (held.rock.length) {
+        const loc = use(programs.rock);
+        gl.uniform1i(loc('u_rock'), unit);
+        gl.uniform1i(loc('u_crag'), unit + 2);
+        gl.activeTexture(gl.TEXTURE0 + unit + 2);
+        gl.bindTexture(gl.TEXTURE_2D, held.crag);
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        for (const p of held.rock) {
+          gl.bindTexture(gl.TEXTURE_2D, p.skin);
+          for (const [name, size, type, norm, from] of rockStreams(gl)) on.push(stream(programs.rock, name, p.corners, size, type, ROCK_STRIDE, from, norm));
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.index);
+          gl.drawElements(gl.TRIANGLES, p.count, gl.UNSIGNED_SHORT, 0);
+          for (const a of on.splice(0)) gl.disableVertexAttribArray(a);
+        }
+      }
       const loc = use(programs.ground);
       beach(programs.ground);
       const g = held.nearGrid;
       gl.uniform4f(loc('u_nearAt'), g.x, g.y, g.cell * g.n, g.cell * g.n);
-      for (const [name, tex, k] of [['u_near', held.near, 0], ['u_far', held.far, 1]]) {
+      for (const [name, tex, k] of [['u_near', held.near, 0], ['u_far', held.far, 1], ['u_crag', held.crag, 2]]) {
         gl.activeTexture(gl.TEXTURE0 + unit + k);
         gl.bindTexture(gl.TEXTURE_2D, tex);
         gl.uniform1i(loc(name), unit + k);
