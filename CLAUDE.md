@@ -361,6 +361,14 @@ Branch `cursor/replay-race`, on top of `cursor/board-setup`, 26 December 2026. D
 - A lap also stores its colour, on the live board too since 27 December 2026.
 - The buoys show from under water: the sunken hull straight (`drawBuoysFromBelow`), and what stands over the surface bent and broken up by the ripples (`buoyAt` in `underwater.js`, from pictures made in `buoyViews`).
 
+## Just landed: laps have to round every buoy (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/lap-check`, 27 December 2026. Details are in the roadmap under "Laps have to round every buoy".
+
+- `lapCheck.js` checks each finished lap. One that misses a buoy, or passes it on the wrong side, says which one, and is never saved, replayed or raced as a ghost. The app's real laps are checked by the app's server.
+- A course with two lanes needs a racing line for each lane, or no lap there counts. Miami is not checked until its lanes are settled.
+- Four invalid laps are still on the live board. Ask Antti before removing them.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

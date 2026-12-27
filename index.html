@@ -1313,6 +1313,8 @@
 	  text-align: left;
 	}
 	body.phone #lapTimeDisplay { font-size: 26px; }
+	/* Clear of the Pegasus. */
+	body.phone #lapTimePenalty { max-width: 136px; line-height: 1.25; }
 	body.phone #meterGhost {
 	  position: static;
 	  transform: none;
@@ -1445,8 +1447,8 @@
 	  <div id="meterBest" class="meterSide" hidden></div>
 	  <div id="lapTimeDisplay">00:00.00</div>
 	  <div id="meterGhost" class="meterSide" hidden></div>
+	  <div id="lapTimePenalty"></div>
 	</div>
-	<div id="lapTimePenalty"></div>
 	<div id="speedBar"><div id="speedBarFill"></div></div>
 	<div id="speedDisplay">0.0</div>
 	<div id="speedUnit">km/h</div>
