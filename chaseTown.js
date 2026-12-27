@@ -299,6 +299,7 @@ varying vec3 vAt;
 varying float vLight;
 ${CITY_AIR_FRAG}
 #ifdef CLIFF
+uniform float u_eyeZ;
 float stone(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
@@ -358,6 +359,18 @@ void main() {
   if (steep > 0.0) c = mix(c, cliffRock(vAt, way, max(abs(dx.z), abs(dy.z)) + 0.1 * length(dx)), steep);
 #endif
   c *= vLight;
+#ifdef CLIFF
+  // The last of the waves runs up the sand (shoreBreak.js).
+  if (u_swashOn > 0.5 && vAt.z < 4.5) {
+    vec2 m = vAirRel / u_ppm;
+    float up = -shoreDistance(vAirRel);
+    float flat_ = 1.0 - steep;
+    // Sand the map counts as sea lies under the water's own picture.
+    if (up < 0.0 && flat_ > 0.7 && vAt.z < 2.5) discard;
+    c = drySand(c, m, flat_ * (1.0 - smoothstep(3.0, 4.5, vAt.z)) * smoothstep(60.0, 40.0, up));
+    c = mix(c, swash(c, m, up, 1.0, 1.0, normalize(vec3(vAirRel, vAt.z * u_ppm - u_eyeZ))), 1.0 - smoothstep(2.5, 4.5, vAt.z));
+  }
+#endif
   gl_FragColor = vec4(cityAir(c), 1.0);
 }
 `;

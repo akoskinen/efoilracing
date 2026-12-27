@@ -267,3 +267,49 @@ test('a board leaning at a standstill stays on the water', () => {
     }
   }
 });
+
+/** Out over a wave `h` metres high, or its white water at `T`: the highest and hardest it gets. */
+function overIt(h, T, u, kmh, frames = 420) {
+  const me = setOut({ h, T, u, kmh, deg: 180 });
+  const out = { top: 0, pitch: 0, turn: 0 };
+  let last = null;
+  for (let i = 0; i < frames; i++) {
+    me.step((m, at) => { m.ms = Math.max(kmh / 3.6 * 0.9, m.ms + ((at ? -9.81 * at.f[2] : 0) - 0.3) * DT); });
+    const at = me.ride.state.at;
+    if (me.ride.state.mode !== 'face') { last = null; continue; }
+    out.top = Math.max(out.top, me.ride.state.z);
+    out.pitch = Math.max(out.pitch, Math.abs(Math.asin(at.f[2])) * 180 / Math.PI);
+    if (last) out.turn = Math.max(out.turn, Math.hypot(...at.f.map((v, k) => v - last[k])) / DT * 180 / Math.PI);
+    last = at.f;
+  }
+  return { ...out, seen: me.seen.map(e => e.kind) };
+}
+
+test('a tiny wave passes under the board without throwing it', () => {
+  for (const h of [0.5, 1]) {
+    const r = overIt(h, -6, 6, 35);
+    assert.deepEqual(r.seen, [], `${h} m`);
+    assert.ok(r.top < h, `${r.top} m up on ${h} m`);
+    assert.ok(r.pitch < 16, `${r.pitch} deg`);
+    assert.ok(r.turn < 130, `${r.turn} deg/s`);
+  }
+});
+
+test('low white water passes under a board on its foil', () => {
+  const r = overIt(1.5, 6, 6, 35);
+  assert.deepEqual(r.seen, []);
+  assert.ok(r.top < 0.85, `${r.top} m`);
+  assert.ok(r.turn < 130, `${r.turn} deg/s`);
+});
+
+test('white water takes hold of a hull gently', () => {
+  const me = setOut({ h: 4, T: 6, u: 4, kmh: 6, deg: 180 });
+  let last = null;
+  for (let i = 0; i < 240; i++) {
+    const { x, y } = me;
+    me.step();
+    const go = Math.hypot(me.x - x, me.y - y) / DT;
+    if (last != null) assert.ok(Math.abs(go - last) < 0.6, `frame ${i}: ${last} to ${go} m/s`);
+    last = go;
+  }
+});

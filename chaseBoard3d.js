@@ -1,10 +1,11 @@
 ////////////////////////////////////////////////////////////
-// chaseBoard3d.js — the Lift X efoil, drawn in chase view.
+// chaseBoard3d.js — the Lift5 Laird 5'2 efoil, drawn in chase view.
 //
-// assets/board/efoil.glb is baked so its origin is the wing under the mast,
-// +Z is the nose, +Y is up. It was authored at twice life size, so one
-// model unit is half a metre: MODEL_M scales it to a real 1.60 × 0.60 m
-// deck, 85 cm from its underside to the wing, and a 45 cm front wing. The part below the water is clipped. A second copy, mirrored
+// assets/board/efoil.glb is made by tools/fixFoil.mjs. Its origin is the wing under
+// the mast, +Z is the nose, +Y is up and +X is starboard. One model unit is
+// half a metre: MODEL_M scales it to a real 1.575 × 0.59 m board, 85 cm
+// from its underside to the wing, and a 45 cm front wing.
+// The part below the water is clipped. A second copy, mirrored
 // through the water and clipped the other way, is the faint reflection:
 // only the part that was above the surface survives, so the wing and motor
 // stay under. It is drawn as a solid, so it shows the side a camera under
@@ -15,14 +16,27 @@
 // surface: mast, motor and wing, drawn where refraction makes them appear.
 // The water is a plane through the point under the board, tilted with the
 // wave (`pose.tilt`), and all three copies are cut at it.
+//
+// With the eye under water (`pose.under`) three others take over: what is in the
+// water as it is, its mirror image in the surface from below, and what stands
+// in the air, bent through the surface into Snell's window.
+//
+// The propeller is parts of its own (tools/fixFoil.mjs, propeller.js). Every copy
+// of the board shares the parts' matrices, so setProp turns them all at once.
 ////////////////////////////////////////////////////////////
 
 import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
+import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
+import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
+import { STANDARD_SETUP } from './foilSetup.js';
+import { backWingShape, FIXED_BLADES, fixedChord, fixedPropShape, fixedSet, frontWingShape } from './foilShapes.js';
+import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
 
 const MODEL_URL = new URL('./assets/board/efoil.glb', import.meta.url);
+const SKIN_URL = new URL('./assets/board/', import.meta.url);
 // Metres per model unit. The board is drawn at real size in every view.
 const MODEL_M = 0.5;
 // Streaks show how far a droplet moves against the board in this long, so
@@ -53,7 +67,8 @@ function setup() {
     renderer.localClippingEnabled = true;
 
     const scene = new THREE.Scene();
-    scene.add(new THREE.HemisphereLight(0xffffff, 0xb8c4cc, 2.7));
+    const sky = new THREE.HemisphereLight(0xffffff, 0xb8c4cc, 2.7);
+    scene.add(sky);
     const sun = new THREE.DirectionalLight(0xfff8ee, 1.6);
     // The same sun as the sky and the water. Scene y points north, its y south.
     sun.position.set(SUN_DIR[0], -SUN_DIR[1], SUN_DIR[2]);
@@ -71,7 +86,7 @@ function setup() {
       e.preventDefault();
       gl = null;
     });
-    gl = { canvas, renderer, scene, camera, water, below, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, sun, sky, water, below, bufW: 0, bufH: 0 };
     return gl;
   } catch (err) {
     console.warn('Chase board: WebGL unavailable', err);
@@ -138,6 +153,9 @@ function materialFor(json, bin, textures, index, water) {
   mat.roughness = Math.max(mat.roughness, 0.35);
   const texInfo = pbr.baseColorTexture;
   if (texInfo && textures[texInfo.index]) mat.map = textures[texInfo.index];
+  // Most of the skin is the foam pad and matt paint. Shiny, a low sun ahead
+  // turned the black pad pale grey.
+  if (mat.map?.userData.skin) { mat.roughness = Math.max(mat.roughness, 0.78); mat.metalness = 0; }
   mat.userData.baseColor = mat.color.clone();
   return mat;
 }
@@ -154,31 +172,48 @@ const waveUniforms = {
   uWaveRect: { value: new THREE.Vector4(0, 0, 1, 0) },
   uWaveOn: { value: 0 },
   uWaveMax: { value: 0.6 },
-  // Three plain ripples instead, where reading the sim back costs too much:
-  // wave number x and y (per metre), phase, slope (setReflectionRipple).
+  uSway: { value: 1 }, // REFLECT_SWAY_M in world px
+  // The ripples that are always there: wave number x and y (per metre), phase,
+  // slope (setReflectionRipple), and where they are counted from and px a metre.
+  uRippleAt: { value: new THREE.Vector4(0, 0, 1, 0) },
+  uRippleWay: { value: [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()] }, // which way each shifts, times its slope
   uRipple: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
 };
 // Direction (radians), length (m) and slope of each plain ripple.
 const PLAIN_RIPPLES = [[0.4, 1.9, 0.09], [1.7, 1.1, 0.07], [2.9, 0.7, 0.05]];
+// The board's own: angle to the hull, length (m) and slope. They run nearly
+// along it, so they bend it from side to side and leave its width alone (one
+// that runs across makes it fat and thin by turns). The short one ruffles the edge.
+export const HULL_RIPPLES = [[0.42, 1.9, 0.055], [-0.5, 1.15, 0.036], [0.4, 0.62, 0.032]];
+// How much of the shift along the hull is kept: it stretches the drawing on it.
+const RIPPLE_ALONG = 0.4;
+// Rad/s a ripple may pass the board with. At speed it would be a shiver.
+export const RIPPLE_PASS = 4;
 
 // A point mirrored h below a surface tilted by slope g appears 2·h·g along
-// the slope, so the reflection wobbles most where it is deepest.
+// the slope, so the reflection wobbles most where it is deepest. Only as long
+// as the shift is small, though: the board's own wake slopes away on both sides
+// under the tail, and pulled the reflection apart into a wide delta (Antti: a
+// "space shuttle"). So the sim moves no point further than REFLECT_SWAY_M, and
+// what one sees waver is HULL_RIPPLES.
+const REFLECT_SWAY_M = 0.055;
 const REFLECT_PROJECT = `
 vec4 wp = modelMatrix * vec4(transformed, 1.0);
 float d = max(0.0, -dot(wp.xyz - uWaterAt, uWaterN));
-if (uWaveOn > 1.5) {
-  vec2 m = vec2(wp.x - uWaveRect.x, -wp.y - uWaveRect.y) / uWaveRect.z;
+vec2 bend = vec2(0.0);
+if (uRippleAt.w > 0.5) {
+  vec2 m = vec2(wp.x - uRippleAt.x, -wp.y - uRippleAt.y) / uRippleAt.z;
   vec2 g = vec2(0.0);
-  for (int i = 0; i < 3; i++) g += normalize(uRipple[i].xy) * uRipple[i].w * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
-  wp.x += 2.0 * d * g.x;
-  wp.y -= 2.0 * d * g.y;
-} else if (uWaveOn > 0.5) {
+  for (int i = 0; i < 3; i++) g += uRippleWay[i] * sin(dot(uRipple[i].xy, m) + uRipple[i].z);
+  bend = 2.0 * d * vec2(g.x, -g.y);
+}
+if (uWaveOn > 0.5) {
   vec2 wuv = vec2((wp.x - uWaveRect.x) / uWaveRect.z, (-wp.y - uWaveRect.y) / uWaveRect.z);
   vec2 rim = smoothstep(vec2(0.0), vec2(0.15), wuv) * smoothstep(vec2(1.0), vec2(0.85), wuv);
   vec2 g = (texture2D(uWave, clamp(wuv, 0.0, 1.0)).rg * 2.0 - 1.0) * uWaveMax * rim.x * rim.y;
-  wp.x += 2.0 * d * g.x;
-  wp.y -= 2.0 * d * g.y;
+  bend += sway(2.0 * d * g);
 }
+wp.xy += bend;
 vReflectZ = dot(wp.xyz - uWaterAt, uWaterN);
 // Looked down on, clear water mirrors little and shows what is under it.
 vMirror = mix(1.0, 0.15 + 0.85 * pow(1.0 - clamp(dot(normalize(uEye - wp.xyz), uWaterN), 0.0, 1.0), 2.0), uClear);
@@ -188,7 +223,7 @@ gl_Position = projectionMatrix * mvPosition;
 
 function patchReflectVertex(shader) {
   Object.assign(shader.uniforms, waveUniforms, waterUniforms);
-  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRipple[3];\n'
+  shader.vertexShader = 'varying float vReflectZ;\nvarying float vMirror;\nuniform vec3 uWaterAt;\nuniform vec3 uWaterN;\nuniform vec3 uEye;\nuniform float uClear;\nuniform sampler2D uWave;\nuniform vec4 uWaveRect;\nuniform float uWaveOn;\nuniform float uWaveMax;\nuniform vec4 uRippleAt;\nuniform vec4 uRipple[3];\nuniform vec2 uRippleWay[3];\nuniform float uSway;\nvec2 sway(vec2 v) { return vec2(v.x, -v.y) * uSway / (uSway + length(v)); }\n'
     + shader.vertexShader.replace('#include <project_vertex>', REFLECT_PROJECT);
 }
 
@@ -327,7 +362,7 @@ outgoingLight *= 0.8 + 0.9 * net * smoothstep(0.02, 0.25, vWayM);
 // Red goes first, and the water itself shines in between.
 outgoingLight *= exp(-vec3(0.95, 0.24, 0.20) * vWayM);
 outgoingLight = mix(vec3(0.012, 0.16, 0.17), outgoingLight, exp(-0.55 * vWayM));
-diffuseColor.a = uClear * vThrough * exp(-0.22 * vWayM);
+diffuseColor.a *= uClear * vThrough * exp(-0.22 * vWayM);
 #include <opaque_fragment>`);
 }
 
@@ -359,13 +394,326 @@ function sunkGroup(source, below) {
   depth.customProgramCacheKey = () => 'board-under-water-depth';
   source.children.forEach(child => {
     for (const [mat, order] of [[depth, -2], [sunkMaterial(child.material, below), -1]]) {
-      const mesh = new THREE.Mesh(child.geometry, mat);
-      mesh.matrixAutoUpdate = false;
-      mesh.renderOrder = order;
+      if (mat === depth && isBlur(child)) continue;
+      const mesh = partMesh(child, mat);
+      mesh.renderOrder = order + (isBlur(child) ? 0.5 : 0);
       group.add(mesh);
     }
   });
   return group;
+}
+
+// --- Seen from under the water (underwater.js) ---
+const wetUniforms = {
+  ...sunkUniforms,
+  uFog: { value: new THREE.Vector3() },
+  uFogUp: { value: new THREE.Vector3() }
+};
+const WET = { direct: 0, mirror: 1, over: 2 };
+const wetProject = kind => `
+vec4 wp = modelMatrix * vec4(transformed, 1.0);
+vec2 spot = vec2(wp.x - uWaterAt.x, uWaterAt.y - wp.y) / uPpm;
+vec2 g = vec2(0.0);
+for (int i = 0; i < 3; i++) g += normalize(uShimmer[i].xy) * uShimmer[i].w * sin(dot(uShimmer[i].xy, spot * 1.7) + uShimmer[i].z);
+vec3 wob = vec3(g.x, -g.y, 0.0);
+float high = dot(wp.xyz - uWaterAt, uWaterN);
+float deepEye = max(-dot(uEye - uWaterAt, uWaterN), 0.02 * uPpm);
+vSpot = spot;
+vShow = 1.0;
+vNet = 0.0;
+${kind === WET.direct ? 'vNet = 1.0;' : ''}
+${kind === WET.mirror ? `
+wp.xyz += wob * max(high, 0.0) * 1.5;
+float c1 = (high + deepEye) / max(length(wp.xyz - uEye), 1.0);
+// Steeper than the edge of the window there is no mirror.
+// The foil shows in it only as a short smudge where the mast
+// comes through, never as a second foil (Antti).
+vShow = 0.55 * (1.0 - smoothstep(0.58, 0.72, c1)) * exp(-9.0 * max(high, 0.0) / uPpm);` : ''}
+${kind === WET.over ? `
+// Where the light from there goes in: Snell's law, by Newton's steps.
+vec3 foot = uEye + uWaterN * deepEye;
+vec3 level = wp.xyz - uWaterN * high - foot;
+float away = length(level);
+float up = max(high, 0.002 * uPpm);
+float s = away * deepEye / (deepEye + up * 1.4);
+for (int i = 0; i < 6; i++) {
+  float a = inversesqrt(s * s + deepEye * deepEye);
+  float b = inversesqrt((away - s) * (away - s) + up * up);
+  s -= (1.333 * s * a - (away - s) * b) / (1.333 * deepEye * deepEye * a * a * a + up * up * b * b * b);
+  s = clamp(s, 0.0, away);
+}
+vec3 in_ = foot + level * (s / max(away, 1e-3));
+float after = length(wp.xyz - in_);
+vec3 ray = normalize(in_ - uEye);
+wp.xyz = uEye + ray * (length(in_ - uEye) + after) + wob * after * 0.2;
+float cosAir = clamp(up / max(after, 1e-3), 0.0, 1.0);
+vShow = 0.92 * (1.0 - pow(1.0 - cosAir, 3.0));` : ''}
+vWay = length(wp.xyz - uEye) / uPpm;
+vRise = (wp.z - uEye.z) / max(length(wp.xyz - uEye), 1.0);
+vec4 mvPosition = viewMatrix * wp;
+gl_Position = projectionMatrix * mvPosition;
+`;
+
+function wetMaterial(src, kind, planes, solid = false) {
+  const mat = src.clone();
+  mat.transparent = kind !== WET.direct || src.transparent;
+  mat.forceSinglePass = true;
+  if (solid) {
+    mat.colorWrite = false;
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = 1;
+    mat.polygonOffsetUnits = 2;
+  }
+  mat.premultipliedAlpha = true;
+  mat.side = THREE.DoubleSide;
+  mat.clippingPlanes = planes;
+  mat.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, wetUniforms);
+    shader.vertexShader = `
+uniform vec3 uWaterAt;
+uniform vec3 uWaterN;
+uniform vec3 uEye;
+uniform float uPpm;
+uniform vec4 uShimmer[3];
+varying vec2 vSpot;
+varying float vShow;
+varying float vNet;
+varying float vWay;
+varying float vRise;
+` + shader.vertexShader.replace('#include <project_vertex>', wetProject(kind));
+    shader.fragmentShader = `
+uniform float uTime;
+uniform vec3 uFog;
+uniform vec3 uFogUp;
+varying vec2 vSpot;
+varying float vShow;
+varying float vNet;
+varying float vWay;
+varying float vRise;
+` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+// Under water the light comes from above, in a net of bright lines.
+float top_ = dot(normalize(normal), normalize((viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz));
+vec2 n_ = vSpot * 7.0;
+n_ += vec2(sin(n_.y * 0.7 + uTime * 1.3), sin(n_.x * 0.8 - uTime * 1.1)) * 1.3;
+float net_ = pow(1.0 - abs(sin(n_.x * 0.6 + uTime) * cos(n_.y * 0.55 - uTime * 0.8)), 5.0);
+outgoingLight *= ${kind === WET.over ? '0.42 + 0.35 * smoothstep(-0.6, 0.8, top_)' : '0.30 + 0.34 * smoothstep(-0.5, 0.8, top_) + 0.75 * net_ * smoothstep(-0.35, 0.5, top_)'};
+diffuseColor.a *= vShow;
+#include <opaque_fragment>`).replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
+gl_FragColor.rgb = mix(mix(uFog, uFogUp, clamp(vRise * 0.5 + 0.5, 0.0, 1.0)), gl_FragColor.rgb, exp(-vec3(0.30, 0.10, 0.085) * vWay));`);
+  };
+  mat.customProgramCacheKey = () => 'board-wet-' + kind;
+  return mat;
+}
+
+/** The three looks of one board from below, made when the eye first dives. */
+function wetGroups(source) {
+  return [[WET.over, gl.water, 0], [WET.mirror, gl.water, 1], [WET.direct, gl.below, 2]].map(([kind, planes, order]) => {
+    const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    group.visible = false;
+    source.children.forEach(child => {
+      // What shows through is half clear, so its depth goes first, or the deck
+      // would show through the hull.
+      for (const solid of kind === WET.direct || isBlur(child) ? [false] : [true, false]) {
+        const mesh = partMesh(child, wetMaterial(child.material, kind, planes, solid));
+        mesh.renderOrder = order + (solid ? 0 : 0.5);
+        group.add(mesh);
+      }
+    });
+    gl.scene.add(group);
+    return { kind, group };
+  });
+}
+
+const BUBBLE_VERTEX = `
+attribute float aSize;
+attribute float aAlpha;
+uniform float uPx;
+uniform float uPpm;
+varying float vAlpha;
+varying float vOwn;
+varying float vWay;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  float way = max(1.0, -mv.z);
+  float px = aSize * uPx / way;
+  gl_PointSize = clamp(px, 1.0, 120.0);
+  vWay = way / uPpm;
+  // Never a white sheet right on the lens.
+  vAlpha = aAlpha * clamp(px, 0.3, 1.0) * smoothstep(0.35, 1.5, vWay);
+  vOwn = fract(aSize * 971.0);
+}`;
+const BUBBLE_FRAGMENT = `
+uniform vec3 uFogUp;
+varying float vAlpha;
+varying float vOwn;
+varying float vWay;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float lump(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
+}
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float r = dot(c, c);
+  if (r > 1.0) discard;
+  float l = lump(gl_PointCoord * 5.0 + vOwn * 40.0) * 0.6 + lump(gl_PointCoord * 11.0 + vOwn * 70.0) * 0.4;
+  // Soft at the rim, or a row of them looks like beads.
+  float a = vAlpha * min(1.0, 1.5 * (1.0 - r)) * smoothstep(0.0, 0.7, l + 0.35 - r * 0.6);
+  if (a < 0.01) discard;
+  vec3 col = mix(vec3(0.66, 0.86, 0.90), vec3(1.0), clamp(0.35 - 0.35 * c.y + 0.6 * l, 0.0, 1.0));
+  col = mix(uFogUp, col, exp(-0.075 * vWay));
+  gl_FragColor = vec4(col * a, a);
+}`;
+
+// The bands of the finest air (veils in bubbles.js), always turned to the eye.
+const VEIL_VERTEX = `
+attribute vec3 aTan;
+attribute vec4 aLook; // half the width, how strong, how old, seconds along
+attribute float aSide;
+uniform float uPx;
+uniform float uPpm;
+varying vec4 vLook;
+varying float vSide;
+varying float vWay;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vec3 t = (modelViewMatrix * vec4(aTan, 0.0)).xyz;
+  vec3 side = cross(t, mv.xyz);
+  float l = length(side);
+  float way = max(1.0, -mv.z);
+  // Never thinner than a hair, but then fainter.
+  float wide = max(aLook.x * uPpm, 0.9 * way / uPx);
+  mv.xyz += l > 1e-4 ? side / l * aSide * wide : vec3(0.0);
+  gl_Position = projectionMatrix * mv;
+  vLook = aLook;
+  vLook.y *= min(1.0, aLook.x * uPpm / wide * 1.5);
+  // Seen end on it would be one thick white wall.
+  vLook.y *= mix(0.25, 1.0, l / max(length(t) * length(mv.xyz), 1e-4));
+  vSide = aSide;
+  vWay = way / uPpm;
+}`;
+const VEIL_FRAGMENT = `
+uniform vec3 uFogUp;
+varying vec4 vLook;
+varying float vSide;
+varying float vWay;
+float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float lump(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
+}
+void main() {
+  float old = vLook.z;
+  // Strands that wind round each other, and come apart as it ages.
+  float bend = lump(vec2(vLook.w * 3.0, 3.7)) - 0.5;
+  float v = vSide + bend * 0.9 * smoothstep(0.02, 0.4, old);
+  float l = lump(vec2(vLook.w * 6.0, v * 1.8)) * 0.5 + lump(vec2(vLook.w * 17.0, v * 3.5 + 9.0)) * 0.3 + lump(vec2(vLook.w * 41.0, v * 6.0 + 5.0)) * 0.2;
+  float rim = 1.0 - vSide * vSide;
+  float a = vLook.y * rim * rim * smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l) * (0.62 * exp(-9.0 * old) + 0.34 * (1.0 - old));
+  a *= smoothstep(0.35, 1.5, vWay);
+  if (a < 0.004) discard;
+  vec3 col = mix(vec3(0.62, 0.86, 0.90), vec3(0.95, 1.0, 1.0), l);
+  col = mix(uFogUp, col, exp(-0.075 * vWay));
+  gl_FragColor = vec4(col * a, a);
+}`;
+let bubbleFx = null;
+function setupVeils(uniforms) {
+  const total = VEILS * VEIL_N;
+  const geo = new THREE.BufferGeometry();
+  const attr = (name, size) => {
+    const a = new THREE.BufferAttribute(new Float32Array(total * 2 * size), size);
+    a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, a);
+    return a;
+  };
+  const parts = { pos: attr('position', 3), tan: attr('aTan', 3), look: attr('aLook', 4) };
+  geo.setAttribute('aSide', new THREE.BufferAttribute(Float32Array.from({ length: total * 2 }, (_, i) => i % 2 ? 1 : -1), 1));
+  const index = [];
+  for (let k = 0; k < VEILS; k++) {
+    for (let i = 0; i < VEIL_N - 1; i++) {
+      const a = (k * VEIL_N + i) * 2;
+      index.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+    }
+  }
+  geo.setIndex(index);
+  const mesh = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true, side: THREE.DoubleSide, uniforms,
+    vertexShader: VEIL_VERTEX, fragmentShader: VEIL_FRAGMENT
+  }));
+  mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.renderOrder = 2.9;
+  mesh.visible = false;
+  gl.scene.add(mesh);
+  return { mesh, parts, out: { pos: new Float32Array(total * 3), tan: new Float32Array(total * 3), look: new Float32Array(total * 4) } };
+}
+
+/** Both edges of each band from its places, in scene units. */
+function syncVeils(pose, ppm) {
+  const v = bubbleFx.veils;
+  const on = !!(pose.under.veils && pose.under.veils(v.out));
+  v.mesh.visible = on;
+  if (!on) return;
+  const { pos, tan, look } = v.parts;
+  for (let i = 0; i < VEILS * VEIL_N; i++) {
+    for (let e = i * 2; e < i * 2 + 2; e++) {
+      pos.setXYZ(e, pose.x + v.out.pos[i * 3] * ppm, -(pose.y + v.out.pos[i * 3 + 1] * ppm), v.out.pos[i * 3 + 2] * ppm);
+      tan.setXYZ(e, v.out.tan[i * 3], -v.out.tan[i * 3 + 1], v.out.tan[i * 3 + 2]);
+      for (let c = 0; c < 4; c++) look.array[e * 4 + c] = v.out.look[i * 4 + c];
+    }
+  }
+  pos.needsUpdate = tan.needsUpdate = look.needsUpdate = true;
+}
+
+function setupBubbles() {
+  const geo = new THREE.BufferGeometry();
+  const attr = (name, size) => {
+    const a = new THREE.BufferAttribute(new Float32Array(BUBBLES_MAX * size), size);
+    a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(name, a);
+    return a;
+  };
+  const pos = attr('position', 3);
+  const size = attr('aSize', 1);
+  const alpha = attr('aAlpha', 1);
+  const uniforms = { uPx: { value: 1 }, uPpm: sunkUniforms.uPpm, uFogUp: wetUniforms.uFogUp };
+  const points = new THREE.Points(geo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms,
+    vertexShader: BUBBLE_VERTEX, fragmentShader: BUBBLE_FRAGMENT
+  }));
+  points.frustumCulled = false;
+  points.matrixAutoUpdate = false;
+  points.renderOrder = 3;
+  points.visible = false;
+  gl.scene.add(points);
+  return { points, pos, size, alpha, uniforms, veils: setupVeils(uniforms), out: { pos: pos.array, size: size.array, alpha: alpha.array } };
+}
+
+/** The bubbles round `pose`, in scene units. `under.bubbles(out)` fills them in metres from the board. */
+function syncBubbles(pose, ppm) {
+  if (!bubbleFx) bubbleFx = setupBubbles();
+  const fx = bubbleFx;
+  const n = pose.under.bubbles ? pose.under.bubbles(fx.out) : 0;
+  const { pos, size } = fx.out;
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = pose.x + pos[i * 3] * ppm;
+    pos[i * 3 + 1] = -(pose.y + pos[i * 3 + 1] * ppm);
+    pos[i * 3 + 2] *= ppm;
+    size[i] *= ppm;
+  }
+  for (const a of [fx.pos, fx.size, fx.alpha]) {
+    a.clearUpdateRanges();
+    a.addUpdateRange(0, n * a.itemSize);
+    a.needsUpdate = n > 0;
+  }
+  fx.points.geometry.setDrawRange(0, n);
+  return n;
 }
 
 function mirrorGroup(source, below) {
@@ -374,12 +722,12 @@ function mirrorGroup(source, below) {
   group.visible = false;
   const depth = reflectionDepthMaterial(below);
   source.children.forEach(child => {
-    const solid = new THREE.Mesh(child.geometry, depth);
-    solid.matrixAutoUpdate = false;
-    solid.renderOrder = 1;
-    group.add(solid);
-    const mesh = new THREE.Mesh(child.geometry, reflectionMaterial(child.material, below));
-    mesh.matrixAutoUpdate = false;
+    if (!isBlur(child)) {
+      const solid = partMesh(child, depth);
+      solid.renderOrder = 1;
+      group.add(solid);
+    }
+    const mesh = partMesh(child, reflectionMaterial(child.material, below));
     mesh.renderOrder = 2;
     group.add(mesh);
   });
@@ -407,19 +755,48 @@ export function setReflectionWaves(probe) {
   tex.image.data.set(probe.bytes);
   tex.needsUpdate = true;
   waveUniforms.uWaveRect.value.set(probe.x, probe.y, probe.sizePx, 0);
-  waveUniforms.uWaveMax.value = probe.slopeMax;
+  // The probe has the lighting's gain in it.
+  waveUniforms.uWaveMax.value = probe.slopeMax / WAVE_SLOPE_GAIN;
   waveUniforms.uWaveOn.value = 1;
 }
 
 /**
- * Ripple the reflection without the sim: world px (x, y) near the board, px
- * per metre and seconds. A phone uses this, because reading the sim back
- * makes it wait for everything the GPU still has to do.
+ * Ripple the reflection, or hold it still with no arguments: world px (x, y) of
+ * the board, px per metre, seconds and where it heads. A phone has only these, because reading
+ * the sim back makes it wait for everything the GPU still has to do.
  */
-export function setReflectionRipple(x, y, ppm, time) {
-  plainRipples(waveUniforms.uRipple.value, x, y, ppm, time);
-  waveUniforms.uWaveRect.value.set(x, y, ppm, 0);
-  waveUniforms.uWaveOn.value = 2;
+export function setReflectionRipple(x, y, ppm, time, heading) {
+  waveUniforms.uRippleAt.value.set(x || 0, y || 0, ppm || 1, ppm ? 1 : 0);
+  if (!ppm) return;
+  stepHullRipples(hullPhase, x / ppm, y / ppm, time, heading);
+  const c = Math.cos(heading);
+  const s = Math.sin(heading);
+  HULL_RIPPLES.forEach(([off, lengthM, slope], i) => {
+    const k = Math.PI * 2 / lengthM;
+    waveUniforms.uRipple.value[i].set(Math.cos(heading + off) * k, Math.sin(heading + off) * k, hullPhase.at[i], slope);
+    const along = slope * RIPPLE_ALONG * Math.cos(off);
+    const side = slope * Math.sin(off);
+    waveUniforms.uRippleWay.value[i].set(along * c - side * s, along * s + side * c);
+  });
+}
+
+const hullPhase = { at: HULL_RIPPLES.map(() => 0), x: 0, y: 0, time: -1 };
+
+/** Moves each ripple on past a board now at (x, y) metres, never quicker than RIPPLE_PASS. */
+export function stepHullRipples(state, x, y, time, heading) {
+  const dt = time - state.time;
+  if (state.time >= 0 && dt > 0 && dt < 0.5) {
+    HULL_RIPPLES.forEach(([off, lengthM], i) => {
+      const dir = heading + off;
+      const k = Math.PI * 2 / lengthM;
+      const pass = k * (Math.cos(dir) * (x - state.x) + Math.sin(dir) * (y - state.y)) / dt - Math.sqrt(9.81 * k);
+      state.at[i] = (state.at[i] + RIPPLE_PASS * Math.tanh(pass / RIPPLE_PASS) * dt) % (Math.PI * 2);
+    });
+  }
+  state.x = x;
+  state.y = y;
+  state.time = time;
+  return state;
 }
 
 /** Fills three Vector4s with the plain ripples as they are at world px (x, y). */
@@ -433,6 +810,155 @@ export function plainRipples(out, x, y, ppm, time) {
     const phase = (x / ppm) * kx + (y / ppm) * ky - Math.sqrt(9.81 * k) * time;
     out[i].set(kx, ky, phase % turn, slope);
   });
+}
+
+// --- The propeller ---
+const partMatrix = { fixed: new THREE.Matrix4(), boss: new THREE.Matrix4(), hub: new THREE.Matrix4(), bladeA: new THREE.Matrix4(), bladeB: new THREE.Matrix4(), blur: new THREE.Matrix4() };
+const GONE = new THREE.Matrix4().makeScale(0, 0, 0);
+const BLUR_RINGS = 7;
+const BLUR_STEPS = 60;
+const BLUR_IN = 0.024;   // the disc's inner edge, model units
+let blurColor = null;
+let propShown = false;
+
+/** A copy of one part of the board. The parts that turn share their matrix. */
+function partMesh(child, mat) {
+  const mesh = new THREE.Mesh(child.geometry, mat);
+  mesh.matrixAutoUpdate = false;
+  const part = child.userData.part;
+  mesh.userData.part = part;
+  if (partMatrix[part]) mesh.matrix = partMatrix[part];
+  return mesh;
+}
+// The blur is half clear, so it must never hide what is behind it.
+const isBlur = child => child.userData.part === 'blur';
+
+// The disc the blades blur into. How clear it is goes into its colours, every frame.
+function blurGeometry() {
+  const pos = [];
+  const nor = [];
+  const uv = [];
+  const index = [];
+  for (let i = 0; i <= BLUR_RINGS; i++) {
+    const rad = BLUR_IN + (PROP.radius - BLUR_IN) * i / BLUR_RINGS;
+    for (let k = 0; k < BLUR_STEPS; k++) {
+      const a = k / BLUR_STEPS * 2 * Math.PI;
+      pos.push(-Math.sin(a) * rad, Math.cos(a) * rad, 0);
+      nor.push(0, 0, -1);
+      uv.push(0, 0);
+      const n = (k + 1) % BLUR_STEPS;
+      if (i) index.push((i - 1) * BLUR_STEPS + k, (i - 1) * BLUR_STEPS + n, i * BLUR_STEPS + k, (i - 1) * BLUR_STEPS + n, i * BLUR_STEPS + n, i * BLUR_STEPS + k);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  blurColor = new THREE.BufferAttribute(new Float32Array(pos.length / 3 * 4).fill(1), 4);
+  blurColor.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('color', blurColor);
+  geo.setIndex(index);
+  return geo;
+}
+
+const toShaft = new THREE.Matrix4().makeTranslation(PROP.x, PROP.y, PROP.z);
+const propA = new THREE.Matrix4();
+const propB = new THREE.Matrix4();
+
+/** Set the propeller, `kind` fixed or folding, as `prop` { angle, open, sweep } has it (propeller.js), or folded and still. */
+function setProp(prop, kind) {
+  if (!propShown) return;
+  const fixed = kind === 'fixed';
+  const open = fixed ? 1 : prop?.open || 0;
+  const angle = (prop?.angle || 0) % (2 * Math.PI);
+  const sweep = prop?.sweep || 0;
+  const blurred = open > 0.6 && sweep > BLUR_FROM_RAD;
+  // Blade A points up at 0. Seen from behind it turns counterclockwise.
+  const turn = propA.copy(toShaft).multiply(propB.makeRotationZ(angle));
+  partMatrix.hub.copy(turn).multiply(propB.makeTranslation(-PROP.x, -PROP.y, -PROP.z));
+  partMatrix.fixed.copy(fixed && !blurred ? partMatrix.hub : GONE);
+  partMatrix.boss.copy(fixed && blurred ? partMatrix.hub : GONE);
+  if (fixed) for (const part of ['hub', 'bladeA', 'bladeB']) partMatrix[part].copy(GONE);
+  else for (const [part, sign] of [['bladeA', 1], ['bladeB', -1]]) {
+    if (blurred) { partMatrix[part].copy(GONE); continue; }
+    // Folded back about its hinge.
+    partMatrix[part].copy(turn)
+      .multiply(propB.makeTranslation(0, sign * PROP.hinge, 0))
+      .multiply(propB.makeRotationX(-sign * (1 - open) * FOLD_RAD))
+      .multiply(propB.makeTranslation(-PROP.x, -PROP.y - sign * PROP.hinge, -PROP.z));
+  }
+  if (!blurred) { partMatrix.blur.copy(GONE); return; }
+  partMatrix.blur.copy(toShaft);
+  const c = blurColor.array;
+  const blades = fixed ? FIXED_BLADES : 2;
+  for (let i = 0; i <= BLUR_RINGS; i++) {
+    const f = i / BLUR_RINGS;
+    // Half the blade's width, as an angle seen from the shaft.
+    const out = (BLUR_IN + (PROP.radius - BLUR_IN) * f) / PROP.radius;
+    const half = (fixed ? fixedChord(out) * Math.cos(fixedSet(out)) : bladeChord(out) * Math.cos(bladeSet(out))) / 2 / (out * PROP.radius);
+    const edge = f === 1 ? 0 : 1;
+    for (let k = 0; k < BLUR_STEPS; k++) {
+      c[(i * BLUR_STEPS + k) * 4 + 3] = edge * Math.min(0.95, 1.25 * bladeCover(k / BLUR_STEPS * 2 * Math.PI, angle, sweep, half, blades));
+    }
+  }
+  blurColor.needsUpdate = true;
+}
+
+// --- The wings (foilShapes.js) ---
+// A fine twill, as a small picture that repeats.
+function carbonMaterial(water) {
+  const n = 64;
+  const c = document.createElement('canvas');
+  c.width = c.height = n;
+  const x = c.getContext('2d');
+  const cells = 8;
+  const w = n / cells;
+  for (let i = 0; i < cells; i++) {
+    for (let j = 0; j < cells; j++) {
+      const over = (i + j) % 4 < 2;
+      for (let k = 0; k < w; k++) {
+        // Each bundle of threads is round, so it is lighter along its middle.
+        const v = Math.round((over ? 27 : 19) + 8 * Math.sin((k + 0.5) / w * Math.PI));
+        x.fillStyle = `rgb(${v},${v},${v + 1})`;
+        if (over) x.fillRect(i * w + k, j * w, 1, w);
+        else x.fillRect(i * w, j * w + k, w, 1);
+      }
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 4;
+  const mat = new THREE.MeshStandardMaterial({ map, metalness: 0.1, roughness: 0.5, side: THREE.DoubleSide, clippingPlanes: water });
+  mat.userData.baseColor = mat.color.clone();
+  return mat;
+}
+
+const shapes = new Map();
+/** The shape of a part, made when it is first worn. */
+function partGeometry(part, id) {
+  const key = part + (id || '');
+  if (!shapes.has(key)) {
+    const s = part === 'front' ? frontWingShape(id) : part === 'back' ? backWingShape(id) : fixedPropShape(part === 'fixed');
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(s.pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(s.nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(s.uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(s.index, 1));
+    shapes.set(key, geo);
+  }
+  return shapes.get(key);
+}
+
+/** Put a setup's wings on one drawing of the board. */
+function wearWings(group, setup) {
+  const key = setup.front + setup.back;
+  if (group.userData.wings === key) return;
+  group.userData.wings = key;
+  for (const mesh of group.children) {
+    const { part } = mesh.userData;
+    if (part === 'front' || part === 'back') mesh.geometry = partGeometry(part, setup[part]);
+  }
 }
 
 function buildMesh(json, bin, textures, water, below) {
@@ -464,10 +990,34 @@ function buildMesh(json, bin, textures, water, below) {
       }
       if (prim.indices != null) geo.setIndex(new THREE.BufferAttribute(accessorArray(json, bin, prim.indices), 1));
       const mat = materials[prim.material] || materials[0];
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.matrixAutoUpdate = false;
+      const mesh = partMesh({ geometry: geo, userData: { part: prim.extras?.part } }, mat);
+      if (mesh.userData.part === 'bladeA') propShown = true;
       root.add(mesh);
     }
+  }
+  // The middle of the portrait goes by the board, the room it needs by the largest wings.
+  const mid = min.map((v, i) => (v + max[i]) / 2);
+  const carbon = carbonMaterial(water);
+  const plain = carbon.clone();
+  plain.map = null;
+  plain.color.set(0x1c1d1f);
+  plain.roughness = 0.62;
+  plain.userData.baseColor = plain.color.clone();
+  for (const part of ['front', 'back', 'fixed', 'boss']) {
+    root.add(partMesh({ geometry: partGeometry(part, STANDARD_SETUP[part]), userData: { part } }, part === 'front' || part === 'back' ? carbon : plain));
+  }
+  grow([-0.81, -0.1, -0.93, 0.81, 0, 0.5]);
+  if (propShown) {
+    const mat = materials[0].clone();
+    mat.map = null;
+    mat.color.set(0x1b1e20);
+    mat.userData.baseColor = mat.color.clone();
+    mat.transparent = true;
+    mat.depthWrite = false;
+    mat.vertexColors = true;
+    mat.side = THREE.DoubleSide;
+    root.add(partMesh({ geometry: blurGeometry(), userData: { part: 'blur' } }, mat));
+    setProp(null, STANDARD_SETUP.prop);
   }
   const ghost = new THREE.Group();
   ghost.matrixAutoUpdate = false;
@@ -477,13 +1027,13 @@ function buildMesh(json, bin, textures, water, below) {
     const mat = src.clone();
     mat.color.copy(src.userData.baseColor).lerp(pink, 0.82);
     mat.emissive.copy(pink).multiplyScalar(0.15);
-    ghost.add(new THREE.Mesh(child.geometry, mat));
+    ghost.add(partMesh(child, mat));
   }
   const reflect = mirrorGroup(root, below);
   const ghostReflect = mirrorGroup(ghost, below);
   const sunk = sunkGroup(root, below);
   const ghostSunk = sunkGroup(ghost, below);
-  return { root, ghost, reflect, ghostReflect, sunk, ghostSunk, min, max };
+  return { root, ghost, reflect, ghostReflect, sunk, ghostSunk, min, max, mid };
 }
 
 function loadTextures(json, bin) {
@@ -501,6 +1051,7 @@ function loadTextures(json, bin) {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     tex.flipY = false;
+    tex.userData.skin = image.name === 'laird';
     textures[i] = tex;
     pending.push(new Promise((resolve) => {
       const img = new Image();
@@ -515,6 +1066,53 @@ function loadTextures(json, bin) {
     }));
   }
   return { textures, pending };
+}
+
+// --- The board's colour ---
+// The rider's board, its reflection and what is under water share materials' maps,
+// and each copy keeps its own. The ghost stays as it is: it is pink anyway.
+const skins = new Map();   // file name → texture, ready to wear; '' is the model's own
+const skinsAsked = new Set();
+let skinAsked = null;      // the rider's own
+let skinWorn = '';
+
+// Put one on. Until its picture is in, the board stays as it was.
+function wearSkin(file) {
+  const want = file || '';
+  if (!craft || want === skinWorn) return;
+  if (want && !skins.has(want)) return loadSkin(want);
+  for (const group of [craft.root, craft.reflect, craft.sunk, ...(craft.wet || []).map(g => g.group)]) {
+    for (const { material } of group.children) {
+      if (!material.map?.userData.skin) continue;
+      if (!skins.has('')) skins.set('', material.map);
+      material.map = skins.get(want);
+    }
+  }
+  skinWorn = want;
+}
+
+function loadSkin(file) {
+  if (!file || skinsAsked.has(file)) return;
+  skinsAsked.add(file);
+  const img = new Image();
+  img.onload = () => {
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.flipY = false;
+    tex.userData.skin = true;
+    tex.needsUpdate = true;
+    skins.set(file, tex);
+  };
+  // Without the picture the board stays the colour it was.
+  img.onerror = () => console.warn('Board colour: could not load', file);
+  img.src = new URL(file, SKIN_URL).href;
+}
+
+/** Paint the rider's board: a picture in assets/board, or null for the model's own blue. */
+export function setBoardSkin(file) {
+  skinAsked = file || null;
+  loadSkin(skinAsked);
 }
 
 function loadModel() {
@@ -738,6 +1336,7 @@ function setCamera(cam, x0, y0, bw, bh, near, far) {
 }
 
 const ORIGIN = new THREE.Vector3();
+const WET_PIXELS = 1.1e6;
 
 // `pose.water` { n, at } is any plane, its point in metres from the board's
 // place. Without one, `tilt` is the slope of the water there.
@@ -854,6 +1453,8 @@ function scenePoint(pose, ppm, x, y, z) {
   };
 }
 
+const sprayOf = pose => pose.cloud || (pose.ghost ? ghostSpray : spray);
+
 function screenBox(cam, pose, ppm) {
   const { min, max } = craft;
   const water = waterPlane(pose, ppm);
@@ -889,7 +1490,7 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  const cloud = pose.ghost ? ghostSpray : spray;
+  const cloud = sprayOf(pose);
   const b = pose.spray && cloud.count ? cloud.bounds : null;
   if (b) {
     for (const x of [b.minX, b.maxX]) {
@@ -898,8 +1499,14 @@ function screenBox(cam, pose, ppm) {
       }
     }
   }
-  if (!(maxD > 1)) return null;
-  if (behind) {
+  // With the board behind the eye its trail may still lie ahead.
+  if (!(maxD > 1)) {
+    if (!pose.under?.trail) return null;
+    minD = 1;
+    maxD = 2;
+  }
+  // Bent light and bubbles go anywhere in the picture.
+  if (behind || pose.under) {
     minX = 0;
     minY = 0;
     maxX = cam.viewW;
@@ -913,40 +1520,97 @@ function screenBox(cam, pose, ppm) {
   return { x0, y0, bw: x1 - x0, bh: y1 - y0, minD, maxD };
 }
 
+// Which groups show for this board, and where. Under water none of the usual.
+function dressWet(cam, pose, ppm) {
+  const key = pose.ghost ? 'ghostWet' : 'wet';
+  if (!craft[key]) craft[key] = wetGroups(pose.ghost ? craft.ghost : craft.root);
+  const N = waterUniforms.uWaterN.value;
+  const A = waterUniforms.uWaterAt.value;
+  // On a wave the board's own piece of water can lie on the wrong side of the
+  // eye. Then the surface is taken a little over the eye instead.
+  const high = (cam.eyeX - A.x) * N.x + (-cam.eyeY - A.y) * N.y + (cam.eyeZ - A.z) * N.z;
+  const least = 0.12 * ppm;
+  if (high > -least) {
+    A.addScaledVector(N, high + least);
+    gl.water[0].setFromNormalAndCoplanarPoint(N, A);
+    gl.below[0].copy(gl.water[0]).negate();
+  }
+  wetUniforms.uFog.value.set(...pose.under.fog[0]);
+  wetUniforms.uFogUp.value.set(...pose.under.fog[1]);
+  for (const { kind, group } of craft[key]) {
+    group.visible = true;
+    wearWings(group, pose.setup || STANDARD_SETUP);
+    place(group, pose, ppm, kind === WET.mirror);
+  }
+  const n = syncBubbles(pose, ppm);
+  bubbleFx.points.visible = n > 0;
+  syncVeils(pose, ppm);
+}
+
+/** Build what the first dive needs, ahead of it. */
+export function warmUnder() {
+  if (!gl || !craft || craft.wet) return;
+  craft.wet = wetGroups(craft.root);
+  if (!bubbleFx) bubbleFx = setupBubbles();
+  craft.wet.forEach(g => { g.group.visible = true; });
+  bubbleFx.points.visible = true;
+  bubbleFx.veils.mesh.visible = true;
+  gl.renderer.compile(gl.scene, gl.camera);
+  undressWet();
+}
+
+function undressWet() {
+  for (const g of [...(craft.wet || []), ...(craft.ghostWet || [])]) g.group.visible = false;
+  if (bubbleFx) bubbleFx.points.visible = bubbleFx.veils.mesh.visible = false;
+}
+
+const TRAIL_SEEN_M = 160;
 function renderJob(cam, job, ppm) {
   const { renderer } = gl;
   const { box, pose, vw, vh } = job;
-  const near = box.minD > 2 ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
-  const far = Math.max(near * 4, box.maxD * 1.15 + 4);
+  const near = box.minD > 2 && !pose.under ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
+  // Its trail runs on far behind the board, as far as one can see in there.
+  const far = Math.max(near * 4, box.maxD * 1.15 + 4, pose.under ? TRAIL_SEEN_M * ppm : 0);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
   const ghost = !!pose.ghost;
+  const worn = pose.setup || STANDARD_SETUP;
+  setProp(pose.prop, worn.prop);
+  if (!ghost) wearSkin(pose.skin === undefined ? skinAsked : pose.skin);
+  for (const group of ghost ? [craft.ghost, craft.ghostReflect, craft.ghostSunk] : [craft.root, craft.reflect, craft.sunk]) wearWings(group, worn);
   placeWater(pose, ppm);
   const clear = pose.clear || 0;
   waterUniforms.uEye.value.set(cam.eyeX, -cam.eyeY, cam.eyeZ);
   waterUniforms.uClear.value = clear;
-  if (clear > 0) {
+  const wet = !!pose.under;
+  if (clear > 0 || wet) {
     sunkUniforms.uPpm.value = ppm;
     sunkUniforms.uTime.value = (performance.now() / 1000) % 1000;
     plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, performance.now() / 1000);
-    place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
+    if (!wet) place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
   }
-  craft.sunk.visible = clear > 0 && !ghost;
-  craft.ghostSunk.visible = clear > 0 && ghost;
-  craft.root.visible = !ghost;
-  craft.ghost.visible = ghost;
-  craft.reflect.visible = !ghost;
-  craft.ghostReflect.visible = ghost;
+  craft.sunk.visible = !wet && clear > 0 && !ghost;
+  craft.ghostSunk.visible = !wet && clear > 0 && ghost;
+  craft.root.visible = !wet && !ghost;
+  craft.ghost.visible = !wet && ghost;
+  craft.reflect.visible = !wet && !ghost;
+  craft.ghostReflect.visible = !wet && ghost;
+  undressWet();
+  if (wet) dressWet(cam, pose, ppm);
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
   place(ghost ? craft.ghostReflect : craft.reflect, pose, ppm, true);
   const pink = !!ghost;
-  setCloudVisible(sprayFx, !!(pose.spray && !pink && spray.count));
-  setCloudVisible(ghostSprayFx, !!(pose.spray && pink && ghostSpray.count));
+  const cloud = sprayOf(pose);
+  const wetAir = !!(pose.spray && cloud.count);
+  setCloudVisible(sprayFx, wetAir && !pink);
+  setCloudVisible(ghostSprayFx, wetAir && pink);
   const fx = pink ? ghostSprayFx : sprayFx;
+  if (wetAir) syncCloud(fx, cloud);
   if (fx) {
     const px = cam.f * vh / box.bh;
     fx.drops.material.uniforms.uPx.value = px;
     fx.streaks.material.uniforms.uPx.value = px;
   }
+  if (bubbleFx) bubbleFx.uniforms.uPx.value = cam.f * vh / box.bh;
   const glY = gl.bufH - job.sy - vh;
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);
@@ -960,7 +1624,12 @@ function renderJob(cam, job, ppm) {
  * x/y in world pixels and the wing offsets in metres; `spray` draws the
  * mast spray from chaseSpray.js with that board. `tilt` {x, y} is the slope of
  * the water there (or `water`, any plane), `axes` with `wingAt` places the board
- * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows. Returns false until the
+ * freely in space instead of by angles (waveRide.js), and `clear` (0..1) how well what is under it shows.
+ * `prop` { angle, open, sweep } is the propeller (propeller.js), `setup` { front, back, prop }
+ * the wings and which propeller (foilSetup.js), the standard ones without. `skin` is its
+ * colour's picture, null for the model's own blue; without it the board has the rider's.
+ * `cloud` is its own spray, for a board among many.
+ * `under` { fog: [dark, light], bubbles(out), veils(out), trail } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
 export function drawChaseBoards(ctx, cam, list, ppm) {
@@ -977,17 +1646,44 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     .filter(job => job.box);
   if (!jobs.length) return false;
 
-  let width = 0;
   for (const job of jobs) {
     const area = job.box.bw * job.box.bh;
-    const ss = area < 50000 ? 2 : 1;
+    // Under water all is soft, and the box is the whole screen: fewer pixels do.
+    const ss = job.pose.under ? Math.min(1, Math.sqrt(WET_PIXELS / area)) : area < 50000 ? 2 : 1;
     job.vw = Math.min(maxSide, Math.ceil(job.box.bw * ss));
     job.vh = Math.min(maxSide, Math.ceil(job.box.bh * ss));
-    width = Math.max(width, job.vw);
   }
+  reflectFade.value = REFLECT_FADE_M * ppm;
+  waveUniforms.uSway.value = REFLECT_SWAY_M * ppm;
+  setupSpray();
+  // A field of boards close by would need a huge picture, so it is drawn in turns.
+  let from = 0;
+  while (from < jobs.length) {
+    let to = from + 1;
+    let size = packJobs(jobs.slice(from, to), maxSide);
+    while (to < jobs.length) {
+      const more = packJobs(jobs.slice(from, to + 1), maxSide);
+      if (more.width * more.height > PASS_PIXELS || more.height > maxSide) break;
+      size = more;
+      to++;
+    }
+    const pass = jobs.slice(from, to);
+    // The last try may have moved them.
+    packJobs(pass, maxSide);
+    drawPass(ctx, pass, size, maxSide, ppm);
+    from = to;
+  }
+  return true;
+}
+
+const PASS_PIXELS = 4e6;
+
+// Lay the jobs out in rows, and say how much room they take.
+function packJobs(jobs, maxSide) {
   let x = 0;
   let y = 0;
   let row = 0;
+  let width = 0;
   for (const job of jobs) {
     if (x > 0 && x + job.vw > maxSide) {
       x = 0;
@@ -997,25 +1693,24 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     job.sx = x;
     job.sy = y;
     x += job.vw;
+    width = Math.max(width, x);
     row = Math.max(row, job.vh);
   }
-  width = Math.min(maxSide, Math.max(width, x));
-  const height = Math.min(maxSide, y + row);
+  return { width, height: y + row };
+}
 
+function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
+  const { renderer } = gl;
   const needW = Math.min(maxSide, Math.ceil(width / 256) * 256);
   const needH = Math.min(maxSide, Math.ceil(height / 256) * 256);
   const grow = needW > gl.bufW || needH > gl.bufH;
-  const shrink = gl.bufW * gl.bufH > 4 * needW * needH;
+  const shrink = gl.bufW * gl.bufH > 4 * needW * needH && performance.now() > Math.max(portraitAt, fullAt) + 500;
+  if (!shrink && gl.bufW * gl.bufH <= 4 * needW * needH) fullAt = performance.now();
   if (grow || shrink) {
     gl.bufW = shrink ? needW : Math.max(gl.bufW, needW);
     gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
-
-  reflectFade.value = REFLECT_FADE_M * ppm;
-  setupSpray();
-  if (jobs.some(job => job.pose.spray && !job.pose.ghost)) syncCloud(sprayFx, spray);
-  if (jobs.some(job => job.pose.spray && job.pose.ghost)) syncCloud(ghostSprayFx, ghostSpray);
   for (const job of jobs) renderJob(job.cam, job, ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
@@ -1023,6 +1718,7 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
   craft.ghostReflect.visible = false;
   craft.sunk.visible = false;
   craft.ghostSunk.visible = false;
+  undressWet();
   setCloudVisible(sprayFx, false);
   setCloudVisible(ghostSprayFx, false);
 
@@ -1036,5 +1732,82 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     ctx.drawImage(gl.canvas, job.sx, job.sy, job.vw, job.vh, job.box.x0, job.box.y0, job.box.bw, job.box.bh);
   }
   ctx.restore();
+}
+
+// --- The board on its own (boardSetup.js) ---
+let portraitAt = -1e9;
+// When the picture was last near its full size. Passes differ, and resizing it between them is slow.
+let fullAt = -1e9;
+let portraitEye = null;
+const PORTRAIT_FOV = 26;
+const PORTRAIT_PIXELS = 2.6e6;
+const PORTRAIT_REACH_M = [0.98, 0.76];   // how far from its middle the picture reaches, across and up
+const PORTRAIT_LIGHT = 1.35;
+
+/**
+ * Draw the whole board, dry, over a w × h canvas: `yaw` and `tilt` (radians) are
+ * where it is looked at from, `near` how much closer than what shows all of it. `at` is
+ * the spot looked at, metres to starboard, up and ahead of the board's middle, `room` the
+ * part of the picture to fill (shares of its width and height), `setup` is what it wears
+ * and `prop` how its propeller stands.
+ */
+export function drawBoardPortrait(ctx, w, h, { yaw, tilt, near, at = [0, 0, 0], room = { x: 0, y: 0, w: 1, h: 0.91 }, prop = null, setup: worn = STANDARD_SETUP }) {
+  if (!setup() || !craft || !(w > 0 && h > 0)) {
+    loadModel();
+    return false;
+  }
+  portraitAt = performance.now();
+  const { renderer } = gl;
+  const most = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
+  const k = Math.min(1, most / w, most / h, Math.sqrt(PORTRAIT_PIXELS / (w * h)));
+  const vw = Math.max(1, Math.floor(w * k));
+  const vh = Math.max(1, Math.floor(h * k));
+  if (vw > gl.bufW || vh > gl.bufH) {
+    gl.bufW = Math.max(gl.bufW, Math.min(most, Math.ceil(vw / 256) * 256));
+    gl.bufH = Math.max(gl.bufH, Math.min(most, Math.ceil(vh / 256) * 256));
+    renderer.setSize(gl.bufW, gl.bufH, false);
+  }
+  if (!portraitEye) portraitEye = new THREE.PerspectiveCamera();
+  const eye = portraitEye;
+  const mid = craft.mid.map((v, i) => v * MODEL_M + at[i]);
+  const tanV = Math.tan(PORTRAIT_FOV / 2 * Math.PI / 180);
+  const away = Math.max(PORTRAIT_REACH_M[1] / (tanV * room.h), PORTRAIT_REACH_M[0] / (tanV * vw / vh * room.w)) / near;
+  eye.fov = PORTRAIT_FOV;
+  eye.aspect = vw / vh;
+  eye.near = Math.max(0.05, away - 2);
+  eye.far = away + 3;
+  eye.up.set(0, 0, 1);
+  // The model's nose (+Z) points south here, where the sun is.
+  eye.position.set(-mid[0] + away * Math.cos(tilt) * Math.sin(yaw), -mid[2] - away * Math.cos(tilt) * Math.cos(yaw), mid[1] + away * Math.sin(tilt));
+  eye.lookAt(-mid[0], -mid[2], mid[1]);
+  eye.setViewOffset(vw, vh, Math.round(vw * (0.5 - room.x - room.w / 2)), Math.round(vh * (0.5 - room.y - room.h / 2)), vw, vh);
+  eye.updateProjectionMatrix();
+  eye.updateMatrixWorld(true);
+
+  setProp(prop, worn.prop);
+  wearSkin(skinAsked);
+  const { root } = craft;
+  wearWings(root, worn);
+  place(root, { x: 0, y: 0, heading: Math.PI / 2 }, 1, false);
+  // No water to cut it.
+  gl.water[0].normal.set(0, 0, 1);
+  gl.water[0].constant = 1e6;
+  root.visible = true;
+  renderer.setViewport(0, gl.bufH - vh, vw, vh);
+  renderer.setScissor(0, gl.bufH - vh, vw, vh);
+  renderer.setScissorTest(true);
+  // A lamp over the viewer's left shoulder, so the side looked at is the lit one.
+  const { sun, sky } = gl;
+  const sunAt = sun.position.clone();
+  sun.position.set(-0.55, 0.75, 1).applyQuaternion(eye.quaternion);
+  sun.intensity *= PORTRAIT_LIGHT;
+  sky.intensity *= PORTRAIT_LIGHT;
+  renderer.render(gl.scene, eye);
+  sun.position.copy(sunAt);
+  sun.intensity /= PORTRAIT_LIGHT;
+  sky.intensity /= PORTRAIT_LIGHT;
+  root.visible = false;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(gl.canvas, 0, 0, vw, vh, 0, 0, w, h);
   return true;
 }

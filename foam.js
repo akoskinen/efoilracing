@@ -54,6 +54,22 @@ export function foamTile(n = FOAM_N) {
   return out;
 }
 
+const made = new WeakMap();
+/** The tile as a texture, one for each context. */
+export function foamTexture(gl) {
+  if (made.has(gl)) return made.get(gl);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, FOAM_N, FOAM_N, 0, gl.RGBA, gl.UNSIGNED_BYTE, foamTile());
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4);
+  made.set(gl, tex);
+  return tex;
+}
+
 /** `foamAt(metres)`: how high the billow, how near a string of the net, and the slopes. */
 export const FOAM_GLSL = `
 uniform sampler2D u_foamTile;

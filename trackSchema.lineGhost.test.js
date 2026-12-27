@@ -88,3 +88,13 @@ test('a line recorded before controls existed stays without invented inputs', ()
   assert.equal('power' in frame, false);
   assert.equal('speedKmh' in frame, false);
 });
+
+test('a kept lap is spread evenly right up to the finish', () => {
+  for (const n of [150, 401, 1799, 3599, 9000]) {
+    const kept = sampleGhostFrames(recordedLap(n));
+    const steps = kept.slice(1).map((f, i) => f.time - kept[i].time);
+    assert.equal(kept.at(-1).time, (n - 1) * 0.017);
+    assert.ok(Math.max(...steps) < 2.1 * Math.min(...steps), `${n}: ${Math.min(...steps)} to ${Math.max(...steps)}`);
+    assert.ok(kept.length <= 401 + 1);
+  }
+});

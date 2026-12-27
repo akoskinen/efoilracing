@@ -36,6 +36,15 @@ export const WAVE_TUNING = {
   ploughS: 0.35,
   slackM: 0.32,          // the mast slides this far out before the wing is free
   slipS: 0.35,           // a hull on a slope slides down it
+  // The mast and the rider's legs are a spring. A wave no higher than the mast
+  // passes under the hull, and white water is half air: it gives way.
+  firmM: [0.5, 2.4],     // how high a wave must stand to carry the board as it is
+  springS: 6,            // how fast the spring answers, 1/s
+  roomM: [0.2, 0.25, 0.35], // how far it gives: a hull, more on the foil, more in foam
+  tiltS: 0.28,
+  carryS: 0.45,          // white water takes hold of the board over this long
+  rockRad: [0.34, 0.2],  // and rolls and pitches it this much, once it is over the deck
+  deckM: 0.5,
   // In the air.
   airDrag: 0.012,
   alignPerS: 3.2,        // how the rider brings the board level again
@@ -113,6 +122,13 @@ export function waterFlow(speed, z, tune = WAVE_TUNING) {
 
 /** Whether the lip stands out from the wave at `T`, with an edge to go off. */
 const thrown = T => T >= 0 && T < SURF_SHUT_S[1] - 0.5;
+
+const smooth = (lo, hi, v) => { const t = clamp((v - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); };
+
+/** How much of the water at a spot is the rolling white water of a broken wave, 0..1. */
+const frothAt = at => smooth(0.25, 0.75, at.foam) * smooth(SURF_SHUT_S[0], SURF_SHUT_S[1], at.T);
+/** How high the wave stands there, metres: a broken one is a lower heap. */
+const reliefAt = at => at.h * (1 - 0.45 * smooth(SURF_SHUT_S[0], SURF_SHUT_S[1], at.T));
 
 const pt = {};
 /** A point on the wave in its own axes (ahead, along the crest, up), metres. */
@@ -229,24 +245,27 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     over: null,             // the way it goes over the ground, m/s
     flow: null,
     scrub: 0,               // m/s² the board loses ploughing round a sharp bend
+    soft: null,             // the board on its spring, see cushion()
+    carry: 0,               // how much of a hold white water has on it
+    clock: 0,
     // What just happened: { kind: 'leave' | 'land' | 'crash' | 'up', hit }.
     event: null
   };
   const busy = () => s.mode === 'air' || s.mode === 'down';
 
   function reset() {
-    Object.assign(s, { mode: 'off', gap: 0, gapV: 0, last: null, climb: 0, event: null, inside: 0, at: null, flow: null, over: null, drift: 0 });
+    Object.assign(s, { mode: 'off', gap: 0, gapV: 0, last: null, climb: 0, event: null, inside: 0, at: null, flow: null, over: null, drift: 0, soft: null, carry: 0 });
   }
 
   /** Off the water at `v`, turning with `spin`, from where the board is drawn. */
   function leave(v, spin, z, why) {
-    Object.assign(s, { mode: 'air', v: [...v], spin: [...spin], z, t: 0, topM: 0, why, gap: 0, gapV: 0, inside: 0, event: { kind: 'leave' } });
+    Object.assign(s, { mode: 'air', soft: null, carry: 0, v: [...v], spin: [...spin], z, t: 0, topM: 0, why, gap: 0, gapV: 0, inside: 0, event: { kind: 'leave' } });
   }
 
   function crash(why, v, hit = 1) {
     const k = 4 + 4 * hit;
     Object.assign(s, {
-      mode: 'down', t: 0, wetS: 0, why, v: [...v], gap: 0, gapV: 0, inside: 0,
+      mode: 'down', soft: null, carry: 0, t: 0, wetS: 0, why, v: [...v], gap: 0, gapV: 0, inside: 0,
       spin: add(s.spin, [k * (random() - 0.5) * 2, k * (random() - 0.5) * 2, k * (random() - 0.5)], 1),
       event: { kind: 'crash', hit }
     });
@@ -267,6 +286,49 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
   }
 
   /**
+   * The board does not take every shape of the water. `at` is the surface
+   * under it; what comes back is the same with the height and the way it faces
+   * as the board feels them. A high wall is felt as it is.
+   */
+  function cushion(dt, at, foil) {
+    const froth = frothAt(at);
+    const tall = reliefAt(at);
+    if (!s.soft) s.soft = { z: at.z, v: 0, was: at.z, n: at.n, froth: 0, firm: smooth(...tune.firmM, tall) };
+    const c = s.soft;
+    s.clock += dt;
+    c.froth += (froth - c.froth) * (1 - Math.exp(-dt / 0.2));
+    const firm = smooth(...tune.firmM, tall) * (1 - 0.85 * c.froth);
+    c.firm += (firm - c.firm) * (1 - Math.exp(-dt / 0.2));
+    const room = tune.roomM[0] + tune.roomM[1] * foil + tune.roomM[2] * c.froth;
+    const rate = dt > 0 ? clamp((at.z - c.was) / dt, -12, 12) : 0;
+    c.was = at.z;
+    const w = tune.springS;
+    for (let i = 0; i < 2; i++) {
+      const off = at.z - c.z;
+      const past = Math.max(0, Math.abs(off) - room);
+      const stop = Math.min(1, past / 0.25);
+      c.v += (w * w * off - 1.8 * w * c.v + stop * (70 * past * Math.sign(off) + 14 * (rate - c.v))) * dt / 2;
+      c.z += c.v * dt / 2;
+    }
+    const k = c.firm;
+    const near = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+    c.n = unit(near(c.n, at.n, 1 - Math.exp(-dt / tune.tiltS)));
+    let n = unit(near(c.n, at.n, k));
+    // White water higher than the deck has the hull in it, and throws it about.
+    const rock = c.froth * smooth(tune.deckM * foil * 0.8, tune.deckM * foil + 1.1, tall);
+    if (rock > 0) {
+      const t = s.clock;
+      const side = unit(cross(at.f, n));
+      n = unit(add(add(n, side, rock * tune.rockRad[0] * (0.6 * Math.sin(2.3 * t) + 0.4 * Math.sin(3.9 * t + 1.3))),
+        at.f, rock * tune.rockRad[1] * (0.6 * Math.sin(1.9 * t + 0.7) + 0.4 * Math.sin(4.3 * t))));
+    }
+    return {
+      ...at, n, f: unit(add(at.f, n, -dot(at.f, n))), bend: at.bend * k,
+      z: c.z + (at.z - c.z) * k + rock * 0.09 * Math.sin(3.1 * s.clock + 2)
+    };
+  }
+
+  /**
    * One frame on the water, wave or not. `o`: x, y (map px), heading, ms
    * (speed), foil 0..1, ax (the axes the board is drawn in). Gives the new
    * place { x, y } on a wave, or null where the plain sea is under the board.
@@ -282,12 +344,15 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     const p = sea.place;
     const w = p && sea.waves.find(v => v.i === s.wave);
     let at = w && waveSurface(p, w, s.across, s.road, s.back, o.heading, tune);
-    if (!at) { s.mode = 'off'; s.at = null; s.last = null; return null; }
+    if (!at) { Object.assign(s, { mode: 'off', at: null, last: null, soft: null, carry: 0 }); return null; }
 
     // Along the road: the board's own way, less the water running up it.
     let go = o.ms * at.ahead - at.flow;
     // Broken water takes the board with it.
-    if (at.T > 2.6 && Math.abs(at.u) < 1.4 * at.h) go = Math.max(go, 0.9 * at.foam * p.speed - at.flow);
+    // It takes hold bit by bit, and of a foil only what reaches the hull.
+    const held = at.T > 2.6 && Math.abs(at.u) < 1.4 * at.h ? 1 - 0.85 * o.foil * (1 - smooth(tune.deckM, tune.deckM + 1.3, reliefAt(at))) : 0;
+    s.carry += (held - s.carry) * (1 - Math.exp(-dt / tune.carryS));
+    if (s.carry > 0.001) go += Math.max(0, 0.9 * at.foam * p.speed - at.flow - go) * s.carry;
     // A hull slides down a slope that a foil holds on to.
     go += -G * at.down * tune.slipS * (1 - 0.9 * o.foil) * (1 - at.ahead ** 2);
     // Asked for again: there is only one, and the slopes beside it used it.
@@ -314,9 +379,10 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
       // the end within the frame: it goes the whole way all the same.
       const past = at && s.back ? (s.road - at.u) * sea.ppm : 0;
       const out = at ? { x: at.x + p.dx * past, y: at.y + p.dy * past } : null;
-      Object.assign(s, { mode: 'off', at: null, last: null, gap: 0, gapV: 0 });
+      Object.assign(s, { mode: 'off', at: null, last: null, gap: 0, gapV: 0, soft: null, carry: 0 });
       return out;
     }
+    at = cushion(dt, at, o.foil);
     s.at = at;
     // The water runs slower high on the wave, but the board has a weight of its
     // own and does not slow or speed up with it: what changes is how fast it
@@ -330,7 +396,7 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     const most = tune.liftMs2 * Math.min(1, (o.ms / tune.liftAtMs) ** 2) + G * 1.3;
     s.scrub = Math.min(o.ms * 3, Math.max(0, lift - most) * tune.ploughS);
     // Rolling white water pushes a slow board, it does not throw it.
-    const heap = at.T > SURF_SHUT_S[0] + 0.3 && o.ms < 8;
+    const heap = at.T > SURF_SHUT_S[0] + 0.3 && (o.ms < 8 || s.soft.froth > 0.3);
     const pull = heap ? -G : -(lift + tune.holdMs2);
     if (heap && s.gap === Infinity) s.gap = 0;
     if (s.gap < Infinity) {
@@ -470,7 +536,8 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
       }
     }
     const v = add(s.v, water, -1);
-    const hit = Math.max(0, -dot(v, n));
+    // Foam is a softer landing than water.
+    const hit = Math.max(0, -dot(v, n)) * (on && s.at ? 1 - 0.4 * frothAt(s.at) : 1);
     const flat = add(v, n, dot(v, n) * -1);
     const ms = Math.hypot(...flat);
     const tilt = Math.acos(clamp(dot(s.ax.u, n), -1, 1)) / RAD;

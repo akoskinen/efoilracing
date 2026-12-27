@@ -11,6 +11,8 @@
 
 import { AIR_GLSL } from './chaseAir.js';
 import { GROUND_FRAG, WALL_FRAG, loadTown } from './chaseTown.js';
+import { SHORE_MAP_GLSL } from './chaseWater.js';
+import { SWASH_GLSL } from './shoreBreak.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const RETRY_MS = 60000;
@@ -197,13 +199,13 @@ export function createLand(gl, link) {
 
   return {
     /** Draws the land of `venue.scape` and leaves its depth. True when there is any. */
-    draw(venue, camera, air, view, unit) {
+    draw(venue, camera, air, view, unit, beach) {
       const s = venue && venue.scape;
       if (!s || !s.town || !(venue.amount > 0)) return false;
       if (wanted !== s.town && performance.now() > retryAt) load(s.town, s.turbines);
       if (!held || held.id !== s.town) return false;
       programs = programs || {
-        ground: link(LAND_VERT, DERIVATIVES + '#define CLIFF\n' + alphaOut(GROUND_FRAG)),
+        ground: link(LAND_VERT, DERIVATIVES + '#define CLIFF\n' + alphaOut(GROUND_FRAG).replace('void main() {', `${SHORE_MAP_GLSL}\n${SWASH_GLSL}\nvoid main() {`)),
         walls: link(HOUSE_VERT, DERIVATIVES + alphaOut(WALL_FRAG)),
         mills: link(TURBINE_VERT, TURBINE_FRAG)
       };
@@ -251,6 +253,7 @@ export function createLand(gl, link) {
       gl.drawElements(gl.TRIANGLES, held.wallCount, gl.UNSIGNED_INT, 0);
       for (const a of on.splice(0)) gl.disableVertexAttribArray(a);
       const loc = use(programs.ground);
+      beach(programs.ground);
       const g = held.nearGrid;
       gl.uniform4f(loc('u_nearAt'), g.x, g.y, g.cell * g.n, g.cell * g.n);
       for (const [name, tex, k] of [['u_near', held.near, 0], ['u_far', held.far, 1]]) {

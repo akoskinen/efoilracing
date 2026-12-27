@@ -14,6 +14,7 @@ const SURF_LEVEL = 0.5;
 // The wind recording is quiet, so it plays above its own level.
 export const WIND_LEVEL = 1.9;
 const MUTE_KEY = 'efoil_sound';
+const CHOICE_KEY = 'efoil_music';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
@@ -489,6 +490,29 @@ let muted = false;
 try { muted = localStorage.getItem(MUTE_KEY) === 'off'; } catch (_) { /* private mode */ }
 const muteListeners = new Set();
 
+/**
+ * What M steps through (Antti, 26 December 2026). The water, wind and motor
+ * play in all of them. Silencing everything is left to the sound dialog's skip.
+ */
+export const SOUND_CHOICES = [
+  { id: 'all', name: 'Music & commentary', music: true, voice: true },
+  { id: 'voice', name: 'Music off', music: false, voice: true },
+  { id: 'music', name: 'Commentary off', music: true, voice: false },
+  { id: 'none', name: 'Music & commentary off', music: false, voice: false }
+];
+let choice = SOUND_CHOICES[0];
+try { choice = SOUND_CHOICES.find(c => c.id === localStorage.getItem(CHOICE_KEY)) || choice; } catch (_) { /* private mode */ }
+export const soundChoice = () => choice;
+
+/** One step on. From all sound off, the first press brings it back as it was. */
+export function nextSoundChoice() {
+  if (!muted) {
+    choice = SOUND_CHOICES[(SOUND_CHOICES.indexOf(choice) + 1) % SOUND_CHOICES.length];
+    try { localStorage.setItem(CHOICE_KEY, choice.id); } catch (_) { /* private mode */ }
+  }
+  setSoundMuted(false);
+}
+
 export function isSoundMuted() {
   return muted;
 }
@@ -516,9 +540,27 @@ export function audioContext() {
   return ac;
 }
 
+// Everything the ride sounds like goes through here. Under water the highs are
+// gone: only a dull rumble and the hum of the motor are left.
+const UNDER_HZ = [20000, 420];
+let bus = null;
+function rideOut() {
+  if (!bus) {
+    bus = ac.createBiquadFilter();
+    bus.type = 'lowpass';
+    bus.frequency.value = UNDER_HZ[0];
+    bus.Q.value = 0.4;
+    bus.connect(ac.destination);
+  }
+  return bus;
+}
+
+/** Where the filter stands with the eye this much under water, 0..1. */
+export const underHz = under => UNDER_HZ[0] * (UNDER_HZ[1] / UNDER_HZ[0]) ** Math.max(0, Math.min(1, under));
+
 export function prepareAmbience(report) {
   if (!preparing) {
-    preparing = createWaterSound(ac, ac.destination, report).then(sound => {
+    preparing = createWaterSound(ac, rideOut(), report).then(sound => {
       water?.stop();
       water = sound;
     }).finally(() => { preparing = null; });
@@ -566,8 +608,9 @@ export function stepRideSound(dt, ride) {
   // Only the startup check should call resume() before permission is granted.
   if (!hasRun) return mix;
   const on = ride && !muted;
+  if (bus) bus.frequency.setTargetAtTime(underHz(ride?.under || 0), ac.currentTime, 0.05);
   water?.setMix(on ? mix : silent);
-  if (on && ride.motor && !hum) hum = createMotorSound(ac, ac.destination);
+  if (on && ride.motor && !hum) hum = createMotorSound(ac, rideOut());
   hum?.play(on && ride.motor ? motorVoice(motor, { wind: mix.wind, distanceM: ride.distanceM }) : { hz: motorVoice(motor).hz, level: 0 });
   quietFor = on ? 0 : quietFor + dt;
   if (quietFor > 2 && !preparing) {

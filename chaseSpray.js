@@ -73,9 +73,11 @@ export function mastSheetOffset(sideM, upM, u) {
   return { lateral: sideM * t, up: upM * t };
 }
 
-function makeCloud() {
+/** A sheet of spray. `share` of the usual drops, for a board among many. */
+export function createSpray(share = 1) {
   return {
     count: 0,
+    share,
     x: new Float32Array(SPRAY_MAX),
     y: new Float32Array(SPRAY_MAX),
     z: new Float32Array(SPRAY_MAX),
@@ -112,8 +114,8 @@ function makeCloud() {
 }
 
 // The rider's sheet, and a second one for the magenta ghost.
-export const spray = makeCloud();
-export const ghostSpray = makeCloud();
+export const spray = createSpray();
+export const ghostSpray = createSpray();
 
 // Start droplet `i` some way back in this frame, where the board was then.
 // Born all at once at the board, a frame's drops fly as one puff, and at speed
@@ -294,7 +296,7 @@ export function sprayFade(age, life, mast) {
  * out of the water `n`; `up`, the way up the face; `bend`, how it curves (1/m);
  * `flowMs`, the water's own speed over the ground; `x, y` the board.
  */
-function stepCloud(cloud, dt, src) {
+export function stepCloud(cloud, dt, src) {
   const step = Math.max(0, Number(dt) || 0);
   // A paused replay passes no time, so the droplets hang where they are.
   cloud.frozen = !(step > 0);
@@ -361,7 +363,7 @@ function stepCloud(cloud, dt, src) {
   const rail = src.rail;
   if (rail && rail.gain > 0 && rail.spanM > 0) {
     const gain = rail.gain;
-    cloud.railCarry = emit(cloud, cloud.railCarry + speedUp * foil * 2600 * gain * step, frame, {
+    cloud.railCarry = emit(cloud, cloud.railCarry + speedUp * foil * 2600 * gain * cloud.share * step, frame, {
       x: rail.x, y: rail.y,
       from: -rail.spanM / 2, span: rail.spanM,
       leftOdds: rail.side > 0 ? 0.14 : 0.86,
@@ -373,11 +375,11 @@ function stepCloud(cloud, dt, src) {
   }
   const slap = src.splash;
   cloud.slapCarry = slap && slap.strength > 0
-    ? emitSplash(cloud, cloud.slapCarry + SPLASH_DROPS_PER_S * slap.strength * density * step, frame, slap)
+    ? emitSplash(cloud, cloud.slapCarry + SPLASH_DROPS_PER_S * slap.strength * density * cloud.share * step, frame, slap)
     : 0;
   const mast = src.mast;
   if (mast && mast.upM > 0.02) {
-    cloud.carry = emitMast(cloud, cloud.carry + mastDrops(v) * density * foil * step, frame, {
+    cloud.carry = emitMast(cloud, cloud.carry + mastDrops(v) * density * cloud.share * foil * step, frame, {
       x: src.x, y: src.y,
       sideM: mast.sideM || 0,
       upM: mast.upM,
@@ -385,7 +387,7 @@ function stepCloud(cloud, dt, src) {
       aftM: mast.aftM || 0
     });
   } else {
-    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * SUNK_DROPS_PER_S * step, frame, {
+    cloud.carry = emit(cloud, cloud.carry + speedUp * foil * SUNK_DROPS_PER_S * cloud.share * step, frame, {
       x: src.x, y: src.y,
       from: -src.chordM, span: src.chordM * 1.4,
       leftOdds: 0.5 + Math.sin(lean) * 0.35,
@@ -396,7 +398,7 @@ function stepCloud(cloud, dt, src) {
   // from the board.
   const tip = src.tip;
   if (tip && tip.strength > 0) {
-    cloud.tipCarry = emit(cloud, cloud.tipCarry + speedUp * foil * Math.min(1, tip.strength) * 1400 * step, frame, {
+    cloud.tipCarry = emit(cloud, cloud.tipCarry + speedUp * foil * Math.min(1, tip.strength) * 1400 * cloud.share * step, frame, {
       x: tip.x, y: tip.y,
       from: -0.025, span: 0.04,
       leftOdds: tip.side < 0 ? 0.88 : 0.12,
@@ -433,10 +435,10 @@ export function stepGhostSpray(dt, src) {
  * How deep an eye is in the flying water, 0 to 1: near 1 right in the plume,
  * 0 from HEAR_M away. x and y in world pixels, `z` in metres.
  */
-export function sprayAround(x, y, z) {
+export function sprayAround(x, y, z, clouds = [spray, ghostSpray]) {
   let sum = 0;
   const far = HEAR_M * HEAR_M;
-  for (const cloud of [spray, ghostSpray]) {
+  for (const cloud of clouds) {
     const { ppm, bounds: b } = cloud;
     if (!b || cloud.frozen) continue;
     const reach = HEAR_M * ppm;
@@ -453,7 +455,7 @@ export function sprayAround(x, y, z) {
   return 1 - Math.exp(-sum * 4 / (600 * density));
 }
 
-function clearCloud(cloud) {
+export function clearCloud(cloud) {
   cloud.count = 0;
   cloud.bounds = null;
   cloud.level = null;

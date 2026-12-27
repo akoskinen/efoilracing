@@ -259,6 +259,11 @@ export function waterMask(tiles, win, stepM) {
       else for (const line of parts) strokeLine(grid, n, line, Math.max(0.5, PIER_HALF_M / win.cellM), 0);
     }
   }
+  return distances(grid, win, stepM);
+}
+
+function distances(grid, win, stepM) {
+  const { n } = win;
   const toLand = squaredDistance(grid, n, 0);
   const toWater = squaredDistance(grid, n, 1);
   const out = new Uint8Array(n * n);
@@ -267,6 +272,23 @@ export function waterMask(tiles, win, stepM) {
     out[i] = Math.max(0, Math.min(255, Math.round(128 + m / stepM)));
   }
   return out;
+}
+
+/**
+ * A mask with its shore moved: `wetAt(lat, lng)` says true, false, or null where
+ * it does not know and the mask stays as it is.
+ */
+export function reshore(bytes, win, stepM, wetAt) {
+  const { n } = win;
+  const grid = new Uint8Array(n * n);
+  for (let y = 0; y < n; y++) {
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (win.y + (y + 0.5) / n * win.size)))) * 180 / Math.PI;
+    for (let x = 0; x < n; x++) {
+      const wet = wetAt(lat, (win.x + (x + 0.5) / n * win.size) * 360 - 180);
+      grid[y * n + x] = (wet ?? bytes[y * n + x] >= 128) ? 1 : 0;
+    }
+  }
+  return distances(grid, win, stepM);
 }
 
 /** Metres from the shore at a lat/lng, or null outside the window. */

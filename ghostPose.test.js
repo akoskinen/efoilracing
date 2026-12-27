@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferGhostPose, leanForYawRate, limitRate } from './ghostPose.js';
+import { inferGhostPose, leanForYawRate, limitRate, pathHeading } from './ghostPose.js';
 
 // A toy turn model: yaw rate grows with lean and a little with speed.
 const yawRateAt = (kmh, lean) => (Math.abs(lean) * Math.PI / 180) * (0.6 + kmh / 100);
@@ -85,4 +85,13 @@ test('the lean changes no faster than a rider rolls, centred on the change', () 
   assert.equal(out[out.length - 1], 60);
   assert.ok(out[9] > 0, 'starts rolling before the turn');
   assert.ok(out[10] < 60, 'still rolling after it');
+});
+
+test('the way a lap goes at its ends comes from its path, not its stored heading', () => {
+  const frames = Array.from({ length: 200 }, (_, i) => ({ time: i / 60, x: i * 0.2, y: i * 0.2, heading: 2.5 }));
+  for (const i of [0, 100, 199]) assert.ok(Math.abs(pathHeading(frames, i) - Math.PI / 4) < 1e-9);
+  // Stopped on the line: the last stretch it rode still says it.
+  const stopped = [...frames, ...Array.from({ length: 60 }, (_, i) => ({ ...frames[199], time: 4 + i / 60 }))];
+  assert.ok(Math.abs(pathHeading(stopped, stopped.length - 1) - Math.PI / 4) < 1e-9);
+  assert.equal(pathHeading([frames[0], frames[0]], 0), null);
 });

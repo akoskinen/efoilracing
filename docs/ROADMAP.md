@@ -37,7 +37,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `engine.js` | Physics, the Z camera cycle, the globe session (`atlas`), gamepad, wakes, when spray is drawn |
 | `globe.js` | The unit-sphere earth, drag, coast, zoom-about-cursor, which satellite tiles to ask for |
 | `chaseCam.js` | Chase camera distances and the first-person pose |
-| `chaseBoard3d.js` | The Lift X mesh. The file header records the 2× scale |
+| `chaseBoard3d.js` | The Lift5 Laird 5'2 mesh. The file header records the 2× scale |
 | `chaseSpray.js` | Mast, rail, and wing-tip spray, and the rings droplets leave on the water |
 | `chaseWaves.js` | The water the board pushes around: a GPU wave simulation that follows the board, and the shading `chaseGround.js` lights the water with |
 | `surf.js`, `surf-spots.json` | Breaking waves with a tube: the shape, the drawing, the sets, and where they are |
@@ -53,6 +53,11 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
+| `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
+| `propeller.js` | The propeller: revs, folding and blur |
+| `foilSetup.js` | The wings and propellers to choose from, what each does to the ride, and the "How it rides" bars |
+| `foilShapes.js` | The wings' and the fixed propeller's shapes, built from measured outlines |
+| `bubbles.js` | The air the wing tips and the mast drag down, seen from under water |
 | `waveRide.js` | The rider's board on a breaking wave: the wall and ceiling, the air, landings, wipeouts, and the pumped jump |
 | `rideHeight.js` | Ride height on the foil: seeded wobble, throttle-change spring, rail floor, speed by height, breach and touchdown |
 | `countries.js` | Country codes, flags and names for the Representing column |
@@ -60,7 +65,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `soundCheck.js` | Silent startup checks and the sound permission dialog. A saved mute skips the checks until unmute. |
 | `chaseTrail.js` | The long V wake behind a flying board, ghost or replay |
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
-| `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M mutes all sound |
+| `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M steps through music and commentary on and off |
 | `realLaps.js` | Real laps from the eFoil Racing app: finding the course, fetching, cleaning the GPS |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
@@ -156,7 +161,7 @@ The courses everyone sees on the World Map are a track library on the track boar
 - **Token:** publishing needs the board's `WRITE_TOKEN`. The first publish asks for it and keeps it in `localStorage` `efoil_cloud_token`, the same key the leaderboard edit uses. A rejected token is forgotten, so the next try asks again.
 - **On the board:** each course is its own row under its id (`PUT /tracks/:id`), because the worker takes at most 500 KB a request and the whole library is about 1.5 MB. The row `_library` holds the list of ids and is written last, so a half-finished upload never changes what riders load, and a course left out of the new file drops off the map. The worker did not change.
 - **Loading:** `loadGlobalTrackLibrary` in `trackSchema.js` asks the board for `_library` and its courses (at most 5 s), and uses the bundled `efoil-tracks-2026.json` when the board has no library or cannot be reached. Until the first publish, every page gets a 404 for `_library` in the console; that is expected. Saved tracks on a device still sit on top of the shared ones, as before.
-- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open Custom boards and Cmd-F does not go full screen.
+- Cmd and Ctrl key presses no longer reach the game keys, so Cmd-C does not open the board setup and Cmd-F does not go full screen.
 
 ## One leaderboard per layout (13 December 2026, waiting for Antti's check)
 
@@ -187,9 +192,19 @@ Antti's words: the race should be the focus, and the UI as minimal as possible. 
 - **Beside the lap time:** your best lap this session on the left, and on the right the ghost's name with its lap time, or during a lap how far behind (yellow, +) or ahead (green, −) you are (`updateMeterSides`).
 - **Top right:** every link, in the same blue monospace: C, N, T, F, then P Show Path · V Camera · Z next stop, then Design a track · Edit track. **Z** is a link now (`#zoomBtn`, `updateZoomButton`); the faint "Z · race zoom" text under the Pegasus is gone. The name of the stop you reach still flashes there for a moment after a press.
 - **Top left:** "vs Handle 58.91 · #1 Martinchel", then **G Next lap: Handle ▾**. G or a tap opens the choice: a pinned ghost (leaderboard lap or loaded file), each racing line with a ghost, My latest lap, My best lap, then Load file… · Export. `ghostFollow` is `latest`, `best` or `pinned`; `keepCurrentGhost` is still the flag the rest of the code reads and is true exactly when a ghost is pinned. My best lap is this session's fastest clean lap on the course (`bestLapGhostMap`); it is not saved. The leaderboard's Race passes `sourceNote` ("#1 · Martinchel") for the line under the name. Pad d-pad down steps through the same choices.
-- **Replay:** **R** replays your own latest lap whenever there is one, whichever ghost you race; with no lap of yours yet it replays the ghost. The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends. This is the fix for Antti's report that R replayed the leaderboard ghost he had raced instead of his own lap. While watching, a small blinking red dot at the bottom left says "Replay · your lap · R to ride"; tapping it ends the replay.
+- **Replay:** **R** opens a small menu, see "Milestone: the group replay". The race ghost is held aside (`replayHeldGhost`) and comes back when the replay ends.
 - **Scrubber:** a thin line with a play glyph under the Pegasus, only while a ghost is loaded and the menu shows.
 - **Your laps:** a DOM list under the ghost group (`renderLapList`), lap number and time only, older laps fading, scrollable. A tap opens one lap's distance, top, min and average speed. It keeps the last 30 laps of the course (`MAX_LAPS_KEPT`), numbered from the first. The canvas lap telemetry is gone.
+
+### Smooth playback (26 December 2026)
+
+Antti saw the replay jerk, and the camera with it. A saved lap is about 200 points. Played straight from them, the board changed speed by up to 0.5 m/s at the points, and by 14 m/s at the hole that `sampleGhostFrames` left before the finish.
+
+- `lapPath.js` prepares a lap once, when it is first played: it fills holes, evens out the time of each point by the distance and the lap's own speed (within about a second, the start and the finish stay), and lays a cubic spline through all of it. Lean, height and pitch run between the points without going past them.
+- On a recorded test lap the biggest change of speed between two frames is now 0.05 m/s. The board is at most about 0.5 m from the raw points, right after a hang, since the hang is spread out.
+- Saved laps are spread evenly up to the finish now, one point each 0.3 s at least, up to 400.
+- After a frame of more than 0.1 s the replay's clock waits, as the camera does, and `updateFollowCamera` takes a slow frame in the usual small steps. A 0.2 s hang used to shift the board 87 cm in front of the camera, now 1.5 cm.
+- Under water every board has its own trail, also when the board itself is behind the eye or too far off to see. With 20 riders the boards take about twice as long to draw as before (6.5 ms on Antti's Mac, still 60 fps); not measured on the iPhone.
 
 ## Milestone: wave simulation (14 December 2026, waiting for Antti's check in Safari)
 
@@ -251,11 +266,21 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 
+**Since 26 December 2026 the lens is wide all the time.** Antti liked it as it was at top speed and wanted the feeling of speed from the start.
+
+- `CHASE_LENS`: 0.72 of the usual lens in chase, at every speed. `wantLens` in `engine.js` closes it only for race zoom, the overviews and the way up to the globe.
+- The start on a desktop was seen from 80 m up and 90 m behind, closing in until 45 km/h, which was the other half of the slow start. `CHASE_DEFAULTS` starts at 10 m and 19 m now, and stands closer still with the wide lens (about 6 and 12). A V camera saved with the old far view follows (`CHASE_FAR`). The phone and the surf spots had their own low start already.
+- At 25 km/h the water crosses the lower part of the picture more than five times as fast as before.
+- The flight along the racing line before a ride stays higher (`CHASE_TOUR`), or the course would rush by.
+
+What follows is how it was for the two days before.
+
 The sense of speed was muted at high speed. Two reasons: the lens was fixed, and the follow lag lets the camera fall back with speed, from 15 m behind the board to 24 m at 60 km/h, which slows the water in the picture again.
 
 - **The lens.** `speedLens(kmh)` goes from 0 at 35 km/h to 1 at 60, easing in and out, and follows about 0.6 s behind (`LENS_TAU`). `lensAt` turns it into a focal length: 0.78 of the usual one when fully open, 58° to 71° from top to bottom on a desktop. The longer side of the screen never sees more than 106°, past which things stretch at the edges, so a phone held sideways opens less.
 - **The camera moves in** as it opens (`dolly`, `wide` in `chaseFraming`), along its line to the board, so the board keeps its size and its place. The closer the camera already is, the less it moves; a first-person eye stays put.
 - **Measured** (how fast the still water moves across the lower part of the picture, against the fixed lens): 12% faster at 45 km/h, 29% at 52 and 43% at 60 on a desktop, 28% at 60 on a phone upright, 11% sideways. The board is the same size to a few percent.
+- **Fitted to today's speeds** (26 December 2026). Antti found the ride slow again. The numbers above were for the pro boards, 52 to 59.5 km/h; the standard setup tops out at 48, where the lens was 52% open. Now it goes from 28 to 48 km/h, to 0.72 of the usual one (75° top to bottom on a desktop), and the camera moves in a little more (`dolly` 1.5). At 48 km/h with the pad's camera, 20 m behind and 5 up, the water crosses the lower part of the picture 54% faster than the day before, as fast as it did at 59.5. The board looks about 10% bigger.
 - It follows the speed over the ground, so it opens on a wave too, and a replay uses the replay's speed. A flight up to the globe closes it on the way.
 - `?lens=0` keeps the fixed lens and `?lens=2` opens it twice as far.
 
@@ -379,6 +404,67 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: under water (25 December 2026, waiting for Antti's check)
+
+Antti's brief: white water hit the board like something hard, a tiny ripple jolted it, and the camera fought to stay above the water in the tube. He sent photos of foils from below as the target.
+
+**Soft water** (`cushion` in `waveRide.js`)
+
+- The board sits on a damped spring over the exact wave. How much of the exact wave it feels goes by the wave's height: none at 0.5 m, all at 2.4 m (`firmM`). How far the spring gives is `roomM`. Before, a wave under a metre threw a board at 35 km/h into the air and crashed it.
+- Broken white water counts as 85% soft at any height. It takes hold of the board over `carryS`, and of a board on its foil only by what is higher than the deck. A hull in it rolls and pitches (`rockRad`). It throws no board into the air, and landing in it is softer.
+- Off in a timed lap, like the rest of `waveRide.js`.
+
+**The camera** (`stepDive`, `eyeWater` in `engine.js`, `surfDepth` in `surf.js`)
+
+- `surfDepth` says how far any point is inside a wave's section, the tube counting as air. Left alone on a wave the eye keeps 0.35 m to one side of the surface, changes sides only when the place it wants to be is well past it, and then stays at least 0.9 s, so it cannot flicker.
+- It may go in on a breaking wave, or when the player takes the chase camera down past its lowest height (`padChase.sinkM`, to 3 m over a reef and 5 m elsewhere). Steered down there it is free: no push off the surface, and the same pace all the way through it (`climbTo` in `chaseCam.js`). Before, the height went by e-folds, so it crawled toward the water and then stuck (Antti, 25 December 2026). While a wave only passes a waiting rider the eye is still lifted over it.
+- Under water the eye may look over the horizon, up at the board. `makeCamera` takes the eye's own place (`eye`) for that.
+
+**The picture** (`underwater.js`)
+
+- One pass over the screen: the surface from below, bent by Snell's law into a round window with the sky in it, a mirror outside it, the reef, and beams of sun. Then the breaking wave, the same mesh as from above with another look (`underSurfFrag`). Then specks in the water.
+- While the lens is within 0.34 m of the surface both pictures are drawn and each pixel takes its own side, so there is a waterline.
+- The board is drawn three ways: what is in the water, its mirror image, and what is in the air bent through the surface. At most 1.1 million pixels, for the phone.
+- The mirror image is only a short smudge where the mast comes through. A full one is right by the physics, but it looked like a second foil (Antti, 25 December 2026). The part in the air is half clear, so its depth is drawn first, or the deck shows through the hull.
+- The light between the eye and anything comes from `lightIn`, for the water and the wave alike. Each had its own before, and where the wave ended the two met in a hard line.
+- The beams all run along the bent sun (`SUN_UNDER`), looked up on three rounds about the eye along that way (`beamsIn`), so each is one straight line down from the surface that spreads from where the sun stands. They come from sines, not a texture or a dither: both showed as a weave on the iPhone. A fast eye would make them flash by, so their pattern passes at 1.4 m/s at most (`beamStep`).
+- From inside, the wave's foam and slopes run into each other over a few rows (`SURF_UNDER_VERT` in `surf.js`), so its folds have no sharp edges. The view from above uses `SURF_VERT` as it was.
+- Specks hang in two boxes round the eye, 9 m and 30 m, each at its own place in the world, so near ones pass quickly and far ones slowly. Under white water a cloud of bubbles is driven down and rises behind the wave (`RISE_VERT`), a third as many on touch.
+- What stands in the air over the board's waterline shivers less than the waves would have it, so one can make out the board (Antti).
+- The shaders are built a moment after a place opens (`warmUnder`), not on the first dive.
+- The place's water colour carries over (`tintLift`).
+
+**Bubbles** (`bubbles.js`) keep only the way each source went. A bubble's place is worked out from its number, so a trail is already there when the camera dives. More speed, more lean and a tip near the surface draw more air.
+
+**Trails that dissolve, and the churn under the lip** (25 December 2026, Antti: the trails "end too soon and abruptly")
+
+- They were cut by the far plane of the board's picture. It is 160 m under water now (`TRAIL_SEEN_M`).
+- A trail lasts 13 s (`TRAIL_S`). `stray` is how far three sizes of eddy have carried a place, from tables, growing with age; neighbours go nearly the same way, so the string bends and does not fall apart. `torn` opens holes in it. `veils` are soft ribbons along the same path, so the bends show from afar. About 1.9 ms a frame, half of that on touch (`createBubbles(0.55)`).
+- `PLUME_VERT` is the air the lip drives down: puffs and fine bubbles in a box round the eye, 9000 of them, a third on touch. Everything comes from how long ago the lip landed there, so nothing is stored. It goes down in jets, swirls wider with time, and the puffs fade before the fine bubbles. Sizes go by the wave's full height.
+
+## Milestone: the shorebreak (25 December 2026, waiting for Antti's check)
+
+- `SWASH_GLSL` in `shoreBreak.js` is one function for three grounds: the water (`waterFace`), a beach that is only a photo (`beachPhoto`) and the scanned land (`chaseTown.js`, `CLIFF`). All three go by the water map's distance from the shore, so a sheet has no seam. It keeps four sheets at a time (`SHORE_WAVES`).
+- A sheet's front is a throw up a slope: in at the wave's pace, stop, back (`frontAt`). How far goes by the wave (`runUp`). The foam moves with the water, up with the front and back with the drain, less further out, which draws it into strings.
+- `leftFoam` is the foam behind a passed wave: thick close behind, then lace, gone after some 16 s. The wave's own mesh gives its foam over to it behind the crest.
+- A map's shoreline can be far from the beach. At Nazaré a strip of photo with another day's surf showed between the two. `reshore` in `waterMask.js` moves the shore of the baked maps to the scan's.
+- The short raised bank of the photo (`liftGroundQuads`) is off where the scanned land is drawn in the ground's own picture.
+
+**The foil and its propeller** (25 December 2026)
+
+- The board is Antti's own, the Lift5 Laird 5'2 (25 December 2026): 1.575 m long, 59 cm wide, the mast 40 cm from the tail. `tools/lairdShape.mjs` has its outline, thickness, hull panels and pad, measured in Antti's straight-on product picture, and `tools/lairdArt.mjs` makes its skin from the same picture with the painted light taken out. Only the foil is left of the scanned Lift X. The game draws the model's +X to starboard, which mirrors a glTF, so the scan's logos read backwards until `fixFoil.mjs` turned it over. Keep new parts in that sense: +X is starboard.
+- New laps are saved as ridden on a "Lift5 Laird 5'2" (`SIM_BOARD`). Older laps keep "Lift X".
+- `tools/fixFoil.mjs` makes `assets/board/efoil.glb` from the scan (the file in commit `774b00b`; the top of the script has the commands). The scan's own wings were too small and are cut off since 26 December 2026 (see "the board setup"). The scan's rough propeller and motor end go, and new ones are built, as the parts `hub`, `bladeA` and `bladeB`.
+- The shape comes from two product pictures Antti sent (open and folded, 25 December 2026), compared from the same camera angle: wide oval blades, 12 cm across, in a fork behind a bullet-shaped hub, folding back against each other. The twist in the pictures says it turns counterclockwise seen from behind. The measures are in `propeller.js` (`PROP`, `CHORD`, `bladeSet`), and both the script and the blur use them.
+- The revs come from the motor model of the hum, 5000 a minute flat out: 17 cm of way per turn at 50 km/h, with blades set for 17.5. Without power the blades fold and stop. A ghost's power is guessed from its speed.
+- All copies of the board share the parts' matrices (`setProp` in `chaseBoard3d.js`). Past about 340 rpm the blades give way to a disc: how much of a 1/120 s shutter time a blade covers each spot (`bladeCover`).
+- In `bubbles.js` each blade tip leaves a string that winds like a screw thread and breaks up into the rough water behind it, from about a quarter of full revs. 4,250 bubbles in all, 1 ms a frame on the Mac.
+- The wing tips' trails start at the tips themselves now, not beside the mast.
+
+**Sound**: everything of the ride goes through one low-pass filter that closes to 420 Hz under water (`underHz`).
+
+Checked in headless Chrome: 60 fps on the Mac at Peniche, Menton and Munich, above and below. Not checked: Safari, the iPhone's frame rate, a real pad, the sound by ear.
+
 ## Milestone: open-sea swell (step 1, 23 December 2026)
 
 Branch `cursor/swell`. Antti asked for swell where the coast opens to the sea, none behind Menton's breakwaters, easier downhill and harder uphill, and later breaking waves to ride with the motor off. This is the rolling swell. Breaking waves are step 2 and wait for his 60 fps check on the iPhone.
@@ -402,6 +488,7 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **The V.** `chaseTrail.js` keeps the ridden line for `TRAIL_LIFE_S` (26 s), one point about every 0.7 to 1.2 m. The GPU moves two crests out from it at `TRAIL_SPREAD_MS` (0.5 m/s, narrower than the sim's 1.5 m/s waves) and shades them by slope with the sky and the sun, minus what flat water shows, so there is no colour of its own. A crest thinner than the screen can show is drawn wider and fainter. On the water the hull starts it wider and higher. The rail lays a second V while it touches.
 - The mast's 2D hairline is only drawn when the wave sim is not running.
 - **Buoys.** Each turn buoy draws a second, mirrored copy in the same render, bent by `plainRipples` and fading out 1.7 m down; stronger from a low camera (`REFLECT_LOW`, `REFLECT_HIGH`).
+- **Motor, grain** (26 December 2026). Antti found the pure tone a little too whiny and asked for a slight, subtle mechanical roughness. The octave above went from 0.45 to 0.26, the one below from 0.14 to 0.24, slow noise makes the tone uneven by about 5% (`grain`), and a low rumble follows it and swells a little with each turn of the shaft (`whirr`), at the same loudness as before. The first try had the whirr above the tone, around 1,400 Hz, and sounded like paper to him. It lies under the tone now, near 330 Hz flat out, about 25 dB quieter than it, and nearly nothing is left above. Antti chose this one, the faintest of three (26 December 2026).
 - **Motor.** `createMotor` is torque against propeller load: a pinned trigger from rest reaches about 70% revs in the first second or so, and the rest comes only with boat speed. Revs jump in a breach (`wet` 0.12). `motorVoice` gives 130 to 820 Hz and a loudness that follows how hard the motor works, ducked by the wind. It is a close-up sound: full within 4 m of the camera, barely there at 12 m, gone at 40 m (`distanceM`). The tone is pure sines: the note, a little an octave down, and an octave up (`whistle`) that comes in with the revs. The first version, lower and with stacked overtones and a detuned twin, sounded like a drill to Antti; the real one is smoother, nearly a whistle. A replay has no trigger, so `replayMotor` in `engine.js` works one out from its speed. Weighted for the ear against the real recordings: a little over the water at take-off, below the wind at 55 km/h.
 - **Rail splash.** While the low rail is in the water (`railSprayGain`), `createSplash` (`RAIL_SPLASH`) in `waterSound.js` plays the hull recording from two random places at once, near its own rate up to 20 km/h and faster and brighter up to 45 (`splashPace`), louder with speed and lean, with a harder first touch. About as loud as the water at take-off. It is a recording because every synthesised splash was rejected.
 - **Mast plume.** Cutting the droplets with the rings left the spray too light. Antti sent a photo of Kai at full speed: thousands of very fine drops, narrow at the water, a haze by the mast, hanging for metres behind. `mastDrops` gives up to 8,000 a second (half on touch devices, `setSprayDensity`), few below 25 km/h, 10% of them haze (`HAZE`). It lives in the air only. Drops are born spread over the frame's ride (`backdate`), and the wakes step after the board moves, so the plume starts at the mast and does not break into puffs. Only the drops in the air are sent to the GPU.
@@ -413,6 +500,64 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **One clock a frame.** Replays jumped back and forth: the camera and the board each asked `performance.now()` for the playback time, milliseconds apart and by a different amount each frame, and laps were recorded on that same uneven clock. `rideNowMs()` is the frame's own timestamp. Lap times, recording, the ghost and the replay all read it; do not use `performance.now()` for any of them. Saved ghost times keep three decimals (10 ms is 13 cm at 48 km/h).
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
+
+## Milestone: the group replay (26 December 2026, waiting for Antti's check)
+
+Antti's idea: people submit laps for the day, and all of them are replayed as if they had been on the water together.
+
+- `replayCast.js` holds the rules (tested), `engine.js` the drawing. `startReplay(ghosts, { count })` takes any laps. `cast` is the list of mates, `currentGhost` the one with the camera. Each mate has its own spray cloud, trail, propeller and splash.
+- All start at the line at the same moment. With `count` the clock starts at -3 s and `ghostWorldAt` runs each board in, straight, at the speed it crosses the line with. Past the finish a board glides on, settles and fades (`pastFinish`), and the camera goes to one still riding (`castWatched`).
+- Far boards throw no spray, and only the nearest six show a name. 20 boards ran at 60 fps in Chrome on the Mac.
+- Picking is in `highscores.js` (`pickKey`, `watchPadForPicking`). With nothing picked, Return replays the line it is on. Real laps are asked for afresh each time, never stored.
+- A button still held as a dialog closes does not count as a press in the ride (`padHeldOver`).
+- Starting a replay ends the tour along the racing line, which would keep the camera.
+
+**Buoys from under water.** The hull below the waterline is a real mesh with the water's own fog. The surface looks up what stands above it: `buoyViews` in `chaseBuoys3d.js` draws the four nearest from the side, again only when they turn against the eye, and `buoyAt` in `UNDER_FRAG` meets each bent ray with a face that leans in to the tip. The mirror outside Snell's window shows the hull the same way. With the lens half in, the canvas is clipped along the waterline (`clipLens`), and both halves are drawn. Seen within 45 m.
+
+## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
+
+Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.
+
+Done: the three colours, and the full-screen view they are chosen in.
+
+- `tools/lairdArt.mjs picture.bmp art.bmp blue|white|hex` makes a skin from Lift's straight-on product picture. All three pictures have the same layout. Blue Java is inside `efoil.glb`, the others are `assets/board/laird-white.jpg` and `laird-hex.jpg`, loaded when first chosen. Hex Black's weave is drawn, 2.6 cm wide.
+- `setBoardSkin` in `chaseBoard3d.js` changes the rider's board, its reflection and the parts seen under water. The ghost keeps its own material.
+- The skin is matt (roughness 0.78). Shiny, a low sun ahead turned the black pad pale grey.
+- `drawBoardPortrait` uses the ride's own renderer. It places the board with `place()`, because the model is left-handed: turn it any other way and the logos read backwards.
+- The picture behind is the last frame, taken once and blurred. While it stands there the game under it is not drawn (`boardSetup.covers`).
+- Lift's logo is `img/lift-logo.svg`, from their own vector PDF.
+
+**Step 2: wings, propellers and "How it rides"** (26 December 2026)
+
+- `foilShapes.js` builds each wing from its outline, measured in Lift's product pictures, scaled to the real span. The winglets of the 31 Flow and 33 Carve point up (Antti, 26 December 2026). The droop at the tips is by eye. `chaseBoard3d.js` puts them on the board, its reflection, the parts under water and the ghost (`wearWings`).
+- The scan's fuselage was 1.2 cm wide against 2.8 and its wing 45 cm against 69, so only the mast and motor are left of it.
+- `setupRide` gives the tune, the speed it lifts at, how it glides without power and the ride height's springs. The estimates come from each wing's drag at 48 km/h, its lift at take-off, and for pitch the back wing's area times its distance.
+- Full throttle from rest in Munich, headless Chrome: standard lifts at 15.3 km/h and reaches 48.9; 72 LCX with 25 Glide 19.4 and 51.8; 100 Surf V2 with 38 Surf V2 and the folding propeller 14.3 and 46.5. (Top speed on the bar is before the bonus for riding high.)
+- Imported GPX ghosts get their lean from the standard setup, whatever the rider has chosen.
+- Keys in the view: ← → the part, ↑ ↓ the choice. Pad: L1 and R1 the part, the D-pad the choice.
+
+**Glide without power** (Antti, 26 December 2026: from 30 km/h some 50 m with the folding propeller, some 14 m with the fixed one, which matters for slowing down on the track. He tried 7 m for the fixed one the same day, 16 km/h a second from top speed, and went back: too hard)
+
+- `glideDecel` in `foilSetup.js`: the wing's drag, 0.298 + 0.0054 v² m/s² times the front wing's `drag`, plus 1.33 m/s² for a fixed propeller (`brake`). Off the foil the hull's drag takes over. Measured in the game: 14.0 m and 50.1 m until the board touches the water at 15 km/h, 19 and 61 m to a stop. Before, it was a flat 7.4 km/h a second, about 13 and 18 m.
+- It counts whenever the trigger asks for less than the speed, not only when it is let go, or easing off would brake harder than letting go. On the keyboard ↓ is power off. With no key the board holds its speed, as before.
+- At 48 km/h the fixed propeller slows the board by 9.3 km/h a second (it was 7.4), the folding one by 4.5.
+- On a breaking wave nothing changed: its drag was set by feel with the motor off, and still uses `coast`.
+
+**Step 3: setups with laps** (26 December 2026)
+
+- A lap carries its setup as one word, `havoc105/carve33/fixed` (`setupCode`, `setupFrom` in `foilSetup.js`). `setupFrom` gives null for anything missing or unknown, so a lap never shows a setup nobody chose. Colours are not in it.
+- `highscores.js` has the Setup column, sortable, with **Try** (44 px). `trySetup` in `engine.js` puts the parts on and opens the Board setup at "How it rides". In a timed lap it says "Finish the lap to change wings." instead. The save dialog shows the setup under the time.
+- Ghosts and replays wear `currentGhost.setup`: wings, propeller, the tips' spray and air. Exported ghosts carry it along. Real laps from the app don't say, so they wear the standard one.
+- The live board: `migrate-2026-12-26-lap-setup.sql`, then `npx wrangler deploy`, in that order, or saving and listing laps breaks. The present worker ignores the setup of a lap it is sent. `mergeLap` fills it in from the device's own copy. `worker.test.js` runs the worker on SQLite, on a new board and on the old one after the change.
+- The mast's leading edge: `fixFoil.mjs` takes the mast's front at height 0.30 and carries it down over the dent where the scan's motor nose runs into it.
+
+Antti's decisions for the next steps (25 December 2026):
+
+- Standard setup: Blue Java, 105 Havoc, 33 Carve back wing (or the 36 Glide), fixed propeller. It is the race setup he rides.
+- Front wings: 105 Havoc, 100 Surf V2, 72 LCX, 90 Vario. Back wings: 25 Glide, 31 Flow, 33 Carve, 36 Glide, 38 Surf V2. Propellers: fixed and folding.
+- A smaller back wing is twitchier in pitch, a bigger one steadier with more drag. The 33 Carve's winglets hold the board from slipping sideways. He gives the numbers later.
+- The leaderboard shows each lap's setup and lets others take it over. All old simulator laps may go when that goes live. Real laps from the app stay. Back up and ask him once more before deleting.
+- Later: tips by Antti, Piet, Carmine and Manel, in their own words only.
 
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 
@@ -516,8 +661,8 @@ Standard mapping, in `racingPad` and `pollPadButtons` in `engine.js`.
 | Right stick click | button 11 | Rail turn, same as Shift |
 | Triangle | button 3 | Cycles the camera like Z |
 | Square | button 2 | Opens board customization |
-| L1, R1 | buttons 4, 5 | While customizing a board, switch the board. While racing, they do nothing |
-| D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. While customizing: move between settings |
+| L1, R1 | buttons 4, 5 | In the board setup, change the part. While racing, they do nothing |
+| D-pad up / down | buttons 12, 13 | While racing: ghost name, and keep or release the ghost. In the board setup: the next choice |
 
 The stick dead zone was 0.15 (`PAD_STICK_DEAD`). The earlier implementation ignored face buttons while the globe was open.
 

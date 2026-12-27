@@ -16,12 +16,15 @@ export const CHASE_PITCH = 56 * Math.PI / 180;
  * is the tilt below the horizon. The defaults are the framing the chase
  * view always had: a high wide look when slow, 15 m back when fast.
  */
+/** The slow camera until 26 December 2026. From so high up every start looked slow (Antti). */
+export const CHASE_FAR = Object.freeze({ slowHeightM: 80, slowBehindM: 90, slowLookDownDeg: 34 });
+
 export const CHASE_DEFAULTS = Object.freeze({
   slowKmh: 10,
   fastKmh: 45,
-  slowHeightM: 80,
-  slowBehindM: 90,
-  slowLookDownDeg: 34,
+  slowHeightM: 10,
+  slowBehindM: 19,
+  slowLookDownDeg: 19,
   fastHeightM: 8.4,
   fastBehindM: 15,
   fastLookDownDeg: 17
@@ -48,6 +51,9 @@ export const CHASE_PHONE = Object.freeze({
  */
 export const CHASE_SURF = Object.freeze({ slowHeightM: 7, slowBehindM: 19, slowLookDownDeg: 9 });
 
+/** Along the racing line before a ride: high enough that the course doesn't rush by. */
+export const CHASE_TOUR = Object.freeze({ slowHeightM: 40, slowBehindM: 50, slowLookDownDeg: 32 });
+
 /** The settings to use at a surf spot. A rider's own slow camera stays. */
 export function surfChase(settings, start = CHASE_DEFAULTS) {
   return Object.keys(CHASE_SURF).some(k => settings[k] !== start[k]) ? settings : { ...settings, ...CHASE_SURF };
@@ -59,6 +65,16 @@ export const CHASE_FIRST_PERSON = Object.freeze({
   fastBehindM: 0,
   fastLookDownDeg: 14
 });
+
+// Low down the chase camera turns about the board, at the same pace all the
+// way, on through the surface. By e-folds alone it would crawl toward the water.
+const TURN_PER_CLIMB = 0.45;
+
+/** The chase camera's height after `climb` e-folds, metres; below 0 it is under water. */
+export function climbTo(heightM, climb, reachM) {
+  const pace = TURN_PER_CLIMB * reachM;
+  return heightM > pace ? heightM * Math.exp(climb) : heightM + climb * pace;
+}
 
 export const CHASE_LIMITS = Object.freeze({
   kmh: [0, 80],
@@ -101,30 +117,22 @@ export function focalLength(viewH, viewW = Infinity) {
 }
 
 /**
- * The lens opens up with speed (Antti, 24 December 2026): the usual one up to
- * `fromKmh`, a wider one from `fullKmh`. Water near the edges then streams past
- * faster. The camera moves in as it opens (the lens to the power `dolly`), so
- * the board stays as big. Over 1 because the follow lag lets the camera fall
- * back with speed, 24 m behind at 60 km/h, which slows the picture again. The
- * longer side of the screen never sees more than `widestDeg`, past which
- * things stretch at the edges.
+ * Chase has a wide lens, the same at every speed (Antti, 26 December 2026), so
+ * the water near the edges always streams past. It opened with the speed for two
+ * days, and looked slow until it was open. `wide` is against the usual lens, and
+ * the camera stands closer by that to the power `dolly`, so the board stays as
+ * big. The longer side of the screen never sees more than `widestDeg`, past
+ * which things stretch at the edges.
  */
-export const SPEED_LENS = Object.freeze({ fromKmh: 35, fullKmh: 60, wide: 0.78, dolly: 1.2, widestDeg: 106 });
+export const CHASE_LENS = Object.freeze({ wide: 0.72, dolly: 1.5, widestDeg: 106 });
 
-/** 0 up to 35 km/h, 1 from 60, easing in and out between them. */
-export function speedLens(kmh) {
-  const { fromKmh, fullKmh } = SPEED_LENS;
-  const t = Math.min(1, Math.max(0, (kmh - fromKmh) / (fullKmh - fromKmh))) || 0;
-  return t * t * (3 - 2 * t);
-}
-
-/** The lens in screen px, opened by `open` (0 the usual one, 1 the fast one). */
+/** The lens in screen px, opened by `open` (0 the usual one, 1 chase's). */
 export function lensAt(viewH, viewW, open = 0) {
   const f = focalLength(viewH, viewW);
   if (!(open > 0)) return f;
   const long = Math.max(viewH, Number.isFinite(viewW) ? viewW : 0);
-  const least = Math.min(f, long / 2 / Math.tan(SPEED_LENS.widestDeg * Math.PI / 360));
-  return Math.max(least, f * (1 - (1 - SPEED_LENS.wide) * open));
+  const least = Math.min(f, long / 2 / Math.tan(CHASE_LENS.widestDeg * Math.PI / 360));
+  return Math.max(least, f * (1 - (1 - CHASE_LENS.wide) * open));
 }
 
 export function angleDelta(from, to) {
@@ -200,7 +208,7 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wid
   const t = chaseSpeedBlend(kmh, settings);
   const mix = (a, b) => a + (b - a) * t;
   const setBehindM = mix(settings.slowBehindM, settings.fastBehindM);
-  const near = 1 + (Math.pow(wide, SPEED_LENS.dolly) - 1) * Math.min(1, setBehindM / 15) ** 2;
+  const near = 1 + (Math.pow(wide, CHASE_LENS.dolly) - 1) * Math.min(1, setBehindM / 15) ** 2;
   const heightM = mix(settings.slowHeightM, settings.fastHeightM) * near;
   const behindM = setBehindM * near;
   const lookDown = mix(settings.slowLookDownDeg, settings.fastLookDownDeg);
@@ -221,9 +229,10 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wid
  * `roll` tilts the eye about its view axis in radians. Positive drops the
  * right ear, so the horizon rises on the right of the screen. `lift` (world
  * px) raises the whole view, and `sea(x, y)` is the water's height there.
- * `open` widens the lens (lensAt).
+ * `open` widens the lens (lensAt). `eye` { x, y, z } puts the eye itself there,
+ * whatever it looks at: with it the pitch can go past level, looking up.
  */
-export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0 }) {
+export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0, eye = null }) {
   const f = lensAt(viewH, viewW, open);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
@@ -246,9 +255,9 @@ export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distan
     // Screen right and screen up in world space, after the roll.
     r3: [rx * cr - ux * sr, ry * cr - uy * sr, -uz * sr],
     u3: [ux * cr + rx * sr, uy * cr + ry * sr, uz * cr],
-    eyeX: lx - fx * (D * sp),
-    eyeY: ly - fy * (D * sp),
-    eyeZ: D * cp + lift,
+    eyeX: eye ? eye.x : lx - fx * (D * sp),
+    eyeY: eye ? eye.y : ly - fy * (D * sp),
+    eyeZ: eye ? eye.z : D * cp + lift,
     sea
   };
 }

@@ -18,6 +18,7 @@
 
 import { uniformLoc } from './glLocations.js';
 import { REEF_GLSL } from './reef.js';
+import { SHORE_GLSL } from './shoreBreak.js';
 
 const RIPPLE_N = 256;
 // Slopes are stored within this many times their own typical size.
@@ -37,16 +38,8 @@ const DEFAULT_SHOAL_M = 24;
 
 const f = v => v.toFixed(4);
 
-/**
- * Needs AIR_GLSL, WAVE_GLSL and SWELL_GLSL before it. `waterShade(photo, delta, z)`
- * gives the lit water and how much of it to use in alpha. waterFace is the same
- * for water that leans, on a breaking wave (surf.js): one look for both, so
- * the wave has no edge in the sea.
- */
-export const WATER_GLSL = `
-${REEF_GLSL}
-uniform float u_waterOn;
-uniform sampler2D u_ripple;
+/** How far out from the shore a place is, metres; below 0 on land. `delta` is world px from the eye. */
+export const SHORE_MAP_GLSL = `
 uniform sampler2D u_shoreNear;
 uniform sampler2D u_shoreFar;
 // xy: the window's corner, world px from the eye. z: its size, world px.
@@ -54,11 +47,6 @@ uniform vec3 u_shoreNearRect;
 uniform vec3 u_shoreFarRect;
 // Metres a byte step stands for, near and far.
 uniform vec2 u_shoreStep;
-uniform vec3 u_waterTint;
-// How far out from the shore the photo still shows through, metres.
-uniform float u_shoalM;
-uniform vec2 u_rippleAt[3];
-uniform vec2 u_gustAt;
 float shoreDistance(vec2 delta) {
   vec2 a = (delta - u_shoreFarRect.xy) / u_shoreFarRect.z;
   float far = (texture2D(u_shoreFar, a).r * 255.0 - 128.0) * u_shoreStep.y;
@@ -71,6 +59,25 @@ float shoreDistance(vec2 delta) {
   near = near > reach ? max(near, far) : near;
   return mix(far, near, inside);
 }
+`;
+
+/**
+ * Needs AIR_GLSL, WAVE_GLSL and SWELL_GLSL before it. `waterShade(photo, delta, z)`
+ * gives the lit water and how much of it to use in alpha. waterFace is the same
+ * for water that leans, on a breaking wave (surf.js): one look for both, so
+ * the wave has no edge in the sea.
+ */
+export const WATER_GLSL = `
+${REEF_GLSL}
+${SHORE_MAP_GLSL}
+uniform float u_waterOn;
+uniform sampler2D u_ripple;
+uniform vec3 u_waterTint;
+// How far out from the shore the photo still shows through, metres.
+uniform float u_shoalM;
+uniform vec2 u_rippleAt[3];
+uniform vec2 u_gustAt;
+${SHORE_GLSL}
 // Slopes of one layer and the variance its mipmaps have blurred away.
 vec3 rippleLayer(vec2 m, vec2 at, float size, vec2 turn, float slope) {
   vec2 p = vec2(m.x * turn.x + m.y * turn.y, -m.x * turn.y + m.y * turn.x) / size + at;
@@ -80,6 +87,24 @@ vec3 rippleLayer(vec2 m, vec2 at, float size, vec2 turn, float slope) {
   return vec3(vec2(s.x * turn.x - s.y * turn.y, s.x * turn.y + s.y * turn.x) * slope, lost * slope * slope);
 }
 uniform float u_focal;
+// How much of the swell gets to this piece of shore: what there is of it a way out.
+float shoreSea(vec2 delta) {
+  return smoothstep(0.08, 0.6, swellShare(delta - u_breakAt.zw * 55.0 * u_ppm));
+}
+// The sheets of water on a beach that is only a photo.
+vec3 beachPhoto(vec3 photo, vec2 delta, float z) {
+  // The short bank some shores have (liftGroundQuads) is wet at its foot only.
+  float foot = 1.0 - smoothstep(1.5, 3.5, z / u_ppm);
+  if (u_swashOn < 0.5 || foot <= 0.0 || u_waterOn <= 0.0) return photo;
+  float shore = shoreDistance(delta);
+  if (shore > 2.5 || shore < -65.0) return photo;
+  float sand = smoothstep(0.0, 0.07, photo.r - photo.b) * smoothstep(0.22, 0.36, photo.r);
+  if (u_breakOn > 0.5) {
+    photo = drySand(photo, delta / u_ppm, smoothstep(-65.0, -40.0, shore));
+    sand = 1.0;
+  }
+  return mix(photo, swash(photo, delta / u_ppm, -shore, shoreSea(delta), sand, normalize(vec3(delta, z - u_eyeUp))), u_waterOn * foot);
+}
 // rel: world px from the eye. z: land height. m: metres along the water, where
 // the ripples lie. n0: which way it faces before ripples and swell. thin: how
 // much light comes through it. shade: how much of the sky is shut out.
@@ -135,6 +160,9 @@ vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, f
   vec3 sky = waveSky(normalize(r));
   // The water's own colour; the photo returns over the shallows.
   float deep = smoothstep(0.5, u_shoalM, shore);
+  // At a surf spot the photo has waves of its own in the shallows, so there
+  // the sand under the water is painted.
+  if (u_breakOn > 0.5) photo = mix(mix(vec3(0.44, 0.40, 0.33), vec3(0.27, 0.38, 0.34), smoothstep(0.0, 5.0, shore)), mix(u_waterTint * 2.0, vec3(0.10, 0.34, 0.34), 0.6), smoothstep(1.0, 13.0, shore));
   vec3 body = mix(photo, u_waterTint * (1.05 + 0.16 * gust), deep * 0.94);
   body *= 1.0 + clamp(high * 0.45, -0.25, 0.5);
   // A leaning face mirrors the sea in front of it as much as the sky.
@@ -160,6 +188,10 @@ vec4 waterFace(vec3 photo, vec3 rel, float z, vec2 along, vec3 n0, float thin, f
   float glitter = step(0.05, up) * (1.0 - shade) * exp(-dot(off, off) / (2.0 * rough)) / (6.2832 * rough);
   c += vec3(1.0, 0.95, 0.84) * min(glitter * mirror * 0.16 / facing, 1.0);
   c = mix(c, vec3(0.9, 0.94, 0.96), wave.z * 0.8);
+  if (u_swashOn > 0.5) {
+    if (u_breakOn > 0.5) c = leftFoam(c, m);
+    if (shore < 45.0) c = swash(c, m, -shore, shoreSea(delta), 1.0, view);
+  }
   return vec4(c, wet);
 }
 vec4 waterShade(vec3 photo, vec2 delta, float z) {

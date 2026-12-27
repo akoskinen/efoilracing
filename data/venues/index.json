@@ -71,6 +71,7 @@
    "name": "Nazaré - Praia do Norte (surf)",
    "hills": true,
    "tint": [0.03, 0.105, 0.115],
+   "shoreFromLand": true,
    "near": [156, -576],
    "style": 1,
    "marks": [
