@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { putTrackLibrary, fetchTrackLibrary, LIBRARY_KEY, CLOUD_URL } from './cloud.js';
+import { deleteLapsAsking, putTrackLibrary, fetchTrackLibrary, LIBRARY_KEY, CLOUD_URL, writeToken } from './cloud.js';
 
 // A stand-in for the track board in cloudflare/worker.js.
 function fakeBoard({ failKey = null, status = 200 } = {}) {
@@ -61,4 +61,53 @@ test('courses without a usable id are refused before anything is sent', async ()
   const board = fakeBoard();
   await assert.rejects(putTrackLibrary([course('a1'), { name: 'x', track: {} }]));
   assert.equal(board.puts.length, 0);
+});
+
+// A stand-in for DELETE /laps that takes only the token 'right'.
+function fakeLaps(ids, { broken = false } = {}) {
+  const kept = new Map();
+  globalThis.localStorage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) };
+  const laps = new Set(ids);
+  globalThis.fetch = async (url, opts) => {
+    if (broken) throw new TypeError('Failed to fetch');
+    if (opts.headers.authorization !== 'Bearer right') return new Response('{}', { status: 401 });
+    const asked = JSON.parse(opts.body).ids;
+    if (asked.length > 100) return new Response('{}', { status: 400 });
+    asked.forEach(id => laps.delete(id));
+    return new Response('{"ok":true}');
+  };
+  return laps;
+}
+
+test('deleting a lap asks for the write token, again if it was wrong, and keeps the right one', async t => {
+  t.after(() => { delete globalThis.localStorage; });
+  const laps = fakeLaps(['a', 'b']);
+  const answers = ['wrong', ' right '];
+  const asked = [];
+  assert.equal(await deleteLapsAsking(['a'], text => { asked.push(text); return answers.shift(); }), 'ok');
+  assert.deepEqual([...laps], ['b']);
+  assert.equal(asked.length, 2);
+  assert.notEqual(asked[0], asked[1]);
+  assert.equal(writeToken(), 'right');
+  // The next one does not ask.
+  assert.equal(await deleteLapsAsking(['b'], () => assert.fail('asked')), 'ok');
+  assert.equal(laps.size, 0);
+});
+
+test('no token or no connection deletes nothing', async t => {
+  t.after(() => { delete globalThis.localStorage; });
+  const laps = fakeLaps(['a']);
+  assert.equal(await deleteLapsAsking(['a'], () => null), 'cancelled');
+  assert.equal(laps.size, 1);
+  fakeLaps(['a'], { broken: true });
+  assert.equal(await deleteLapsAsking(['a'], () => 'right'), 'failed');
+  assert.equal(writeToken(), 'right');
+});
+
+test('more laps than the board takes at once go in parts', async t => {
+  t.after(() => { delete globalThis.localStorage; });
+  const ids = Array.from({ length: 230 }, (_, i) => 'lap' + i);
+  const laps = fakeLaps(ids);
+  assert.equal(await deleteLapsAsking(ids, () => 'right'), 'ok');
+  assert.equal(laps.size, 0);
 });

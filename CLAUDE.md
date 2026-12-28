@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -91,6 +91,8 @@ Details are in the roadmap under "Globe gestures".
 On the World Map, Cmd-C then Cmd-E (Ctrl on other machines) opens a picker for a track library exported from the designer. After a check it replaces the courses everyone sees, on the track board in `cloud.js`, with the leaderboard's write token. Pages load that library and fall back to `efoil-tracks-2026.json`. Details are in the roadmap under "Publishing the shared tracks".
 
 ## Just landed: one leaderboard per layout (waiting for Antti's check in Safari)
+
+Deleting laps there (Cmd-C, Cmd-E) needs the board's write token, which each browser keeps per address. It asks when it has none (`deleteLapsAsking` in `cloud.js`). Never put the token in the code or in a chat.
 
 The leaderboard shows laps from every course with the same layout (same buoys, rounding and gate in metres), wherever it is on the map, and each lap shows its place. Ghosts from another copy move onto the course being ridden. Details are in the roadmap under "One leaderboard per layout". Real laps from Piet's eFoil racing app will be matched by layout too; how to line up their GPS tracks is still open.
 

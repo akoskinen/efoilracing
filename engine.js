@@ -62,7 +62,7 @@ import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
 import { HighScoreManager, lastNickname } from './highscores.js';
-import { SIM_BRAND, SIM_BOARD, putTrackLibrary } from './cloud.js';
+import { SIM_BRAND, SIM_BOARD, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
@@ -3999,17 +3999,13 @@ async function readTrackLibraryFile(file) {
   showAtlasPublish(msg, true, 'Publish');
 }
 
-function cloudWriteToken() {
-  try { return localStorage.getItem('efoil_cloud_token') || ''; } catch { return ''; }
-}
-
 async function publishTrackLibrary() {
   const entries = atlasPublish.entries;
   if (!entries || atlasPublish.busy) return;
-  if (!cloudWriteToken()) {
+  if (!writeToken()) {
     const token = (window.prompt('Write token for the track board. This browser keeps it, like the leaderboard edit.') || '').trim();
     if (!token) return;
-    try { localStorage.setItem('efoil_cloud_token', token); } catch {}
+    keepWriteToken(token);
   }
   atlasPublish.busy = true;
   atlasPublish.el.classList.remove('ask');
@@ -4021,7 +4017,7 @@ async function publishTrackLibrary() {
   } catch (err) {
     atlasPublish.busy = false;
     if (err.status === 401) {
-      try { localStorage.removeItem('efoil_cloud_token'); } catch {}
+      keepWriteToken('');
       showAtlasPublish('The track board did not accept the write token. Nothing changed for other riders. Try again to enter it.', true, 'Try again');
     } else {
       showAtlasPublish(`The track board could not take the whole library (${err.message}). The World Map keeps its old list of courses until a publish finishes.`, true, 'Try again');

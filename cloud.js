@@ -33,9 +33,21 @@ export function cloudBase() {
   return (over || CLOUD_URL || '').replace(/\/$/, '');
 }
 
+/** The board's write token, or ''. A browser keeps it per address, so a new address starts without. */
+export function writeToken() {
+  try { return localStorage.getItem('efoil_cloud_token') || ''; } catch { return ''; }
+}
+
+/** Keeps a token in this browser, or forgets it with ''. */
+export function keepWriteToken(token) {
+  try {
+    if (token) localStorage.setItem('efoil_cloud_token', token);
+    else localStorage.removeItem('efoil_cloud_token');
+  } catch {}
+}
+
 function authHeaders() {
-  let token = '';
-  try { token = localStorage.getItem('efoil_cloud_token') || ''; } catch {}
+  const token = writeToken();
   const headers = { 'content-type': 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
   return headers;
@@ -143,14 +155,43 @@ export async function postLap(lap) {
 export async function deleteLaps(ids) {
   const base = cloudBase();
   if (!base) return { ok: false, skipped: true };
-  const res = await fetch(base + '/laps', {
-    method: 'DELETE',
-    headers: authHeaders(),
-    body: JSON.stringify({ ids }),
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!res.ok) return { ok: false, status: res.status };
+  // The board takes at most 100 at a time.
+  for (let i = 0; i < ids.length; i += 100) {
+    let res;
+    try {
+      res = await fetch(base + '/laps', {
+        method: 'DELETE',
+        headers: authHeaders(),
+        body: JSON.stringify({ ids: ids.slice(i, i + 100) }),
+        signal: AbortSignal.timeout(8000)
+      });
+    } catch {
+      return { ok: false, status: 0 };
+    }
+    if (!res.ok) return { ok: false, status: res.status };
+  }
   return { ok: true };
+}
+
+/**
+ * Removes laps from the shared board, asking for the write token (`ask(text)`, like
+ * window.prompt) when this browser has none or the board refuses the one it has.
+ * Resolves to 'ok', 'cancelled', or 'failed'.
+ */
+export async function deleteLapsAsking(ids, ask) {
+  let why = 'This browser does not have the leaderboard\u2019s write token yet. Enter it to delete laps. It is kept for next time.';
+  for (;;) {
+    if (!writeToken()) {
+      const token = (ask(why) || '').trim();
+      if (!token) return 'cancelled';
+      keepWriteToken(token);
+    }
+    const result = await deleteLaps(ids);
+    if (result.ok) return 'ok';
+    if (result.status !== 401) return 'failed';
+    keepWriteToken('');
+    why = 'The leaderboard did not accept that write token. Try again.';
+  }
 }
 
 export async function fetchTracks() {
