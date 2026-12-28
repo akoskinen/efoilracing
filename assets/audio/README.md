@@ -33,7 +33,7 @@ The two loops are CC0 field recordings, edited from Freesound's high-quality MP3
 | 6 s | Birds in [Canoe along the river](https://freesound.org/people/L.Finck/sounds/815113/) by L.Finck | Above 60 m and below 80 m |
 | 9 s, 11 s, 13 s | [Red-tailed hawk](https://freesound.org/people/1888software/sounds/575524/) by 1888software | 80 m and higher |
 
-The eye height is measured above the water. Both lap tracks fade linearly to zero at 100 m and keep their place through a climb. Gate speeds above 53 km/h select `game_music_epic.mp3`. All other starts use `game_music.mp3`.
+The eye height is measured above the water. Both lap tracks fade linearly to zero at 100 m and keep their place through a climb. Gate speeds of 50 km/h and up select `game_music_epic.mp3`. All other starts use `game_music.mp3`.
 
 
 ## Startup playback check
