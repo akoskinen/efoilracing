@@ -13,6 +13,7 @@ import { fetchRealLaps, fetchRealLap } from './realLaps.js';
 import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
+import { keyIsForField } from './keyFocus.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -908,7 +909,7 @@ export class HighScoreManager {
     document.addEventListener('keydown', (e) => {
       // The Return that opened the list from the Replay menu is not for the list.
       if (this.onEditChord(e) || e.defaultPrevented || this.pickKey(e)) return;
-      if (e.key.toLowerCase() === 'b' && !this.overlay.contains(document.activeElement)) {
+      if (e.key.toLowerCase() === 'b' && !e.metaKey && !e.ctrlKey && !keyIsForField(e.target, e.key) && !this.overlay.contains(document.activeElement)) {
         this.toggleScoreList();
       }
       if (e.key === 'Escape' && this.overlay.style.display === 'flex') {
@@ -926,8 +927,7 @@ export class HighScoreManager {
     if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return false;
     const key = e.key.toLowerCase();
     if (key !== 'c' && key !== 'e') return false;
-    const tag = e.target && e.target.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return false;
+    if (keyIsForField(e.target, key)) return false;
     if (!this.boardIsOpen()) {
       this.editArm = 0;
       return false;

@@ -52,6 +52,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
+| `keyFocus.js` | Whether a key press is meant for a text field or for the game |
 | `backdrop.js` | The last picture of the ride, small, for the board setup and the leaderboard to blur behind them |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
 | `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
@@ -193,6 +194,10 @@ Antti asked for column headers and columns for the name, brand, the country a ri
 - The header and the rider column stay put with nothing behind them, so the same picture is drawn twice more (`.lb-strip`) between them and the cells that slide under. The header's own cells are cut at the rider by `cutHeader`.
 - The picture now has the city or town in it too, which the board setup's lacked (`pictureLayers` in `engine.js`).
 - On a phone on its side the headings over the filters go, to leave room for the laps.
+
+## Keys on the iPad (28 December 2026, waiting for Antti's check with the Magic Keyboard)
+
+On the iPad only **B** worked. The first rail turn by thumb flips a hidden switch for the buzz (`haptics.js`), Safari left the focus on it, and `engine.js` took any INPUT with the focus for typing. The leaderboard's own listener didn't look, so B went on working. Now the buzz gives the focus back, and `keyIsForField` in `keyFocus.js` counts only fields that take text. A slider keeps the arrows, Home, End and the page keys and leaves the letters to the game. Any new key listener should ask `keyIsForField`, never the tag name.
 
 ## Minimal ride HUD (13 December 2026, waiting for Antti's check in Safari)
 
