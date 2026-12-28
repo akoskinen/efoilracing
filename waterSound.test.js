@@ -26,9 +26,10 @@ test('water builds up to takeoff, then hands off to wind as the hull rises', () 
 });
 
 test('both soundtracks follow camera height independently of bird bands', () => {
-  assert.equal(lapSoundtrack(53), 'game_music.mp3');
-  assert.equal(lapSoundtrack((53 / SPEED_CONVERSION) * SPEED_CONVERSION), 'game_music.mp3');
-  assert.equal(lapSoundtrack(53.01), 'game_music_epic.mp3');
+  assert.equal(lapSoundtrack(49.9), 'game_music.mp3');
+  assert.equal(lapSoundtrack((50 / SPEED_CONVERSION) * SPEED_CONVERSION), 'game_music_epic.mp3');
+  assert.equal(lapSoundtrack(50), 'game_music_epic.mp3');
+  assert.equal(lapSoundtrack(53), 'game_music_epic.mp3');
   assert.equal(mix(0, 0, 0).music, 1);
   assert.equal(mix(30, 1, 50).music, 0.5);
   assert.equal(mix(30, 1, 60).calls, null);

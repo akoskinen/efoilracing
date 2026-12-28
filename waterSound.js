@@ -18,10 +18,12 @@ const CHOICE_KEY = 'efoil_music';
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
+// A start at this speed or faster gets the epic soundtrack (Antti, 28 December 2026).
+export const EPIC_START_KMH = 50;
+
 export function lapSoundtrack(startKmh) {
-  // Converting an exact 53 km/h rider limit to internal speed and back
-  // can land one floating-point step above 53.
-  return startKmh > 53 + 1e-9 ? 'game_music_epic.mp3' : 'game_music.mp3';
+  // As the speed meter rounds it: when it says 50.0, it counts.
+  return startKmh >= EPIC_START_KMH - 0.05 ? 'game_music_epic.mp3' : 'game_music.mp3';
 }
 
 export function musicLevel(heightM) {
