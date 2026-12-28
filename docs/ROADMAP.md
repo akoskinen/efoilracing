@@ -281,6 +281,19 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 - The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 - Marti's Track is our Race Days 2026 course (buoys within 8 cm), but the server has every buoy side the wrong way round. Our side names the side the rider passes on; his names where the buoy is, so `right` here is `left` there.
 
+## Milestone: speed on touch screens (28 December 2026, waiting for Antti's check on the iPhone and iPad)
+
+Antti: on the iPhone and the iPad the ride seems really slow. Four reasons, all measured in the game:
+
+- **The lens.** Nothing sees more than 106° along the screen's longer side, and a phone reached that at 82% of the usual lens upright and 91% sideways, where a desktop gets 72%. `CHASE_LENS_TOUCH` goes to 62% and 112°.
+- **The height.** The iPad had the desktop's camera, almost 6 m up. `CHASE_TABLET` rides at about 3 m, and `CHASE_PHONE` a little lower than before.
+- **A swipe.** It holds the camera where it is at every speed. On a phone at rest that was 8 m up, and the ride after it looked half as fast. The slow pose is now nearly the fast one.
+- **The glide back from the tour**, on every device. After the flight along the racing line the camera follows with a slow 0.9 s until it is within 1.5 m of its place, and with the board riding it never got there: it stayed 21 m behind at 48 km/h instead of 14 on a desktop. Now that ends after 2.5 s (`INTRO_BACK_S`).
+
+How fast the water crosses the lower part of the picture at 48 km/h, as screen heights a second times a constant: iPad 1.03 to 1.99, iPhone upright 1.51 to 2.07 (0.76 to 1.79 after a swipe at rest), sideways 1.48 to 2.03. At 10 km/h it is a little more than twice as fast on all of them. The desktop's camera and lens are as they were.
+
+A camera saved in the V panel but never moved off the old start follows the new one (`ownChase`). The tour keeps its old height (`CHASE_TOUR_PHONE`). Touch screens skip `CHASE_SURF`: they are low already.
+
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 
 **Since 26 December 2026 the lens is wide all the time.** Antti liked it as it was at top speed and wanted the feeling of speed from the start.
@@ -613,6 +626,13 @@ Antti's decisions for the next steps (25 December 2026):
 - A smaller back wing is twitchier in pitch, a bigger one steadier with more drag. The 33 Carve's winglets hold the board from slipping sideways. He gives the numbers later.
 - The leaderboard shows each lap's setup and lets others take it over. All old simulator laps may go when that goes live. Real laps from the app stay. Back up and ask him once more before deleting.
 - Later: tips by Antti, Piet, Carmine and Manel, in their own words only.
+
+### Two more wings (28 December 2026)
+
+- **120 High Aspect** (`high120`). Lift prints 775 cm² and an aspect ratio of 10.2 on it, so it is 89 cm across; the outline in Lift's picture gives 9.9. Against the 105 Havoc: 1.2 km/h less top speed (more skin in the water), flies from 13.5 km/h, turns 12 m wider and leans slower (20 cm more span), and glides farthest: 16 m from 30 km/h with the fixed propeller, 68 m with the folding one. At low speed its span saves more drag than its area costs.
+- **Florence 21 X** (`flo21x`, "21 X" in the lists). 135 cm², 32.6 cm across by its outline, on a 21 cm stem. Lift and its dealers describe much glide, tight turns and less stability. Against the 33 Carve: 0.8 km/h faster, turns 4 m tighter, the least steady of all. Its area times its distance from the mast is 0.74 of the Carve's.
+- The glide bar ends at 80 m now, not 70. The back wing's view steps back for a wide front wing (`nearOf` in `boardSetup.js`).
+- The live board stores any setup word of the right form, so nothing had to change there. A page that is still the old version shows "—" for these laps.
 
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 

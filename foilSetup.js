@@ -24,11 +24,13 @@ export const FRONT_WINGS = [
   { id: 'havoc105', name: '105 Havoc', note: 'race, all round', top: 0, accel: 1, arc: 0, roll: 1, lift: 0, steady: 1, drag: 1 },
   { id: 'surf100', name: '100 Surf V2', note: 'tight turns, early lift', top: -1, accel: 0.99, arc: -8, roll: 1.12, lift: -0.5, steady: 0.95, drag: 1.06 },
   { id: 'lcx72', name: '72 LCX', note: 'fastest, lifts late', top: 2.4, accel: 1.03, arc: 3, roll: 1.1, lift: 3.5, steady: 0.88, drag: 0.95 },
-  { id: 'vario90', name: '90 Vario', note: 'long glide, wide turns', top: 0.9, accel: 1.05, arc: 10, roll: 0.8, lift: 0.5, steady: 1.05, drag: 0.85 }
+  { id: 'vario90', name: '90 Vario', note: 'long glide, wide turns', top: 0.9, accel: 1.05, arc: 10, roll: 0.8, lift: 0.5, steady: 1.05, drag: 0.85 },
+  { id: 'high120', name: '120 High Aspect', note: 'downwind, longest glide', top: -1.2, accel: 1.02, arc: 12, roll: 0.76, lift: -1.5, steady: 1.08, drag: 0.8 }
 ];
 
 /** `calm`: how much of the wobble is gone in a full carve. The Carve's winglets hold it there. */
 export const BACK_WINGS = [
+  { id: 'flo21x', name: '21 X', note: 'least drag, twitchiest', top: 0.8, arc: -4, lift: 0.5, steady: 0.72, calm: 0.35 },
   { id: 'glide25', name: '25 Glide', note: 'fast, twitchy', top: 0.5, arc: -3, lift: 0.5, steady: 0.78, calm: 0.35 },
   { id: 'flow31', name: '31 Flow', note: 'small but settled', top: 0.2, arc: -1, lift: 0, steady: 1.05, calm: 0.4 },
   { id: 'carve33', name: '33 Carve', note: 'holds its line in turns', top: 0, arc: 0, lift: 0, steady: 1, calm: 0.5 },
@@ -149,7 +151,7 @@ export function rideBars(setup) {
   return [
     { name: 'Top speed', value: `${t.topKmh.toFixed(1).replace('.0', '')} km/h`, share: share(t.topKmh, 44, 52) },
     { name: 'Acceleration', value: `${t.accelKmhS.toFixed(1)} km/h/s`, share: share(t.accelKmhS, 2.7, 3.7) },
-    { name: `Glide from ${GLIDE_FROM_KMH} km/h`, value: `${Math.round(glideM(r))} m`, share: share(glideM(r), 0, 70) },
+    { name: `Glide from ${GLIDE_FROM_KMH} km/h`, value: `${Math.round(glideM(r))} m`, share: share(glideM(r), 0, 80) },
     { name: 'Turning', value: `${t.arc60} m`, share: share(t.arc60, 92, 56) },
     { name: 'Steady pitch', value: '', share: share(r.steady, 0.5, 1.45) },
     { name: 'Lift at low speed', value: `${r.liftKmh} km/h`, share: share(r.liftKmh, 21, 12) }

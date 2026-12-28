@@ -4,8 +4,10 @@
 // Each wing's outline was read off Lift's own picture of it from above
 // (26 December 2026), and its span worked out from that outline and its area,
 // so the sizes are real: the 105 Havoc is 69 cm across, the 90 Vario 80. The
-// rest is by eye from the pictures: how thick they are, how far the tips
-// hang down, and the small turned-down tips of the 31 Flow and the 33 Carve.
+// 120 High Aspect has its area and aspect ratio printed on it, which make 89
+// (28 December 2026, as the Florence 21 X). The rest is by eye from the
+// pictures: how thick they are, how far the tips hang down, and the small
+// turned-down tips of the 31 Flow and the 33 Carve.
 //
 // A front wing is one piece with the fuselage under the mast. The back wing's
 // own stem plugs into that, so its length belongs to the back wing.
@@ -32,6 +34,10 @@ const OUTLINES = {
     [0.1544, 0.1544, 0.1544, 0.1544, 0.1559, 0.1574, 0.1589, 0.1627, 0.1664, 0.1679, 0.1664, 0.1634, 0.1529]],
   vario90: [[0, 0.0033, 0.0081, 0.0147, 0.0225, 0.0311, 0.0406, 0.0517, 0.0634, 0.0779, 0.087, 0.0934, 0.1032],
     [0.1258, 0.1254, 0.1249, 0.1251, 0.1251, 0.1254, 0.126, 0.1274, 0.1288, 0.1285, 0.126, 0.1229, 0.1151]],
+  high120: [[0, 0.003, 0.0082, 0.0148, 0.0226, 0.0322, 0.0422, 0.0544, 0.067, 0.0831, 0.0935, 0.1005, 0.1109],
+    [0.141, 0.141, 0.1405, 0.1397, 0.1392, 0.1388, 0.1388, 0.1397, 0.1401, 0.1388, 0.1349, 0.131, 0.124]],
+  flo21x: [[0, 0.004, 0.0103, 0.0205, 0.0307, 0.0428, 0.0559, 0.0705, 0.0874, 0.1083, 0.1214, 0.1302, 0.1438],
+    [0.1785, 0.1782, 0.1773, 0.1763, 0.1763, 0.1768, 0.1777, 0.1792, 0.1802, 0.1792, 0.1763, 0.1729, 0.1622]],
   glide25: [[0, 0.0038, 0.0118, 0.0223, 0.0342, 0.0471, 0.0625, 0.0789, 0.0987, 0.1216, 0.1365, 0.1464, 0.1633],
     [0.201, 0.2005, 0.1995, 0.1985, 0.198, 0.1985, 0.2, 0.2015, 0.2035, 0.2035, 0.199, 0.1931, 0.1792]],
   flow31: [[0, 0.0028, 0.0085, 0.015, 0.0243, 0.0326, 0.0437, 0.0558, 0.0706, 0.0891, 0.1002, 0.1095, 0.128],
@@ -55,6 +61,8 @@ export const WING_SIZES = {
   surf100: { span: 63.5, droop: 5, thick: 0.135 },
   lcx72: { span: 65.1, droop: 3.6, thick: 0.1 },
   vario90: { span: 80.5, droop: 3.6, thick: 0.115 },
+  high120: { span: 88.9, droop: 4.5, thick: 0.12 },
+  flo21x: { span: 32.6, droop: 1, thick: 0.09, stem: 21.3 },
   glide25: { span: 33.5, droop: 1, thick: 0.09, stem: 18.2 },
   flow31: { span: 37.9, droop: 0.8, thick: 0.09, stem: 23.7, fold: 1.3, up: true },
   carve33: { span: 36, droop: 0.8, thick: 0.09, stem: 16.2, fold: 1.3, up: true },

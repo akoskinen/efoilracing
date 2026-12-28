@@ -32,18 +32,58 @@ export const CHASE_DEFAULTS = Object.freeze({
 
 /**
  * The same on a phone. A small screen fills little of the eye's view, so the
- * high wide look reads as slow. Low and close, the water streams past.
+ * high wide look reads as slow. Low and close, the water streams past. Slow and
+ * fast are nearly alike: the first swipe holds the camera where it is at every
+ * speed, and from up high that made the whole ride slow.
  */
 export const CHASE_PHONE = Object.freeze({
   slowKmh: 6,
   fastKmh: 32,
-  slowHeightM: 11,
-  slowBehindM: 21,
-  slowLookDownDeg: 23,
-  fastHeightM: 3.6,
-  fastBehindM: 11.5,
-  fastLookDownDeg: 13
+  slowHeightM: 3.4,
+  slowBehindM: 10.5,
+  slowLookDownDeg: 14,
+  fastHeightM: 2.6,
+  fastBehindM: 9,
+  fastLookDownDeg: 12
 });
+
+/** And on a tablet, which is bigger, so a little higher. */
+export const CHASE_TABLET = Object.freeze({
+  slowKmh: 6,
+  fastKmh: 32,
+  slowHeightM: 4,
+  slowBehindM: 12,
+  slowLookDownDeg: 14.5,
+  fastHeightM: 3,
+  fastBehindM: 10.5,
+  fastLookDownDeg: 12
+});
+
+/** How the phone and the tablet started until 28 December 2026. */
+const PHONE_WAS = Object.freeze({
+  slowKmh: 6, fastKmh: 32,
+  slowHeightM: 11, slowBehindM: 21, slowLookDownDeg: 23,
+  fastHeightM: 3.6, fastBehindM: 11.5, fastLookDownDeg: 13
+});
+
+/**
+ * Saved settings without what the rider never moved. The camera panel saves
+ * every slider, so one left at an old start would hold back the new one.
+ */
+export function ownChase(saved, start = CHASE_DEFAULTS) {
+  if (!saved) return saved;
+  const out = { ...saved };
+  const olds = [CHASE_FAR, start === CHASE_PHONE ? PHONE_WAS : start === CHASE_TABLET ? CHASE_DEFAULTS : null];
+  for (const old of olds) {
+    for (const end of ['slow', 'fast']) {
+      const pose = [`${end}HeightM`, `${end}BehindM`, `${end}LookDownDeg`];
+      if (!old || !pose.every(k => k in old && saved[k] === old[k])) continue;
+      for (const k of pose) delete out[k];
+      if (saved[`${end}Kmh`] === old[`${end}Kmh`]) delete out[`${end}Kmh`];
+    }
+  }
+  return out;
+}
 
 /**
  * At rest at a surf spot. From high up the waves are above the picture, and
@@ -53,6 +93,8 @@ export const CHASE_SURF = Object.freeze({ slowHeightM: 7, slowBehindM: 19, slowL
 
 /** Along the racing line before a ride: high enough that the course doesn't rush by. */
 export const CHASE_TOUR = Object.freeze({ slowHeightM: 40, slowBehindM: 50, slowLookDownDeg: 32 });
+/** The same on a phone. */
+export const CHASE_TOUR_PHONE = Object.freeze({ slowHeightM: 11, slowBehindM: 21, slowLookDownDeg: 23 });
 
 /** The settings to use at a surf spot. A rider's own slow camera stays. */
 export function surfChase(settings, start = CHASE_DEFAULTS) {
@@ -126,13 +168,19 @@ export function focalLength(viewH, viewW = Infinity) {
  */
 export const CHASE_LENS = Object.freeze({ wide: 0.72, dolly: 1.5, widestDeg: 106 });
 
+/**
+ * The lens on a phone or a tablet. Held in the hand the screen is small, and at
+ * 106° a phone hardly got the wide lens at all, held either way.
+ */
+export const CHASE_LENS_TOUCH = Object.freeze({ wide: 0.62, dolly: 1.5, widestDeg: 112 });
+
 /** The lens in screen px, opened by `open` (0 the usual one, 1 chase's, below 0 a long one: -1 magnifies twice). */
-export function lensAt(viewH, viewW, open = 0) {
+export function lensAt(viewH, viewW, open = 0, lens = CHASE_LENS) {
   const f = focalLength(viewH, viewW);
   if (!(open > 0)) return f * (1 - (open || 0));
   const long = Math.max(viewH, Number.isFinite(viewW) ? viewW : 0);
-  const least = Math.min(f, long / 2 / Math.tan(CHASE_LENS.widestDeg * Math.PI / 360));
-  return Math.max(least, f * (1 - (1 - CHASE_LENS.wide) * open));
+  const least = Math.min(f, long / 2 / Math.tan(lens.widestDeg * Math.PI / 360));
+  return Math.max(least, f * (1 - (1 - lens.wide) * open));
 }
 
 export function angleDelta(from, to) {
@@ -232,8 +280,8 @@ export function chaseFraming(kmh, ppm, settings = CHASE_DEFAULTS, liftM = 0, wid
  * `open` widens the lens (lensAt). `eye` { x, y, z } puts the eye itself there,
  * whatever it looks at: with it the pitch can go past level, looking up.
  */
-export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0, eye = null }) {
-  const f = lensAt(viewH, viewW, open);
+export function makeCamera({ lx, ly, scale, pitch, bearing, viewW, viewH, distance, roll = 0, lift = 0, sea = null, open = 0, lens = CHASE_LENS, eye = null }) {
+  const f = lensAt(viewH, viewW, open, lens);
   const D = distance > 0 ? distance : f / Math.max(scale, 1e-4);
   const fx = Math.cos(bearing);
   const fy = Math.sin(bearing);
