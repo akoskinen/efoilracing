@@ -1,12 +1,13 @@
 ////////////////////////////////////////////////////////////
 // replayLink.js — a replay as a link, and back.
 //
-//   ?track=<course>&replay=<lap>.<lap>…&on=<n>&cam=<view>&eye=<behind>,<height>,<round>
+//   ?track=<course>&replay=<lap>.<lap>…&on=<n>&cam=<view>&eye=<behind>,<height>,<round>&path=1
 //
 // `replay` names the laps on the leaderboard. They are fetched again when the link
 // is opened, so a lap that was deleted or withdrawn is simply not in it. `on` is
 // the rider in focus, counted from 1, `cam` the view (left out for chase), `eye`
 // a chase camera moved by hand: metres behind and up, and degrees round the board.
+// `path` is there when the racing line on the water was shown.
 //
 // Lap ids are packed, so the QR code stays coarse enough to scan off a phone.
 ////////////////////////////////////////////////////////////
@@ -15,7 +16,7 @@ import { CAST_MAX } from './replayCast.js';
 
 export const SIM_ADDRESS = 'https://sim.efoil.racing/';
 export const LINK_VIEWS = ['chase', 'padlock', 'buoy', 'race', 'km1', 'km5'];
-const PARAMS = ['replay', 'on', 'cam', 'eye'];
+const PARAMS = ['replay', 'on', 'cam', 'eye', 'path'];
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -55,9 +56,9 @@ const round = (v, by) => String(Math.round(v * by) / by);
 /**
  * The link for a replay: `track` is the course's key, `laps` their ids, `on` the id of
  * the one in focus, `view` one of LINK_VIEWS, `eye` { behindM, heightM, orbit } or
- * null. Null when no lap in it can be found again.
+ * null, `path` whether the racing line shows. Null when no lap in it can be found again.
  */
-export function replayLink({ base = SIM_ADDRESS, track, laps, on, view = 'chase', eye = null }) {
+export function replayLink({ base = SIM_ADDRESS, track, laps, on, view = 'chase', eye = null, path = false }) {
   const ids = laps.filter(id => packLap(id)).slice(0, CAST_MAX);
   if (!track || !ids.length) return null;
   const parts = [`track=${encodeURIComponent(track)}`, `replay=${ids.map(packLap).join('.')}`];
@@ -66,10 +67,11 @@ export function replayLink({ base = SIM_ADDRESS, track, laps, on, view = 'chase'
   if (view === 'chase' && eye) {
     parts.push(`eye=${round(eye.behindM, 10)},${round(eye.heightM, 10)},${round(eye.orbit * 180 / Math.PI, 1)}`);
   }
+  if (path) parts.push('path=1');
   return `${base}?${parts.join('&')}`;
 }
 
-/** What a link asks for: { track, laps, on, view, eye }, or null when it is no replay. */
+/** What a link asks for: { track, laps, on, view, eye, path }, or null when it is no replay. */
 export function readReplayLink(search) {
   const params = new URLSearchParams(search);
   const track = params.get('track');
@@ -79,6 +81,7 @@ export function readReplayLink(search) {
   const eye = (params.get('eye') || '').split(',').map(v => (v.trim() ? Number(v) : NaN));
   return {
     track, laps, view,
+    path: params.get('path') === '1',
     on: laps[Number(params.get('on')) - 1] || null,
     eye: view === 'chase' && eye.length === 3 && eye.every(Number.isFinite)
       ? { behindM: eye[0], heightM: eye[1], orbit: eye[2] * Math.PI / 180 } : null

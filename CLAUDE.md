@@ -414,6 +414,8 @@ Branch `cursor/share-replay`, 29 December 2026. Details are in the roadmap under
 - Only laps on the leaderboard can be shared. The link holds no lap data, so a deleted lap drops out and the viewer is told. Never put lap data in the link, above all not the app's real laps.
 - The picture is taken at the first buoy the rider in focus comes to, with the camera being used. The replay really runs up to it behind the window (`replayPhoto` in `engine.js`), and everything is put back after.
 - A replay has music and commentary now: the epic track from a 50 km/h start, and lines about the rider in focus. **M** works as always, and a viewer who has music off keeps it off. `replayTalk.js` has the rules for the turn lines, shared with the live ride: change them there.
+- The path (the racing line on the water) follows the sharer: shown in the replay and in the picture only if it was shown when the link was made (`path=1`; branch `cursor/share-path`). Afterwards the viewer's own setting is back, unless they pressed **P**.
+- A shared replay starts right after the tap that allows sound. The sounds go on loading while it plays and join when they are there (`early` in `soundCheck.js`). An ordinary visit still waits for all of them.
 - On Antti's own computer the link points at that computer. From 127.0.0.1 a phone can't open it.
 
 ## Just landed: the track designer, made solid (waiting for Antti's check in Safari and on the iPad)

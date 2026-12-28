@@ -20,7 +20,15 @@ test('nonsense in a link is no lap', () => {
 test('the link carries the course, the laps, the rider in focus and the camera', () => {
   const link = replayLink({ track: 'pmssg1m0q7ti4', laps: [A, B, C], on: B, view: 'padlock' });
   assert.ok(link.startsWith(SIM_ADDRESS + '?track=pmssg1m0q7ti4&replay='));
-  assert.deepEqual(readReplayLink(new URL(link).search), { track: 'pmssg1m0q7ti4', laps: [A, B, C], on: B, view: 'padlock', eye: null });
+  assert.deepEqual(readReplayLink(new URL(link).search), { track: 'pmssg1m0q7ti4', laps: [A, B, C], on: B, view: 'padlock', eye: null, path: false });
+});
+
+test('the racing line shows only when it did for whoever shared the replay', () => {
+  const link = path => replayLink({ track: 't', laps: [A], on: A, path });
+  assert.equal(readReplayLink(new URL(link(true)).search).path, true);
+  assert.equal(readReplayLink(new URL(link(false)).search).path, false);
+  assert.ok(!link(false).includes('path'));
+  assert.equal(withoutReplay(link(true)).search, '?track=t');
 });
 
 test('a chase camera moved by hand goes along, under water too', () => {

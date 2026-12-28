@@ -11,6 +11,7 @@ export const testingPlayer = audio => tests.has(audio);
 // must never be rewound by a late play() resolution.
 export function claimPlayer(audio, level = 1) {
   tests.get(audio)?.();
+  if (audio.error) audio.load();
   setStreamLevel(audio, level);
 }
 
@@ -44,7 +45,9 @@ const labels = {
   music: 'Lap music', epic: 'Epic music'
 };
 
-export function installSoundCheck(players, voiceClip) {
+// With `early`, the sounds only have to be allowed to play. They go on loading
+// while the replay runs, and each joins in when it is there.
+export function installSoundCheck(players, voiceClip, { early = false } = {}) {
   const dialog = document.getElementById('soundCheck');
   const title = document.getElementById('soundTitle');
   const hint = document.getElementById('soundHint');
@@ -67,12 +70,27 @@ export function installSoundCheck(players, voiceClip) {
   let unlocked = false;
   let needsGesture = false;
   let finished = false;
+  let released = false;
+  let tapped = false;
   let timer;
   const touch = matchMedia('(pointer: coarse)');
   const instruction = () => touch.matches ? 'Tap the screen to turn on audio.' : 'Click anywhere or press a key.';
 
+  // A refusal comes at once, so without a tap a moment is enough to know.
+  function release() {
+    if (!early || released || !unlocked || needsGesture || Object.values(status).includes('blocked')) return;
+    if (!tapped) {
+      setTimeout(() => { tapped = true; update(); }, 400);
+      return;
+    }
+    released = true;
+    if (dialog.open) dialog.close();
+  }
+
   function update() {
-    if (isSoundMuted() || finished || document.hidden) return;
+    if (isSoundMuted() || finished || released || document.hidden) return;
+    release();
+    if (released) return;
     const values = Object.values(status);
     const blocked = needsGesture || values.includes('blocked');
     const failed = values.includes('error');
@@ -137,7 +155,8 @@ export function installSoundCheck(players, voiceClip) {
     } else running();
 
     if (!players.voice.src) players.voice.src = voiceClip;
-    for (const [id, audio] of Object.entries(players)) {
+    // Once the ride has the players, a check would rewind them.
+    if (!released) for (const [id, audio] of Object.entries(players)) {
       if (status[id] === 'ready' || testingPlayer(audio)) continue;
       status[id] = 'pending';
       checkPlayer(audio, value => result(id, value));
@@ -156,7 +175,7 @@ export function installSoundCheck(players, voiceClip) {
   dialog.addEventListener('click', e => {
     if (finished) return;
     if (skip.contains(e.target)) mute();
-    else check();
+    else { tapped = true; check(); }
   });
   window.addEventListener('keydown', e => {
     if (!dialog.open) return;
@@ -166,7 +185,7 @@ export function installSoundCheck(players, voiceClip) {
     e.preventDefault();
     if (e.repeat || finished) return;
     if (e.key === 'Escape' || e.key.toLowerCase() === 'm') mute();
-    else check();
+    else { tapped = true; check(); }
   }, true);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !finished) check();
@@ -181,6 +200,6 @@ export function installSoundCheck(players, voiceClip) {
 
   // Autoplay can be allowed while the players are still being checked.
   // Don't cover the prompt or strand the tour on an unavailable asset.
-  return () => !dialog.open && (finished || isSoundMuted() || !ctx ||
+  return () => !dialog.open && (finished || released || isSoundMuted() || !ctx ||
     (unlocked && Object.values(status).includes('error')));
 }

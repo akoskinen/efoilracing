@@ -1946,7 +1946,9 @@ onSoundMuted(muted => {
   }
 });
 
-const soundCheckDone = installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0]);
+const soundCheckDone = installSoundCheck({ ...AudioManager.sounds, voice }, commentaryClips.start_under30[0],
+  // Whoever opens a shared replay came to watch it, not to wait for every sound.
+  { early: !!readReplayLink(location.search) });
 
 // --- Canvas Resize ---
 function canvasLayoutSize() {
@@ -4125,6 +4127,20 @@ function toggleRacingPath() {
   }
   revealHiddenPath(currentTrack);
   setShowRacingLines(true);
+}
+
+// A shared replay shows the path as it was for whoever shared it. After that it is
+// the viewer's own again, unless they press P meanwhile.
+let linkPath = null;
+function showLinkPath(on) {
+  linkPath = { was: pathIsShown(currentTrack), on };
+  if (on) revealHiddenPath(currentTrack);
+  setShowRacingLines(on);
+}
+
+function dropLinkPath() {
+  if (linkPath && pathIsShown(currentTrack) === linkPath.on) setShowRacingLines(linkPath.was);
+  linkPath = null;
 }
 
 function setShowRacingLines(on) {
@@ -10172,11 +10188,8 @@ function gameLoop(timestamp) {
     ctx.globalAlpha *= reveal;
     // From under the surface nothing that lies on it is drawn over the picture.
     if (!under) {
-      // The picture for sharing is of the riders, without the arrows on the water.
-      if (!photo) {
-        drawIdealLine();
-        drawTrackRacingLines();
-      }
+      drawIdealLine();
+      drawTrackRacingLines();
       drawTrack();
     }
     drawBuoysFromBelow();
@@ -10769,13 +10782,17 @@ function openStartPlace(loaded) {
   // The player may be flying somewhere from the map by now. Leave that alone.
   if (atlas.anim || camFlight) return;
   if (currentTrackKey === place.key) {
-    if (linked) setTimeout(playLinkedReplay);
+    if (linked) {
+      showLinkPath(linkedReplay.path);
+      setTimeout(playLinkedReplay);
+    }
     return;
   }
   selectTrack(place.key);
   if (linked && !atlas.open) {
     // Straight to the replay, with no tour. It starts once this whole file has run.
     setRideHudOpacity(1);
+    showLinkPath(linkedReplay.path);
     setTimeout(playLinkedReplay);
     return;
   }
@@ -11441,6 +11458,7 @@ function handleSetupKey(e) {
 // The picture is taken with the replay really running past the first buoy, behind the
 // window, so the wake, the spray and the camera are those of the ride.
 const PHOTO_LEAD_S = 2.4;
+const PHOTO_WAIT_MS = 4000;   // for map tiles still on their way
 const PHOTO_BEFORE_S = { chase: 0.15, buoy: 0.45 };   // a touch before the mark, so it's in the picture
 
 function photoSize({ w, h }) {
@@ -11474,6 +11492,20 @@ function endPhoto() {
   setReplayClock(p.from, false);
 }
 
+/** Are the map tiles for this view in, or known to be missing? */
+function mapInView() {
+  const r = geoCanvasTransform && !underWater() ? currentGeoTilePlan(false) : null;
+  for (const { z, tx0, tx1, ty0, ty1 } of r ? [...(r.backdrop || []), r] : []) {
+    for (let y = Math.max(0, ty0); y <= Math.min(ty1, (1 << z) - 1); y++) {
+      for (let x = tx0; x <= tx1; x++) {
+        const status = geoTileCache.get(geoTileKey(z, wrapTileX(x, z), y))?.status;
+        if (status !== 'ok' && status !== 'error') return false;
+      }
+    }
+  }
+  return true;
+}
+
 // Right after a frame was drawn. First that frame goes behind the window.
 function stepPhoto() {
   if (!shareReplay.covers) return shareReplay.cover(pictureLayers());
@@ -11487,6 +11519,9 @@ function stepPhoto() {
     photoSize(photo);
     setReplayClock(photo.at - PHOTO_LEAD_S, true);
   } else if (ghostPlaybackTimeSec() >= photo.at) {
+    // Right after opening a link the map isn't all there yet. Everything hangs still for it.
+    photo.waitTill ??= performance.now() + PHOTO_WAIT_MS;
+    if (performance.now() < photo.waitTill && !mapInView()) return setGhostPreviewPlaying(false);
     const { w, h, done } = photo;
     const out = document.createElement('canvas');
     out.width = w;
@@ -11519,7 +11554,7 @@ async function replayToShare() {
   const known = ghosts.map((ghost, i) => ({ ghost, id: ids[i] })).filter(g => g.id);
   const link = replayLink({
     base: linkBase(), track: track.replace(/^saved_/, ''), laps: known.map(g => g.id),
-    on: known.find(g => g.ghost === on)?.id, view, eye
+    on: known.find(g => g.ghost === on)?.id, view, eye, path: pathIsShown(currentTrack)
   });
   if (!link) {
     return { problem: failed ? 'Couldn\u2019t reach the leaderboard. Try again in a moment.'
@@ -11572,6 +11607,7 @@ function handleShareKey(e) {
 /** The replay in the address is over: a reload shouldn't bring it back. */
 function forgetLinkedReplay() {
   linkedReplay = null;
+  dropLinkPath();
   if (new URLSearchParams(location.search).has('replay')) history.replaceState({}, '', withoutReplay(location.href));
 }
 
@@ -11587,7 +11623,8 @@ async function playLinkedReplay() {
     return sayLink('');
   }
   if (!ghosts.length) {
-    if (!failed) forgetLinkedReplay();
+    if (failed) dropLinkPath();
+    else forgetLinkedReplay();
     return sayLink(failed ? 'Couldn\u2019t load the replay. Reload the page to try again.'
       : 'These laps are no longer on the leaderboard.', 8000);
   }
