@@ -3249,6 +3249,8 @@ const sendModal = document.getElementById('sendModal');
 const sendBy = document.getElementById('sendBy');
 const sendMessage = document.getElementById('sendMessage');
 const sendShare = document.getElementById('sendShare');
+const sendNote = document.getElementById('sendNote');
+const sendAddress = document.getElementById('sendAddress');
 
 function submissionFile() {
   track.author = track.author || sendBy.value.trim();
@@ -3271,6 +3273,8 @@ function openSendModal() {
   try { canShare = !!navigator.canShare?.({ files: [submissionFile()] }); } catch (e) { /* no sharing here */ }
   sendShare.hidden = !canShare;
   document.getElementById('sendTrackName').textContent = track.name;
+  sendAddress.href = `mailto:${sendAddress.textContent}?subject=${encodeURIComponent('Track for approval: ' + track.name)}`;
+  sendNote.textContent = '';
   sendModal.classList.add('open');
 }
 function closeSendModal() {
@@ -3289,7 +3293,17 @@ document.getElementById('sendDownload').addEventListener('click', async () => {
   const file = submissionFile();
   downloadFile(file.name, file.type, await file.text());
   commit();
-  closeSendModal();
+  // An email link can't carry a file, so this step stays with the sender.
+  sendNote.textContent = `Saved as ${file.name}. Attach it to an email to ${sendAddress.textContent}.`;
+});
+document.getElementById('sendCopy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(sendAddress.textContent);
+    sendNote.textContent = 'Address copied.';
+  } catch (err) {
+    // No clipboard on a plain http address: mark it, so it can be copied by hand.
+    window.getSelection().selectAllChildren(sendAddress);
+  }
 });
 document.getElementById('sendClose').addEventListener('click', closeSendModal);
 sendModal.addEventListener('click', e => { if (e.target === sendModal) closeSendModal(); });

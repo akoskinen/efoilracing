@@ -255,6 +255,7 @@
     .dialogBox {
       background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
       padding: 22px; width: 420px; max-width: 92vw;
+      max-height: calc(100% - 16px); overflow-y: auto; overscroll-behavior: contain;
     }
     .dialogBox h2 { margin: 0 0 4px; font-size: 18px; text-align: center; }
     .dialogBox p { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; }
@@ -265,6 +266,9 @@
     }
     .dialogBox textarea { min-height: 70px; resize: vertical; }
     .dialogNote { min-height: 18px; color: var(--warn); font-size: 13px; text-align: center; }
+    #sendTo { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 14px; }
+    #sendAddress { color: var(--accent); font-size: 16px; padding: 10px 0; }
+    #sendNote { color: var(--text); overflow-wrap: anywhere; }
     .dialogActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 10px; }
 
     #saveState { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -552,13 +556,18 @@
 <div id="sendModal" class="dialog">
   <div class="dialogBox">
     <h2>Send for approval</h2>
-    <p>This makes a file of &ldquo;<span id="sendTrackName"></span>&rdquo;. Send it to eFoil Racing, and once it is approved everyone can ride it. Until then you can ride it here, and your laps stay on this device.</p>
+    <p>This makes a file of &ldquo;<span id="sendTrackName"></span>&rdquo;. Email it to the address below, and once it is approved everyone can ride it. Until then you can ride it here, and your laps stay on this device.</p>
+    <div id="sendTo">
+      <a id="sendAddress" href="mailto:antti@efoil.racing">antti@efoil.racing</a>
+      <button id="sendCopy" type="button" class="secondary">Copy</button>
+    </div>
     <input id="sendBy" type="text" maxlength="60" placeholder="Your name" aria-label="Your name" spellcheck="false">
     <textarea id="sendMessage" maxlength="1000" placeholder="Anything we should know? (optional)" aria-label="Message"></textarea>
+    <div id="sendNote" class="dialogNote" aria-live="polite"></div>
     <div class="dialogActions">
       <button id="sendShare" type="button" class="primary">Send file&hellip;</button>
       <button id="sendDownload" type="button" class="secondary">Download file</button>
-      <button id="sendClose" type="button" class="secondary">Cancel</button>
+      <button id="sendClose" type="button" class="secondary">Close</button>
     </div>
   </div>
 </div>

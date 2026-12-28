@@ -562,7 +562,7 @@ What was wrong, each now with a test:
 
 **Admin.** Tracks → Admin sign-in… keeps the board's write token in this browser (`efoil_cloud_token`). `checkWriteToken` tries it by asking to delete no laps at all. `putCatalogueTrack` writes one course and, when new, the list; `removeCatalogueTrack` writes only the list, so the laps stay on the board. The board has no list of its own before the first change, so that one uploads every course. If the layout changed, the designer warns that the old laps were ridden on another course and suggests adding it as a new track. The file picker on the World Map (Cmd-C, Cmd-E) still replaces the whole list.
 
-**Approval.** Send for approval… makes `<name>.for-approval.json` (`trackSubmission`), shared from a phone or downloaded. Nothing is sent by the page itself. Import opens it with who sent it and what they wrote.
+**Approval.** Send for approval… makes `<name>.for-approval.json` (`trackSubmission`), shared from a phone or downloaded. The window shows antti@efoil.racing, the address Antti chose (28 December 2026), with a Copy button. Nothing is sent by the page itself. Import opens it with who sent it and what they wrote.
 
 **Own laps.** Only a catalogue course, ridden as it is there, posts laps and shows other people's. The others are kept under `highscores_own_<layout>`. Before this every draft on every machine shared one public list; 16 such laps under `draft` and 5 under `official` are on the live board and were left alone.
 
