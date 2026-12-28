@@ -29,6 +29,7 @@ import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warm
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
 import { buzz } from "./haptics.js";
+import { keyIsForField } from "./keyFocus.js";
 import { warmUnder, drawBoardPortrait, drawChaseBoards, setBoardSkin, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
 import { clearTrail, createTrail, layTrail } from "./chaseTrail.js";
 import { SPLASH_LIFE_S, clearCloud, clearGhostSpray, clearSpray, createSpray, ghostSpray, setSprayDensity, spray, sprayAround, stepCloud, stepGhostSpray as stepGhostSprayCloud, stepSpray } from "./chaseSpray.js";
@@ -7400,8 +7401,7 @@ const keys = {};
 
 document.addEventListener('keydown', function(e) {
   // Don't process keyboard shortcuts if game is paused or if typing in an input
-  const tag = e.target && e.target.tagName;
-  const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  const typing = keyIsForField(e.target, e.key);
   if (e.key === 'Shift' && !typing) keys.Shift = true;
   if (gamePaused || typing) {
     return;

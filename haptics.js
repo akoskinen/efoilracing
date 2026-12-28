@@ -32,5 +32,7 @@ export function buzz() {
     }
     if (!label) hiddenSwitch();
     label.click();
+    // Safari leaves the focus on the switch, where the game took every key for typing.
+    label.firstChild.blur();
   } catch { /* no buzz */ }
 }
