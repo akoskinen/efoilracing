@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHASE_DEFAULTS, CHASE_FIRST_PERSON, CHASE_LENS, chaseFraming, focalLength, lensAt, makeCamera, projectHeight
+  CHASE_DEFAULTS, CHASE_FAR, CHASE_FIRST_PERSON, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET,
+  chaseFraming, clampChaseSettings, focalLength, lensAt, makeCamera, ownChase, projectHeight
 } from './chaseCam.js';
 
 test('the camera is close to the board from the start', () => {
@@ -43,4 +44,31 @@ test('the board stays where it is in the picture, and at least as big', () => {
 test('a first-person eye does not move with the lens', () => {
   const s = { ...CHASE_DEFAULTS, ...CHASE_FIRST_PERSON };
   assert.deepEqual(chaseFraming(60, 4, s, 0.5, 0.78), chaseFraming(60, 4, s, 0.5, 1));
+});
+
+test('a phone and a tablet have a low camera at every speed, so a swipe never holds it up high', () => {
+  for (const [h, w, set] of [[844, 390, CHASE_PHONE], [390, 844, CHASE_PHONE], [820, 1180, CHASE_TABLET], [1180, 820, CHASE_TABLET]]) {
+    const f = lensAt(h, w, 1, CHASE_LENS_TOUCH);
+    assert.ok(f < lensAt(h, w, 1), `${w}x${h} is not wider`);
+    const up = kmh => {
+      const p = chaseFraming(kmh, 1, set, 0, f / focalLength(h, w));
+      return p.distance * Math.cos(p.pitch);
+    };
+    assert.ok(up(0) < 4, `${w}x${h}: ${up(0)} m up at rest`);
+    assert.ok(up(0) / up(48) < 1.4, `${w}x${h}: ${up(0)} m at rest, ${up(48)} m at speed`);
+  }
+});
+
+test('a saved camera nobody moved follows the new start, and a moved one stays', () => {
+  const was = {
+    slowKmh: 6, fastKmh: 32, slowHeightM: 11, slowBehindM: 21, slowLookDownDeg: 23,
+    fastHeightM: 3.6, fastBehindM: 11.5, fastLookDownDeg: 13
+  };
+  const load = (saved, start) => clampChaseSettings(ownChase(saved, start), start);
+  assert.deepEqual(load(was, CHASE_PHONE), { ...CHASE_PHONE });
+  assert.deepEqual(load({ ...CHASE_DEFAULTS }, CHASE_TABLET), { ...CHASE_TABLET });
+  assert.deepEqual(load({ ...CHASE_DEFAULTS, ...CHASE_FAR }, CHASE_DEFAULTS), { ...CHASE_DEFAULTS });
+  const own = load({ ...was, fastHeightM: 6 }, CHASE_PHONE);
+  assert.deepEqual([own.fastHeightM, own.fastBehindM, own.slowHeightM], [6, 11.5, CHASE_PHONE.slowHeightM]);
+  assert.equal(ownChase(null, CHASE_PHONE), null);
 });

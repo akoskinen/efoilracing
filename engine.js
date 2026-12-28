@@ -23,7 +23,7 @@ import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_FAR, CHASE_LENS, CHASE_PHONE, CHASE_TOUR, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, surfChase
+  CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_TOUR, CHASE_TOUR_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
 } from "./chaseCam.js";
 import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
@@ -2156,7 +2156,10 @@ let rideIntroActive = false;
 let rideIntroPending = false;
 let rideIntroT0 = 0;
 let rideIntroFrame = null;
-let introCamReturning = false;
+// 1 on the tour, then down to 0 as the camera glides back to the board. It goes
+// by the clock: a board already riding is never caught up with at that pace.
+let introCamBack = 0;
+const INTRO_BACK_S = 2.5;
 // The part of a planet-to-chase flight the ride camera draws (see camFlight below).
 let camFlight = null;
 // A flight lands on the board, so the board stays drawn while the course fades in.
@@ -2580,7 +2583,7 @@ function startRideReveal() {
   rideIntroPending = true;
   rideIntroT0 = 0;
   rideIntroFrame = null;
-  introCamReturning = false;
+  introCamBack = 0;
   if (trackHasPath(currentTrack)) {
     revealHiddenPath(currentTrack);
     setShowRacingLines(true);
@@ -2593,7 +2596,7 @@ function startRideConceal(onDone) {
   rideIntroPending = false;
   rideIntroT0 = 0;
   rideIntroFrame = null;
-  introCamReturning = false;
+  introCamBack = 0;
   rideConcealDone = onDone || null;
   if (rideOverlay <= 0.001) {
     rideOverlay = 0;
@@ -2901,7 +2904,7 @@ function riderLatLng() {
 function chaseEndMpp(select, key) {
   if (!select) return currentChasePose().distance / (lensPx() * pixelsPerMeter());
   // A new course starts at rest with the board on the water.
-  const f = lensAt(canvas.height || 1, canvas.width, LENS_WISH);
+  const f = lensAt(canvas.height || 1, canvas.width, LENS_WISH, LENS);
   return chaseFraming(0, 1, chaseFor(!!trackSurfSpot(trackConfigs[key])), 0, f / focalLength(canvas.height || 1, canvas.width)).distance / f;
 }
 
@@ -5728,15 +5731,14 @@ function nextZoomHint() {
 }
 
 const CHASE_CAMERA_KEY = 'efoil_chase_camera';
-const CHASE_START = ON_PHONE ? CHASE_PHONE : CHASE_DEFAULTS;
+const BY_TOUCH = fingerPointer.matches;
+const CHASE_START = ON_PHONE ? CHASE_PHONE : BY_TOUCH ? CHASE_TABLET : CHASE_DEFAULTS;
 let chaseSettings = loadChaseSettings();
 
 function loadChaseSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(CHASE_CAMERA_KEY) || 'null');
-    // The panel saves every slider. One nobody moved off the old far view follows the new start.
-    if (saved && Object.keys(CHASE_FAR).every(k => saved[k] === CHASE_FAR[k])) for (const k in CHASE_FAR) delete saved[k];
-    return clampChaseSettings(saved, CHASE_START);
+    return clampChaseSettings(ownChase(saved, CHASE_START), CHASE_START);
   } catch {
     return clampChaseSettings(null, CHASE_START);
   }
@@ -5755,9 +5757,9 @@ function setChaseSettings(next) {
   try { localStorage.setItem(CHASE_CAMERA_KEY, JSON.stringify(chaseSettings)); } catch {}
 }
 
-/** The speed blend's settings. A phone's own are low enough to see the waves. */
+/** The speed blend's settings. A touch screen's own are low enough to see the waves. */
 function chaseFor(surfSpot) {
-  return surfSpot && !ON_PHONE ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
+  return surfSpot && !BY_TOUCH ? surfChase(chaseSettings, CHASE_START) : chaseSettings;
 }
 
 // Chase has a wide lens (CHASE_LENS in chaseCam.js), the overviews the usual one.
@@ -5765,10 +5767,11 @@ function chaseFor(surfSpot) {
 // keeps the usual lens and `?lens=2` opens it twice as far, for comparison.
 const LENS_TAU = 0.6;
 const LENS_WISH = Math.max(0, Math.min(2, Number(new URLSearchParams(location.search).get('lens') ?? 1) || 0));
+const LENS = BY_TOUCH ? CHASE_LENS_TOUCH : CHASE_LENS;
 let lensOpen = 0;
 
 function lensPx() {
-  return lensAt(canvas.height || 1, canvas.width, lensOpen);
+  return lensAt(canvas.height || 1, canvas.width, lensOpen, LENS);
 }
 
 /** How open the lens should be. Only chase has it, not the overviews or a flight up to the globe. */
@@ -5788,7 +5791,7 @@ function currentChasePose(tour = false) {
   return chaseFraming(
     kmh,
     pixelsPerMeter(),
-    padChase ? padChaseSettings() : tour && !ON_PHONE ? { ...chaseSettings, ...CHASE_TOUR } : chaseFor(atSurfSpot),
+    padChase ? padChaseSettings() : tour ? { ...chaseSettings, ...(ON_PHONE ? CHASE_TOUR_PHONE : CHASE_TOUR) } : chaseFor(atSurfSpot),
     liftM,
     lensPx() / focalLength(canvas.height || 1, canvas.width)
   );
@@ -6055,7 +6058,7 @@ function updateFollowCamera(dt) {
     // the camera holds on tighter the further it is from straight behind.
     const fromBehind = Math.max(0.04, Math.cos(round));
     tau = focus ? INTRO_LINE_CAM_TAU : CHASE_CENTER_TAU * Math.max(0.02, chaseLag(pose)) * fromBehind;
-    if (focus) introCamReturning = true;
+    if (focus) introCamBack = 1;
   } else if (focus) {
     const look = Math.min(70, 28 / Math.max(0.25, s));
     const lx = px + Math.cos(hd) * look;
@@ -6063,7 +6066,7 @@ function updateFollowCamera(dt) {
     tx = w / 2 - lx * s;
     ty = h / 2 - ly * s;
     tau = INTRO_LINE_CAM_TAU;
-    introCamReturning = true;
+    introCamBack = 1;
   } else if (isOverviewZoom()) {
     tx = w / 2 - px * s;
     ty = h / 2 - py * s;
@@ -6084,8 +6087,9 @@ function updateFollowCamera(dt) {
     else if (sy > h - my) ty += (h - my) - sy;
   }
 
-  if (!focus && introCamReturning) {
-    tau = Math.max(tau, 0.9);
+  if (!focus && introCamBack > 0) {
+    introCamBack = Math.max(0, introCamBack - dt / INTRO_BACK_S);
+    tau += (Math.max(tau, 0.9) - tau) * introCamBack * introCamBack * (3 - 2 * introCamBack);
   }
 
   // The camera trails the board by a little. In a frame that took several times
@@ -6099,10 +6103,10 @@ function updateFollowCamera(dt) {
     followCam.ty += (ty - moved[1] * i / steps - followCam.ty) * a;
   }
   Object.assign(followAim, { tx, ty, s });
-  if (introCamReturning && !focus) {
+  if (introCamBack > 0 && !focus) {
     const dx = tx - followCam.tx;
     const dy = ty - followCam.ty;
-    if (dx * dx + dy * dy < 36) introCamReturning = false;
+    if (dx * dx + dy * dy < 36) introCamBack = 0;
   }
 
 }
@@ -6176,7 +6180,8 @@ function viewCamera(overrides) {
     roll,
     lift,
     eye,
-    open: lensOpen
+    open: lensOpen,
+    lens: LENS
   });
   if (up > 0) {
     // The height the ground shader draws there (swellLift).
@@ -6890,7 +6895,7 @@ function stepBuoyShot(dt) {
   }
   shot.eye = { x: p.x * ppm, y: p.y * ppm };
   shot.lock = null;
-  lensOpen = p.zoom < 1 ? (1 - p.zoom) / (1 - CHASE_LENS.wide) : 1 - p.zoom;
+  lensOpen = p.zoom < 1 ? (1 - p.zoom) / (1 - LENS.wide) : 1 - p.zoom;
   followCam.scale = 1;
   placeEye(shot.eye.x, shot.eye.y, p.heightM, p.yaw, p.down);
   return true;

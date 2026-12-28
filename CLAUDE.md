@@ -178,7 +178,7 @@ First step of the realism plan Antti picked on 22 December 2026 (water on every 
 Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: the phone".
 
 - Speed: the droplet rings are GPU points in the ground renderer (`chaseRings.js`), not canvas arcs. Shader variables are looked up once (`glLocations.js`); do not call `gl.getUniformLocation` in a frame. Touch devices do not read the wave sim back; the board's reflection has only its own ripples there (`setReflectionRipple`). `viewCamera()` returns one shared camera a frame, so never write to it.
-- Lens: `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
+- Lens (wider since 28 December 2026, see "speed on the iPhone and iPad"): `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
 - Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
 - Controls on every touch screen are one thumb (Antti, 25 December 2026): up is power, sideways is lean, past the big arrows is the rail turn, and lifting it lets go of both (`touchDrive.js`). The control never moves: bottom middle upright, the middle of the right half sideways. Every other finger is the camera's: swipe, pinch, double tap to reset (`touchView.js`). The thumb feeds `racingPad()` as a gamepad would. A buzz where the browser can (`haptics.js`, not on current iPhones). Hidden on a desktop and with a gamepad connected.
 
@@ -308,6 +308,13 @@ Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed mut
 - Chase has one wide lens at every speed since 26 December 2026 (`CHASE_LENS` in `chaseCam.js`), and the camera is close to the board from a standstill (`CHASE_DEFAULTS`). Antti: the feeling of speed has to be there always. Do not bring back a lens that goes by speed, or the old start from 80 m up. Race zoom and the overviews keep the usual lens.
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
+
+## Just landed: speed on the iPhone and iPad (waiting for Antti's check on both)
+
+Branch `cursor/touch-speed`, 28 December 2026. Antti found the ride slow on both. Details are in the roadmap under "Milestone: speed on touch screens".
+
+- Touch screens have their own lens, wider than the desktop's (`CHASE_LENS_TOUCH`), and their own low cameras (`CHASE_PHONE`, `CHASE_TABLET`). Keep the slow and the fast pose nearly alike: a swipe holds the camera where it is, and from the old 11 m the whole ride looked half as fast.
+- After the tour along the racing line the camera's slow glide back ends by the clock (`introCamBack`). It used to wait until it had caught up, which it never did with the board riding, so it stayed 21 m behind, on the Mac too.
 
 ## Just landed: real laps from the app (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
