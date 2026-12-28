@@ -52,6 +52,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `railTurn.js` | The extra lean past 55°, the tighter radius, the rail spray amount |
 | `trackSchema.js` | Track JSON, geo origin, saved tracks, session CSV and GPX import |
 | `highscores.js` | The leaderboard overlay: filters, columns, sorting, the save dialog |
+| `backdrop.js` | The last picture of the ride, small, for the board setup and the leaderboard to blur behind them |
 | `ghostPose.js` | Lean, ride height and missing speed for GPX and CSV ghosts, from their line and the rider model |
 | `underwater.js` | The picture with the eye under the surface: the surface from below, sun shafts, the wave from inside, and the split at the waterline |
 | `propeller.js` | The propeller: revs, folding and blur |
@@ -184,6 +185,14 @@ Antti asked for column headers and columns for the name, brand, the country a ri
 - **Top** is a new `topKmh` field: the fastest ghost frame when the lap is saved (`ghostTopKmh` in `cloud.js`). A lap saved before this, with a ghost on this device, gets it from the ghost.
 - **Representing** is a new `country` field, an ISO alpha-2 code (`countries.js`). The save dialog has a picker under the name. The choice is kept in localStorage `efoil_country`; the first guess is the browser's region.
 - **Worker:** `cloudflare/worker.js` stores and returns `top_kmh` and `country`. The live D1 table needs `cloudflare/migrate-2026-12-14-lap-stats.sql` first (two columns, and a backfill of top speed from stored ghosts), then `npx wrangler deploy`. Deploying the worker before the migration breaks saving and reading laps. Until both are done, cloud laps show Line and Avg but — for Top and Representing; laps from this device show theirs.
+
+### Finger scrolling and the board setup's look (28 December 2026, waiting for Antti's check in Safari and on the iPad)
+
+- The page cancels every finger drag outside a list of panels (the `touchmove` listener in `engine.js`), and the leaderboard was not on it, so only a wheel or trackpad scrolled it. `.lb-scroll` is on the list now. A new panel that scrolls has to be added there too.
+- The leaderboard has the board setup's look: the ride or the globe where it stood, blurred, thin lines between the laps and no boxes, blue underlines for the filters. The board opens with the next frame, whose picture it takes (`wantsPicture`, `cover`), and the game pauses after that. If no frame comes within 0.4 s it opens on plain dark blue.
+- The header and the rider column stay put with nothing behind them, so the same picture is drawn twice more (`.lb-strip`) between them and the cells that slide under. The header's own cells are cut at the rider by `cutHeader`.
+- The picture now has the city or town in it too, which the board setup's lacked (`pictureLayers` in `engine.js`).
+- On a phone on its side the headings over the filters go, to leave room for the laps.
 
 ## Minimal ride HUD (13 December 2026, waiting for Antti's check in Safari)
 

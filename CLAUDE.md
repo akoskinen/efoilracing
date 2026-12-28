@@ -110,6 +110,13 @@ Switching sides used to pause at upright: below 30° the turn radius was interpo
 
 The leaderboard is a table now: Rider, Brand, Representing, Line, Avg, Top and Time, each sortable from its header, with the header pinned on top and the rider pinned on the left so the rows scroll sideways on a phone. The save dialog asks which country the rider represents. Top speed and country are new lap fields, so the live D1 board needs `cloudflare/migrate-2026-12-14-lap-stats.sql` before the new worker is deployed; ask Antti before touching the live board. Details are in the roadmap under "Leaderboard columns".
 
+## Just landed: the leaderboard scrolls by finger and looks like the board setup (waiting for Antti's check in Safari and on the iPad)
+
+Branch `cursor/leaderboard-touch`, 28 December 2026. Details are in the roadmap under "Finger scrolling and the board setup's look".
+
+- The page cancels finger drags everywhere but in a list of panels (`touchmove` in `engine.js`). A new panel that scrolls must be added to it, or it won't move on a touch screen.
+- Behind the leaderboard is the ride, blurred, as in the board setup (Antti likes that look). `backdrop.js` takes the picture for both. Keep it: thin lines, no boxes.
+
 ## Live: minimal ride HUD
 
 Antti wants the race to be the focus and the UI as small as possible: mostly white and the blue link colour, no big headlines or coloured pills. While riding, everything but the meter fades out until the mouse moves or the board stops, and the Pegasus shrinks to 65% with its top edge fixed. All links sit in the top-right corner (Z is one of them now). The top left has "vs <ghost>", **G Next lap** (latest lap, best lap, a pinned leaderboard or file ghost, racing lines), and a small lap list that opens on tap. **R** always replays your own latest lap. Details are in the roadmap under "Minimal ride HUD". The touch controls show only on a phone or tablet (`ridingByTouch`: touch points and a coarse main pointer) with no gamepad connected; `ontouchstart` alone also matched Antti's Mac.

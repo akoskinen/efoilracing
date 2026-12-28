@@ -12,6 +12,7 @@ import {
 import { fetchRealLaps, fetchRealLap } from './realLaps.js';
 import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
+import { takePicture } from './backdrop.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -213,6 +214,8 @@ export class HighScoreManager {
     this.inputForm = this.createInputForm();
     this.board = this.createBoard();
     this.isVisible = false;
+    // Asks the game for a picture of the ride to stand in front of, see cover().
+    this.wantsPicture = false;
     this.transitionTimer = null;
     this.gamePaused = false;
     this.filters = { kind: 'all', period: 'all', brand: 'all' };
@@ -334,20 +337,39 @@ export class HighScoreManager {
       #save-btn { background: #fff; color: #12181c; font-weight: 650; }
       #cancel-btn { background: rgba(255,255,255,0.1); color: #fff; }
 
+      /* The leaderboard looks like the board setup: the ride, blurred, behind it. */
       .lb {
+        position: relative;
+        overflow: hidden;
         box-sizing: border-box;
         width: 100%;
         height: 100%;
         display: flex;
         flex-direction: column;
         padding:
-          max(18px, env(safe-area-inset-top))
-          max(20px, env(safe-area-inset-right))
-          max(16px, env(safe-area-inset-bottom))
-          max(20px, env(safe-area-inset-left));
-        background:
-          radial-gradient(1100px 420px at 50% -12%, rgba(90, 160, 190, 0.16), transparent 62%),
-          #0c1418;
+          max(24px, env(safe-area-inset-top))
+          max(36px, env(safe-area-inset-right))
+          0
+          max(36px, env(safe-area-inset-left));
+        background: #0b151c;
+        font-family: system-ui, -apple-system, Helvetica, sans-serif;
+      }
+      .lb > * { position: relative; z-index: 1; }
+      .lb > .lb-behind { position: absolute; inset: 0; z-index: 0; }
+      .lb-behind { pointer-events: none; }
+      .lb-behind canvas {
+        position: absolute;
+        inset: -4%;
+        width: 108%;
+        height: 108%;
+        filter: blur(9px) brightness(.8);
+      }
+      .lb:not(.pictured) .lb-behind canvas { display: none; }
+      .lb-behind::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(180deg, rgba(8,18,26,.62), rgba(8,18,26,.5) 34%, rgba(6,14,20,.72));
       }
       .lb-head {
         display: flex;
@@ -364,47 +386,50 @@ export class HighScoreManager {
       }
       .lb h2 { margin: 2px 0 0; font-size: clamp(22px, 3vw, 34px); font-weight: 680; letter-spacing: -0.02em; }
       .lb-close {
-        min-width: 44px;
+        min-width: 76px;
         min-height: 44px;
-        padding: 0 16px;
-        border-radius: 999px;
-        border: 1px solid rgba(255,255,255,0.16);
-        background: transparent;
-        color: #fff;
+        padding: 0 18px;
+        border-radius: 10px;
+        border: 0;
+        background: #fff;
+        color: #08202e;
         font: inherit;
-        font-size: 14px;
+        font-size: 15px;
+        font-weight: 650;
         cursor: pointer;
       }
       .lb-filters {
         display: flex;
         flex-wrap: wrap;
-        gap: 14px 22px;
-        margin: 18px 0 8px;
+        gap: 10px 40px;
+        margin: 16px 0 8px;
       }
-      .lb-filter { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .lb-filter { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
       .lb-filter-label {
-        font-size: 11px;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: rgba(255,255,255,0.42);
+        font-size: 13px;
+        color: #b9cad5;
       }
-      .lb-seg { display: flex; flex-wrap: wrap; gap: 6px; }
+      .lb-seg { display: flex; flex-wrap: wrap; gap: 0 20px; }
       .lb-choice {
+        min-width: 32px;
         min-height: 44px;
-        padding: 0 14px;
-        border-radius: 999px;
-        border: 1px solid rgba(255,255,255,0.14);
-        background: transparent;
-        color: rgba(255,255,255,0.8);
+        padding: 3px 0 0;
+        text-align: left;
+        border: 0;
+        border-bottom: 3px solid transparent;
+        background: none;
+        color: #c9d7df;
         font: inherit;
-        font-size: 14px;
+        font-size: 16px;
         cursor: pointer;
       }
       .lb-choice[aria-pressed="true"] {
-        background: #fff;
-        color: #12181c;
-        border-color: #fff;
+        color: #fff;
+        font-weight: 600;
+        border-bottom-color: #7fd4ff;
       }
+      .lb button:focus-visible { outline: 2px solid #7fd4ff; outline-offset: 3px; }
+      .lb-status:empty { display: none; }
       .lb-status {
         min-height: 1.2em;
         margin: 0 0 8px;
@@ -413,20 +438,41 @@ export class HighScoreManager {
       }
       /* The table scrolls both ways inside .lb-scroll: rows sideways on a
          phone, with the header pinned on top and the rider pinned on the left. */
+      .lb-list { flex: 1; min-height: 0; }
       .lb-scroll {
-        flex: 1;
+        height: 100%;
+        box-sizing: border-box;
         overflow: auto;
-        padding: 0 0 8px;
-        -webkit-overflow-scrolling: touch;
-        overscroll-behavior-x: contain;
+        padding: 0 0 max(16px, env(safe-area-inset-bottom));
+        overscroll-behavior: contain;
+        scrollbar-color: rgba(255,255,255,.35) transparent;
       }
+      /* The same picture twice more: between the rows and the header, and between
+         the riders and the cells that slide under them. What scrolls goes out of
+         sight there, and the pinned parts need no boxes of their own. */
+      .lb-strip {
+        position: absolute;
+        inset: 0 0 auto;
+        height: 44px;
+        z-index: 2;
+        overflow: hidden;
+        pointer-events: none;
+        -webkit-mask-image: linear-gradient(#000 78%, transparent);
+        mask-image: linear-gradient(#000 78%, transparent);
+      }
+      .lb-strip.is-side {
+        inset: 0 auto 0 0;
+        width: 0;
+        height: auto;
+        z-index: 0;
+        -webkit-mask-image: none;
+        mask-image: none;
+      }
+      .lb-strip .lb-behind { position: absolute; background: #0b151c; }
       .lb-table {
         /* Shares equal to the least widths, or one wide column stretches all the others. */
         --lb-cols: minmax(170px, 170fr) minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
           5.6rem 6.4rem 6.4rem 7.4rem 5.2rem;
-        --lb-bg: #0c1418;
-        --lb-row: #141c20;
-        --lb-row-picked: #222a2e;
         width: max-content;
         min-width: 100%;
       }
@@ -439,16 +485,12 @@ export class HighScoreManager {
       .lb-header {
         position: sticky;
         top: 0;
-        z-index: 2;
+        z-index: 3;
         padding: 0 16px 0 0;
-        background: var(--lb-bg);
       }
-      .lb-header .lb-lead { background: var(--lb-bg); border-left-color: transparent; z-index: 3; }
       .lb-head-cell {
-        font-size: 11px;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: rgba(255,255,255,0.42);
+        font-size: 13px;
+        color: #b9cad5;
         white-space: nowrap;
       }
       .lb-head-cell.is-num { text-align: right; }
@@ -469,12 +511,11 @@ export class HighScoreManager {
       .lb-sort:hover { color: rgba(255,255,255,0.8); }
       .lb-sort[aria-pressed="true"] { color: #fff; }
       .lb-sort .lb-arrow { display: inline-block; width: 1em; text-align: center; }
-      .lb-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+      .lb-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
       .lb-row {
         min-height: 64px;
         padding: 0 16px 0 0;
-        border-radius: 12px;
-        background: var(--lb-row);
+        border-top: 1px solid rgba(255,255,255,0.16);
       }
       .lb-lead {
         position: sticky;
@@ -487,9 +528,9 @@ export class HighScoreManager {
         min-width: 0;
         padding: 10px 8px 10px 13px;
         border-left: 3px solid transparent;
-        border-radius: 12px 0 0 12px;
-        background: var(--lb-row);
       }
+      /* The picture under the rider hides the row's own line and tint. */
+      .lb-row .lb-lead { margin-top: -1px; border-top: 1px solid rgba(255,255,255,0.16); }
       .lb-row.is-real .lb-lead { border-left-color: #7ec8e3; }
       .lb-row.is-sim .lb-lead { border-left-color: #e0b15a; }
       .lb-rank {
@@ -498,7 +539,7 @@ export class HighScoreManager {
         font-size: 15px;
         color: rgba(255,255,255,0.55);
       }
-      .lb-header .lb-rank { font-size: 11px; color: inherit; }
+      .lb-header .lb-rank { font-size: 13px; color: inherit; }
       .lb-who, .lb-gear { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .lb-name { font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .lb-brand { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -551,7 +592,7 @@ export class HighScoreManager {
         min-height: 44px;
         padding: 0 16px;
         border: none;
-        border-radius: 999px;
+        border-radius: 10px;
         background: rgba(255,255,255,0.1);
         color: #fff;
         font: inherit;
@@ -562,7 +603,7 @@ export class HighScoreManager {
       .lb-empty {
         position: sticky;
         left: 0;
-        max-width: calc(100vw - 40px);
+        max-width: calc(100vw - 72px);
         padding: 48px 8px;
         text-align: center;
         color: rgba(255,255,255,0.62);
@@ -586,7 +627,7 @@ export class HighScoreManager {
         min-height: 44px;
         padding: 0 16px;
         border: none;
-        border-radius: 999px;
+        border-radius: 10px;
         font: inherit;
         font-size: 14px;
         cursor: pointer;
@@ -628,9 +669,8 @@ export class HighScoreManager {
       .lb-pick[aria-pressed="true"] { background: #fff; border-color: #fff; color: #10181f; font-weight: 700; }
       .lb.picking .lb-row.no-ride { opacity: 0.45; }
       .lb:is(.editing, .picking) .lb-row:not(.no-ride) { cursor: pointer; }
-      .lb:is(.editing, .picking) .lb-row.is-selected,
-      .lb:is(.editing, .picking) .lb-row.is-selected .lb-lead { background: var(--lb-row-picked); }
-      .lb:is(.editing, .picking) .lb-row.is-selected { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.28); }
+      .lb:is(.editing, .picking) .lb-row.is-selected { background: linear-gradient(90deg, transparent var(--lb-lead), rgba(127,212,255,0.2) 0); }
+      .lb:is(.editing, .picking) .lb-row.is-selected .lb-lead { background: rgba(127,212,255,0.2); }
       @media (max-width: 720px) {
         .lb-table {
           --lb-cols: minmax(150px, 150fr) minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
@@ -639,6 +679,15 @@ export class HighScoreManager {
         .lb-header, .lb-row { column-gap: 12px; }
         .lb-time { font-size: 18px; }
         .lb h2 { font-size: 24px; }
+        .lb { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
+        .lb-empty { max-width: calc(100vw - 40px); }
+      }
+      /* A phone on its side: hardly any height. */
+      @media (max-height: 560px) {
+        .lb { padding-top: max(12px, env(safe-area-inset-top)); }
+        .lb-kicker, .lb-filter-label { display: none; }
+        .lb-filters { margin: 4px 0; gap: 0 36px; }
+        .lb-status { margin: 0 0 4px; }
       }
     `;
     document.head.appendChild(styleEl);
@@ -675,6 +724,13 @@ export class HighScoreManager {
 
   createBoard() {
     const board = el('div', 'lb');
+    const behind = () => {
+      const box = el('div', 'lb-behind');
+      box.setAttribute('aria-hidden', 'true');
+      box.append(document.createElement('canvas'));
+      return box;
+    };
+    board.append(behind());
     const head = el('div', 'lb-head');
     const titles = el('div');
     titles.append(el('p', 'lb-kicker', 'Leaderboard'));
@@ -685,7 +741,7 @@ export class HighScoreManager {
     places.hidden = true;
     titles.append(places);
     head.append(titles);
-    const close = el('button', 'lb-close', document.body.classList.contains('phone') ? 'Close' : 'Esc');
+    const close = el('button', 'lb-close', window.matchMedia('(pointer: coarse)').matches ? 'Close' : 'Esc');
     close.type = 'button';
     close.setAttribute('aria-label', 'Close leaderboard');
     const replay = el('button', 'lb-replay', 'Replay laps together');
@@ -749,7 +805,33 @@ export class HighScoreManager {
     table.append(header);
     table.append(el('ol', 'lb-rows'));
     scroll.append(table);
-    board.append(scroll);
+    const strips = [el('div', 'lb-strip'), el('div', 'lb-strip is-side')];
+    for (const strip of strips) strip.append(behind());
+    const list = el('div', 'lb-list');
+    list.append(scroll, ...strips);
+    board.append(list);
+    // The header's own cells can't slide under a picture, so they are cut at the rider.
+    const cutHeader = () => {
+      const [lead, ...cells] = header.children;
+      const edge = scroll.scrollLeft + lead.offsetWidth;
+      for (const cell of cells) {
+        const cut = edge - cell.offsetLeft;
+        cell.style.clipPath = cut > 0 ? `inset(0 0 0 ${cut}px)` : '';
+      }
+    };
+    scroll.addEventListener('scroll', cutHeader, { passive: true });
+    // Every strip's picture lies exactly over the one behind them all.
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      const [all, at] = [board.getBoundingClientRect(), list.getBoundingClientRect()];
+      const lead = header.firstChild.offsetWidth;
+      table.style.setProperty('--lb-lead', lead + 'px');
+      strips[0].style.height = header.offsetHeight + 'px';
+      strips[1].style.width = lead + 'px';
+      for (const strip of strips) Object.assign(strip.firstChild.style, {
+        left: all.left - at.left + 'px', top: all.top - at.top + 'px', width: all.width + 'px', height: all.height + 'px'
+      });
+      cutHeader();
+    }).observe(list);
 
     board.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
@@ -1315,14 +1397,34 @@ export class HighScoreManager {
         : '';
     }
     this.render();
-    this.openTimer = setTimeout(() => {
-      this.overlay.classList.add('highscore-overlay-visible');
-      this.board.classList.add('highscore-content-visible');
-      pauseGame();
-      this.gamePaused = true;
-    }, 50);
+    // It shows with the next frame, whose picture it stands in front of. Where no
+    // frame comes, as in a paused game, it shows without one.
+    this.board.classList.remove('pictured');
+    this.wantsPicture = true;
+    this.openTimer = setTimeout(() => this.reveal(), 400);
     this.loadCloud();
     this.loadRealLaps();
+  }
+
+  /** The game's frame, just drawn, as the backdrop. Called by the game loop. */
+  cover(layers) {
+    const [back, ...strips] = this.board.querySelectorAll('.lb-behind canvas');
+    if (takePicture(back, layers)) {
+      for (const strip of strips) takePicture(strip, [back]);
+      this.board.classList.add('pictured');
+    }
+    this.reveal();
+  }
+
+  reveal() {
+    clearTimeout(this.openTimer);
+    this.wantsPicture = false;
+    // Laid out once while unseen, or it would not fade in.
+    void this.board.offsetWidth;
+    this.overlay.classList.add('highscore-overlay-visible');
+    this.board.classList.add('highscore-content-visible');
+    pauseGame();
+    this.gamePaused = true;
   }
 
   updateBrands() {
@@ -1619,6 +1721,7 @@ export class HighScoreManager {
   hideOverlay() {
     this.stopPadWatch();
     clearTimeout(this.openTimer);
+    this.wantsPicture = false;
     this.cancelPendingTransitions();
     this.editing = false;
     this.selected.clear();
