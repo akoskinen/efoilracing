@@ -405,6 +405,17 @@ Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap unde
 - The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
 - Steering the camera under water during the tour along the racing line now ends the tour and dives at the board. Before, nothing went under for those 20 seconds.
 
+## Just landed: the track designer, made solid (waiting for Antti's check in Safari and on the iPad)
+
+Branch `cursor/track-designer`, 28 December 2026. Details are in the roadmap under "Milestone: the track designer".
+
+- Deleting a buoy left a copy: Delete took only its turn out of the course order, and the buoy stayed on the water. All such changes go through `trackEdit.js` now, tested. A buoy picked on the map goes with all its turns, a row in the list is one turn, and a buoy goes with its last turn.
+- Undo compares whole states after every `commit()`. Never announce a step beforehand.
+- **Tracks** has "My tracks" (this device) and "Shared tracks" (everyone). Signed in as admin, Antti can update, add and remove shared ones there. The password is the board's write token, the same as for deleting laps. The board checks it on every change; the page only hides the buttons.
+- **The first change made that way puts the whole shared list on the board, and from then on the board's list is what everyone gets.** `efoil-tracks-2026.json` is then only the fallback, so editing it changes nothing for riders. An update keeps the track's id, since its laps are stored under it.
+- Anyone else can **Send for approval…**: a file that Antti opens with Import and adds.
+- Laps on a rider's own tracks, drafts and share links stay on the device (`isSharedCourse` in `trackSchema.js`), kept by layout.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

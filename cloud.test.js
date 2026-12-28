@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deleteLapsAsking, putTrackLibrary, fetchTrackLibrary, LIBRARY_KEY, CLOUD_URL, writeToken } from './cloud.js';
+import {
+  checkWriteToken, deleteLapsAsking, putCatalogueTrack, removeCatalogueTrack, putTrackLibrary, fetchTrackLibrary, LIBRARY_KEY, CLOUD_URL, writeToken
+} from './cloud.js';
 
 // A stand-in for the track board in cloudflare/worker.js.
 function fakeBoard({ failKey = null, status = 200 } = {}) {
@@ -110,4 +112,40 @@ test('more laps than the board takes at once go in parts', async t => {
   const laps = fakeLaps(ids);
   assert.equal(await deleteLapsAsking(ids, () => 'right'), 'ok');
   assert.equal(laps.size, 0);
+});
+
+test('the first change to the catalogue puts all of it on the board, later ones only the course', async () => {
+  const board = fakeBoard();
+  const shipped = [course('a1'), course('b2')];
+  await putCatalogueTrack({ ...course('b2'), name: 'New name' }, shipped);
+  assert.deepEqual(board.rows.get(LIBRARY_KEY).ids, ['a1', 'b2']);
+  assert.equal(board.rows.get('b2').name, 'New name');
+
+  board.puts.length = 0;
+  await putCatalogueTrack({ ...course('a1'), name: 'Other' }, shipped);
+  assert.deepEqual(board.puts, ['a1']);
+
+  await putCatalogueTrack(course('c3'), shipped);
+  assert.deepEqual(board.rows.get(LIBRARY_KEY).ids, ['a1', 'b2', 'c3']);
+
+  await removeCatalogueTrack('a1', shipped);
+  assert.deepEqual((await fetchTrackLibrary()).tracks.map(t => t.id), ['b2', 'c3']);
+});
+
+test('the last course cannot be removed, or everyone would get the old list back', async () => {
+  const board = fakeBoard();
+  await putTrackLibrary([course('a1')]);
+  await assert.rejects(removeCatalogueTrack('a1', []));
+  assert.deepEqual(board.rows.get(LIBRARY_KEY).ids, ['a1']);
+});
+
+test('the board says whether a password is right', async () => {
+  const answers = [[401, 'refused'], [400, 'ok'], [503, 'offline']];
+  for (const [status, said] of answers) {
+    globalThis.fetch = async () => new Response('{}', { status });
+    assert.equal(await checkWriteToken('some-token'), said);
+  }
+  globalThis.fetch = async () => { throw new Error('no network'); };
+  assert.equal(await checkWriteToken('some-token'), 'offline');
+  assert.equal(await checkWriteToken(''), 'refused');
 });

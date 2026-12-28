@@ -39,6 +39,8 @@ import { fetchTrackLibrary } from './cloud.js';
 
 export const TRACK_SCHEMA_VERSION = 3;
 export const DRAFT_STORAGE_KEY = 'efoil_track_draft';
+// A draft with unsaved work that something else was opened over.
+export const DRAFT_ASIDE_KEY = 'efoil_track_draft_aside';
 export const LINE_CAPTURE_KEY = 'efoil_line_capture';
 export const LINE_RECORD_META_KEY = 'efoil_line_record_meta';
 
@@ -525,8 +527,14 @@ export function loadUserTrackPresets() {
   }
 }
 
+// False when the browser has no room left, and then nothing has changed.
 function saveUserTrackPresets(list) {
-  localStorage.setItem(TRACK_PRESETS_STORAGE_KEY, JSON.stringify(list));
+  try {
+    localStorage.setItem(TRACK_PRESETS_STORAGE_KEY, JSON.stringify(list));
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 export function saveUserTrackPreset(track, name) {
@@ -541,8 +549,13 @@ export function saveUserTrackPreset(track, name) {
   const place = placeFromTrack(track);
   if (place) preset.place = place;
   list.unshift(preset);
-  saveUserTrackPresets(list);
-  return preset;
+  return saveUserTrackPresets(list) ? preset : null;
+}
+
+/** `place` for a track that was at `old`. Moved far, it may be in another country. */
+export function movedPlace(old, place) {
+  const near = old && Number.isFinite(old.lat) && Number.isFinite(old.lng) && haversineMeters(old, place) < 5000;
+  return near ? { ...old, ...place } : place;
 }
 
 export function replaceUserTrackPreset(id, track, name) {
@@ -558,10 +571,11 @@ export function replaceUserTrackPreset(id, track, name) {
     track: trackAsSavedTrack(track, nm)
   };
   const place = placeFromTrack(track);
-  if (place) next.place = { ...(list[i].place || {}), ...place };
+  if (place) next.place = movedPlace(list[i].place, place);
+  // Its place on the map was taken away. One that never had one keeps the country found by its name.
+  else if (hasGeo(list[i].track)) delete next.place;
   list[i] = next;
-  saveUserTrackPresets(list);
-  return next;
+  return saveUserTrackPresets(list) ? next : null;
 }
 
 export function patchUserTrackPreset(id, patch) {
@@ -581,6 +595,12 @@ export function deleteUserTrackPreset(id) {
   return list;
 }
 
+/** A shared course by id, whatever the rider has saved under the same one. */
+export function sharedTrackById(id) {
+  const shipped = globalTrackList.find(p => p.id === id);
+  return shipped ? { ...shipped, builtin: false, kind: 'track' } : null;
+}
+
 export function getTrackPresetById(id) {
   const builtin = BUILTIN_TRACK_PRESETS.find(p => p.id === id);
   if (builtin) {
@@ -594,12 +614,12 @@ export function getTrackPresetById(id) {
   }
   const saved = loadUserTrackPresets().find(p => p.id === id);
   if (saved) return { ...saved, builtin: false, kind: saved.kind || 'track' };
-  const shipped = globalTrackList.find(p => p.id === id);
-  if (!shipped) return null;
-  return { ...shipped, builtin: false, kind: 'track' };
+  return sharedTrackById(id);
 }
 
 export const TRACK_LIBRARY_KIND = 'efoil-track-library';
+// One track, sent in for the shared catalogue.
+export const TRACK_SUBMISSION_KIND = 'efoil-track-submission';
 export const LAST_RIDE_STORAGE_KEY = 'efoil_last_ride_id';
 
 export function countryGroupForPlace(place) {
@@ -674,6 +694,21 @@ function asLibraryEntry(obj) {
   return null;
 }
 
+const textOf = (v, most) => (typeof v === 'string' ? v.trim().slice(0, most) : '');
+
+/** The file a designer sends in for approval. */
+export function trackSubmission(track, { by = '', message = '' } = {}) {
+  return {
+    kind: TRACK_SUBMISSION_KIND,
+    schemaVersion: 1,
+    sentAt: new Date().toISOString(),
+    by: textOf(by, 60),
+    message: textOf(message, 1000),
+    name: track.name || '',
+    track: serializeTrack(track)
+  };
+}
+
 /** Parse a single-track file or a multi-track library backup. */
 export function parseTrackImport(parsed) {
   if (parsed && (parsed.kind === TRACK_LIBRARY_KIND || Array.isArray(parsed.tracks))) {
@@ -693,48 +728,68 @@ export function parseTrackImport(parsed) {
     };
   }
   const one = asLibraryEntry(parsed);
-  if (one) return { type: 'track', track: one.track, entry: one, errors: [] };
+  if (one) {
+    const result = { type: 'track', track: one.track, entry: one, errors: [] };
+    if (parsed.kind === TRACK_SUBMISSION_KIND) {
+      result.submission = { by: textOf(parsed.by, 60), message: textOf(parsed.message, 1000), sentAt: textOf(parsed.sentAt, 40) };
+    }
+    return result;
+  }
   return { type: null, errors: ['Unrecognized JSON — expected a track or an efoil track library'] };
 }
 
-/** Merge imported library entries into local saved tracks. Never overwrites an existing id. */
-export function mergeImportedTrackPresets(entries) {
+/**
+ * Adds a library's tracks to the saved ones. A track that is already there, or
+ * already shared, is left alone. One saved under the same id that differs is
+ * named in `changed`, and replaced when `replace` is set.
+ */
+export function mergeImportedTrackPresets(entries, { replace = false } = {}) {
   const list = loadUserTrackPresets();
-  const byId = new Map(list.map(p => [p.id, p]));
+  const print = p => p.name + JSON.stringify(serializeTrack(structuredClone(p.track)));
+  const have = new Set([...globalTrackList, ...list].map(print));
   let imported = 0;
   let skipped = 0;
   const names = [];
+  const changed = [];
+  const invalid = [];
   for (const raw of entries || []) {
     const src = raw.track || raw;
-    const { errors } = validateTrack(src);
-    if (errors.length) {
+    const name = (raw.name && String(raw.name).trim().slice(0, 80)) || src.name || 'Imported track';
+    if (validateTrack(src).errors.length) {
       skipped += 1;
+      invalid.push(String(name));
       continue;
     }
-    if (raw.id && byId.has(raw.id)) {
-      skipped += 1;
-      continue;
-    }
-    const name = (raw.name && String(raw.name).trim()) || src.name || 'Imported track';
+    const id = /^[A-Za-z0-9_-]{1,80}$/.test(raw.id) ? raw.id : null;
     const preset = {
-      id: newPresetId(),
+      id,
       name,
       savedAt: raw.savedAt || new Date().toISOString(),
       kind: 'track',
       track: trackAsSavedTrack(src, name)
     };
-    if (raw.place) preset.place = raw.place;
-    else {
-      const place = placeFromTrack(preset.track);
-      if (place) preset.place = place;
+    const place = raw.place || placeFromTrack(preset.track);
+    if (place) preset.place = place;
+    if (have.has(print(preset))) {
+      skipped += 1;
+      continue;
     }
-    list.unshift(preset);
-    byId.set(preset.id, preset);
+    const at = id ? list.findIndex(p => p.id === id) : -1;
+    if (at >= 0) {
+      changed.push(name);
+      if (!replace) continue;
+      list[at] = preset;
+    } else {
+      // Under a shared course's id it would hide that course on the map.
+      if (!id || globalTrackList.some(p => p.id === id)) preset.id = newPresetId();
+      list.unshift(preset);
+    }
+    have.add(print(preset));
     imported += 1;
     names.push(name);
   }
-  if (imported) saveUserTrackPresets(list);
-  return { imported, skipped, names };
+  if (imported && !saveUserTrackPresets(list)) return { imported: 0, skipped, names: [], changed: [], invalid, full: true };
+  return { imported, skipped, names, changed, invalid };
 }
 
 /** Restore a saved track's map anchor from geo, or from stored/looked-up place. */
@@ -782,42 +837,84 @@ export function trackBBox(track) {
   return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY };
 }
 
-export function validateTrack(track) {
-  const errors = [];
-  const warnings = [];
+// Files come from strangers too, so a track has limits: far past any course, but
+// near enough that one bad number can't freeze the page or the map.
+const FAR_M = 20000;
+const MOST_BUOYS = 300;
+const MOST_LINES = 40;
+const MOST_POINTS = 20000;
 
-  if (!track || typeof track !== 'object') {
-    return { errors: ['Track data is not an object'], warnings };
+const onChart = (...v) => v.every(n => Number.isFinite(n) && Math.abs(n) <= FAR_M);
+
+/** What makes the data unreadable, as opposed to a course that isn't finished yet. */
+export function trackFaults(track) {
+  if (!track || typeof track !== 'object' || Array.isArray(track)) return ['Track data is not an object'];
+  const faults = [];
+  if (track.name != null && typeof track.name !== 'string') faults.push('The track name is not text');
+  if (!Array.isArray(track.buoys)) return [...faults, 'Track has no buoy list'];
+  if (track.buoys.length > MOST_BUOYS) return [...faults, `Track has more than ${MOST_BUOYS} buoys`];
+  track.buoys.forEach((b, i) => {
+    if (!b || !onChart(b.x, b.y)) faults.push(`Buoy ${i + 1} has invalid coordinates`);
+  });
+  if (track.visits != null && (!Array.isArray(track.visits) || track.visits.length > MOST_BUOYS * 4)) {
+    faults.push('The course order is not valid');
   }
-  if (!Array.isArray(track.buoys)) {
-    errors.push('Track has no buoy list');
-  } else {
-    track.buoys.forEach((b, i) => {
-      if (!Number.isFinite(b?.x) || !Number.isFinite(b?.y)) {
-        errors.push(`Buoy ${i + 1} has invalid coordinates`);
-      }
-    });
-    const turns = track.buoys.filter(b => b.type !== 'marker');
-    if (turns.length < 2) warnings.push('Fewer than 2 turn buoys — the course has no real lap shape yet');
+  const gate = track.gate;
+  if (gate != null && typeof gate !== 'object') faults.push('The gate is not valid');
+  for (const s of [gate?.start, gate?.finish]) {
+    if (s && !(isSegment(s) && onChart(s.x1, s.y1, s.x2, s.y2))) faults.push('A gate has invalid coordinates');
+  }
+  const sp = track.startPosition;
+  if (sp && !onChart(sp.x, sp.y)) faults.push('The start position has invalid coordinates');
+  const origin = track.geo?.origin;
+  if (origin && !(Math.abs(origin.lat) <= 85 && Math.abs(origin.lng) <= 180)) faults.push('The place on the map is not valid');
+  const lines = track.racingLines;
+  if (lines != null && (!Array.isArray(lines) || lines.length > MOST_LINES)) faults.push('The racing lines are not valid');
+  else for (const l of lines || []) {
+    const pts = l?.points || [];
+    const frames = l?.ghost?.frames || [];
+    if (!Array.isArray(pts) || !Array.isArray(frames) || pts.length > MOST_POINTS || frames.length > MOST_POINTS
+      || !pts.every(p => p && onChart(p.x, p.y))) {
+      faults.push('A racing line has invalid points');
+      break;
+    }
+  }
+  return faults;
+}
+
+export function validateTrack(track) {
+  const errors = trackFaults(track);
+  const warnings = [];
+  if (errors.length) return { errors, warnings };
+
+  const turns = track.buoys.filter(b => b.type !== 'marker');
+  if (turns.length < 2) warnings.push('Fewer than 2 turn buoys — the course has no real lap shape yet');
+  if (Array.isArray(track.visits)) {
+    const used = new Set(track.visits.map(v => v?.buoy));
+    const idle = track.buoys.filter((b, i) => b.type !== 'marker' && !used.has(i)).length;
+    if (idle) {
+      warnings.push(`${idle === 1 ? 'A turn buoy is' : `${idle} turn buoys are`} not in the course order (marked “?”). `
+        + 'Delete it, make it a marker, or use + Add a turn.');
+    }
   }
 
   if (!track.gate || !isSegment(track.gate.start)) {
     errors.push('Track needs a start/finish gate');
   } else {
-    if (segLength(track.gate.start) < 5) warnings.push('Start gate is narrower than 5 m');
-    if (track.gate.sameStartFinish === false && !isSegment(track.gate.finish)) {
-      errors.push('Separate finish gate is enabled but has not been placed');
+    const checkGate = (seg, name) => {
+      if (segLength(seg) < 1) errors.push(`The ${name} gate has no width — drag its ends apart`);
+      else if (segLength(seg) < 5) warnings.push(`${name === 'start' ? 'Start' : 'Finish'} gate is narrower than 5 m`);
+    };
+    checkGate(track.gate.start, 'start');
+    if (track.gate.sameStartFinish === false) {
+      if (!isSegment(track.gate.finish)) errors.push('Separate finish gate is enabled but has not been placed');
+      else checkGate(track.gate.finish, 'finish');
     }
   }
 
-  if (!track.name || !String(track.name).trim()) warnings.push('Track has no name');
+  if (!track.name || !track.name.trim()) warnings.push('Track has no name');
   if (!track.startPosition || !Number.isFinite(track.startPosition.x)) {
     warnings.push('No start position set — the rider will start at a default spot');
-  }
-
-  const bbox = trackBBox(track);
-  if (bbox && (bbox.w > 300 || bbox.h > 160)) {
-    warnings.push(`Track area is ${Math.round(bbox.w)} × ${Math.round(bbox.h)} m — may not fit on smaller screens (recommended max ~300 × 160 m)`);
   }
 
   return { errors, warnings };
@@ -1329,7 +1426,7 @@ export function serializeTrack(track) {
         }
         if (l.ghost?.frames?.length) {
           o.ghost = {
-            lapTime: r1(l.ghost.lapTime),
+            lapTime: Math.round(l.ghost.lapTime * 1000) / 1000,
             frames: l.ghost.frames.map(packRacingLineGhostFrame)
           };
         }
@@ -1393,19 +1490,84 @@ export function decodeTrackFromParam(param) {
   }
 }
 
+/** False when the browser could not keep it (its storage is full or off). */
 export function saveDraft(track) {
-  localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(serializeTrack(track)));
+  try {
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(serializeTrack(track)));
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
-export function loadDraft() {
-  const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
-  if (!raw) return null;
+function readDraft(key) {
   try {
-    const track = JSON.parse(raw);
-    return validateTrack(track).errors.length ? null : track;
+    const track = JSON.parse(localStorage.getItem(key));
+    // An unfinished course is still a draft: only unreadable data is dropped.
+    return trackFaults(track).length ? null : track;
   } catch (e) {
     return null;
   }
+}
+
+export function loadDraft() {
+  return readDraft(DRAFT_STORAGE_KEY);
+}
+
+/** A track's contents as one string: two tracks are the same when these are. */
+export function trackPrint(track) {
+  try {
+    return JSON.stringify(serializeTrack(structuredClone(track)));
+  } catch (e) {
+    return '';
+  }
+}
+
+/** A saved or shared entry as the track it opens as: its name, and its place on the map. */
+export function trackFromEntry(entry) {
+  const track = structuredClone(entry.track);
+  track.name = entry.name || track.name;
+  const geo = geoFromSavedEntry(entry);
+  if (geo) track.geo = geo;
+  return track;
+}
+
+/**
+ * Something is about to be opened over the draft. A draft with work that is
+ * saved nowhere is put aside, so the designer can offer it back.
+ */
+export function setDraftAside(next) {
+  const draft = loadDraft();
+  if (!draft || !draft.buoys.length) return false;
+  const print = trackPrint(draft);
+  const known = [next, createDefaultTrack(), ...loadUserTrackPresets().map(trackFromEntry), ...globalTrackList.map(trackFromEntry)];
+  if (known.some(t => t && trackPrint(t) === print)) return false;
+  try {
+    localStorage.setItem(DRAFT_ASIDE_KEY, print);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function draftAside() {
+  return readDraft(DRAFT_ASIDE_KEY);
+}
+
+export function forgetDraftAside() {
+  localStorage.removeItem(DRAFT_ASIDE_KEY);
+}
+
+/**
+ * Do laps on this course belong on the shared leaderboard? Only when it is a
+ * course from the catalogue, ridden as it is there. A rider's own tracks,
+ * drafts and share links keep their laps on the device.
+ */
+export function isSharedCourse(key, track) {
+  if (key === 'official') return true;
+  if (!String(key).startsWith('saved_')) return false;
+  const shared = sharedTrackById(key.slice('saved_'.length));
+  return !!shared && layoutKey(shared.track) === layoutKey(track);
 }
 
 // --- Session CSV (eFoil Racing iOS app) → simulator ghost ---
@@ -2272,7 +2434,9 @@ export function layoutKey(track) {
   const pt = (x, y) => `${m(x - o.x)},${m(y - o.y)}`;
   const parts = copy.visits.map(v => {
     const b = track.buoys[v.buoy];
-    return `${pt(b.x, b.y)}${v.side === 'left' ? 'L' : 'R'}`;
+    // Neutral and 360° turns are other courses than a plain left or right.
+    const side = { left: 'L', right: 'R', neutral: 'N', '360-left': 'OL', '360-right': 'OR' };
+    return `${pt(b.x, b.y)}${side[normalizePassSide(v.side)] || 'R'}`;
   });
   const g = track.gate || {};
   const seg = s => (isSegment(s) ? `${pt(s.x1, s.y1)}>${pt(s.x2, s.y2)}` : '-');

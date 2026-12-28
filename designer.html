@@ -54,12 +54,12 @@
     /* Track presets dropdown */
     .menu-wrap { position: relative; }
     .menu-panel {
-      display: none; position: absolute; top: calc(100% + 4px); right: 0; z-index: 50;
-      min-width: 280px; max-width: 360px; max-height: 70vh; overflow-y: auto;
+      display: none; position: fixed; z-index: 50; box-sizing: border-box;
+      width: 360px; max-width: calc(100vw - 16px); overflow-y: auto; overscroll-behavior: contain;
       background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
       box-shadow: 0 12px 28px rgba(0,0,0,0.45); padding: 6px;
     }
-    .menu-wrap.open .menu-panel { display: block; }
+    .menu-panel.open { display: block; }
     .menu-panel .menu-label,
     .menu-panel .menu-country {
       font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px;
@@ -91,10 +91,14 @@
     }
     .menu-track-actions button:hover { background: rgba(255,255,255,0.08); }
     .menu-track-actions button:disabled { opacity: 0.38; pointer-events: none; }
-    .menu-panel .menu-item .del {
-      color: var(--muted); padding: 2px 6px; font-size: 12px; border-radius: 4px;
-    }
-    .menu-panel .menu-item .del:hover { color: var(--danger); background: rgba(255,93,93,0.12); }
+    .menu-panel .menu-item .menu-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .menu-row { display: flex; align-items: center; }
+    .menu-row .menu-item { flex: 1; min-width: 0; }
+    .menu-row .del { color: var(--muted); padding: 8px 10px; font-size: 12px; }
+    .menu-row .del:hover { color: var(--danger); background: rgba(255,93,93,0.12); }
+    .menu-track-actions button.danger { color: var(--danger); }
+    .menu-panel .menu-note { text-transform: none; letter-spacing: 0; opacity: 0.75; }
+    .menu-panel .menu-none { color: var(--muted); font-size: 13px; padding: 6px 10px; }
     .menu-panel .menu-sep { height: 1px; background: var(--border); margin: 6px 4px; }
     .menu-panel .menu-actions { display: flex; flex-direction: column; gap: 2px; padding-top: 2px; }
 
@@ -107,7 +111,8 @@
     #hint {
       position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%);
       background: rgba(0,0,0,0.55); color: var(--muted); padding: 5px 12px;
-      border-radius: 14px; font-size: 12px; pointer-events: none; white-space: nowrap;
+      border-radius: 14px; font-size: 12px; pointer-events: none; text-align: center;
+      width: max-content; max-width: calc(100% - 20px);
     }
 
     /* ---------- Sidebar ---------- */
@@ -241,6 +246,37 @@
     }
     #exportActions { display: flex; gap: 8px; justify-content: center; }
 
+    /* ---------- Sign-in and approval dialogs ---------- */
+    .dialog {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+      display: none; align-items: center; justify-content: center; z-index: 100;
+    }
+    .dialog.open { display: flex; }
+    .dialogBox {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 22px; width: 420px; max-width: 92vw;
+    }
+    .dialogBox h2 { margin: 0 0 4px; font-size: 18px; text-align: center; }
+    .dialogBox p { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; }
+    .dialogBox input:not([hidden]), .dialogBox textarea {
+      display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; font-family: inherit;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 9px 10px; font-size: 16px;
+    }
+    .dialogBox textarea { min-height: 70px; resize: vertical; }
+    .dialogNote { min-height: 18px; color: var(--warn); font-size: 13px; text-align: center; }
+    .dialogActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 10px; }
+
+    #saveState { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    #saveState.bad { color: var(--danger); }
+    button:disabled { opacity: 0.4; cursor: default; }
+    #asideBar {
+      position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 20px); box-sizing: border-box;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; z-index: 2;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 13px;
+    }
+    #asideBar[hidden] { display: none; }
+
     /* ---------- Briefing modal ---------- */
     #briefingModal {
       position: fixed; inset: 0; background: rgba(0,0,0,0.65);
@@ -258,6 +294,31 @@
       border: 1px solid var(--border); background: #0c1218;
     }
     #briefingActions { display: flex; gap: 8px; justify-content: center; margin-top: 14px; }
+
+    /* ---------- Fingers and small screens ---------- */
+    @media (pointer: coarse) {
+      button, .menu-panel button.menu-item, .row select, .row input[type="number"], .row input[type="text"] { min-height: 44px; }
+      .menu-track-actions button { min-height: 44px; padding: 4px 12px; font-size: 13px; }
+      .buoyItem .mini, .lineItem .mini, .menu-row .del { min-width: 40px; min-height: 44px; }
+      .lineItem .swatch { width: 26px; height: 26px; }
+      .row input[type="checkbox"] { width: 24px; height: 24px; }
+      /* Safari zooms the page into any field with smaller text. */
+      #trackName, .row input, .row select, .section textarea, .lineItem .lineName { font-size: 16px !important; }
+      #hint { display: none; }
+    }
+    /* A phone, either way up: one row of buttons that slides sideways. */
+    @media (max-width: 760px), (max-height: 500px) {
+      #topbar { flex-wrap: nowrap; overflow-x: auto; padding: 6px 8px; }
+      #topbar > * { flex-shrink: 0; }
+      #topbar .brand { display: none; }
+    }
+    @media (max-width: 760px) {
+      #trackName { width: 150px; }
+      #main { flex-direction: column; }
+      #canvasWrap { flex: 0 0 52%; }
+      #sidebar { width: auto; flex: 1; min-height: 0; border-left: 0; border-top: 1px solid var(--border); }
+      #hint { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -274,7 +335,9 @@
       <button id="toolStart" title="Click to place the start position, drag to aim (S)">Start pos</button>
     </div>
     <button id="btnFit" class="secondary" title="Fit track in view (F)">Fit view</button>
-    <button id="btnUndo" class="secondary" title="Undo (Cmd/Ctrl+Z)">Undo</button>
+    <button id="btnUndo" class="secondary" title="Undo (Cmd/Ctrl+Z)" aria-label="Undo">↶</button>
+    <button id="btnRedo" class="secondary" title="Redo (Shift+Cmd/Ctrl+Z)" aria-label="Redo">↷</button>
+    <span id="saveState" aria-live="polite"></span>
     <div class="spacer"></div>
     <div class="menu-wrap" id="presetsMenuWrap">
       <button id="btnPresets" class="secondary" title="Saved tracks and layout presets">Tracks ▾</button>
@@ -282,7 +345,7 @@
     </div>
     <button id="btnNew" class="secondary">New</button>
     <button id="btnImport" class="secondary">Import</button>
-    <button id="btnExport" class="secondary">Export JSON</button>
+    <button id="btnExport" class="secondary">Export</button>
     <button id="btnBriefing" class="secondary" title="Export a race briefing poster (PNG) with track map, notes and QR code">Briefing</button>
     <input type="file" id="importFile" accept=".json,application/json" style="display:none;">
     <button id="btnShare" class="secondary">Share</button>
@@ -293,7 +356,12 @@
     <div id="canvasWrap">
       <div id="geoMap"></div>
       <canvas id="designCanvas"></canvas>
-      <div id="hint">Scroll to zoom &middot; drag empty water to pan &middot; P racing line &middot; D distances &middot; drag course order to reorder &middot; Delete removes the selected turn</div>
+      <div id="hint">Scroll to zoom &middot; drag empty water to pan &middot; P racing line &middot; D distances &middot; drag course order to reorder &middot; Delete removes the selected buoy</div>
+      <div id="asideBar" hidden>
+        <span id="asideText"></span>
+        <button id="asideOpen" class="secondary">Open it</button>
+        <button id="asideForget" class="secondary">Delete it</button>
+      </div>
     </div>
 
     <div id="sidebar">
@@ -463,6 +531,34 @@
     <div id="exportActions">
       <button id="exportDownload" class="primary">Download</button>
       <button id="exportClose" class="secondary">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<div id="adminModal" class="dialog">
+  <form id="adminForm" class="dialogBox">
+    <h2>Admin sign-in</h2>
+    <p>For changing the shared tracks. The password is the leaderboard&rsquo;s write token, and this browser keeps it until you sign out.</p>
+    <input type="text" name="username" value="efoil-admin" autocomplete="username" hidden>
+    <input id="adminPassword" type="password" name="password" autocomplete="current-password" placeholder="Password" aria-label="Password">
+    <div id="adminNote" class="dialogNote" aria-live="polite"></div>
+    <div class="dialogActions">
+      <button id="adminGo" type="submit" class="primary">Sign in</button>
+      <button id="adminClose" type="button" class="secondary">Cancel</button>
+    </div>
+  </form>
+</div>
+
+<div id="sendModal" class="dialog">
+  <div class="dialogBox">
+    <h2>Send for approval</h2>
+    <p>This makes a file of &ldquo;<span id="sendTrackName"></span>&rdquo;. Send it to eFoil Racing, and once it is approved everyone can ride it. Until then you can ride it here, and your laps stay on this device.</p>
+    <input id="sendBy" type="text" maxlength="60" placeholder="Your name" aria-label="Your name" spellcheck="false">
+    <textarea id="sendMessage" maxlength="1000" placeholder="Anything we should know? (optional)" aria-label="Message"></textarea>
+    <div class="dialogActions">
+      <button id="sendShare" type="button" class="primary">Send file&hellip;</button>
+      <button id="sendDownload" type="button" class="secondary">Download file</button>
+      <button id="sendClose" type="button" class="secondary">Cancel</button>
     </div>
   </div>
 </div>

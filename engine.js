@@ -71,7 +71,7 @@ import {
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, sampleCentripetalPolyline,
-  createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
+  createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary, setDraftAside,
   setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL, firstVisitNumber,
@@ -4369,7 +4369,7 @@ function showLineCaptureOverlay(lapTime, capture) {
   box.innerHTML = `
     <h2 style="margin:0 0 8px; color:#7cfc00; font-size:20px;">Racing line captured</h2>
     <p style="margin:0 0 16px; color:#8fa3b3; font-size:14px; line-height:1.5;">
-      Lap ${lapTime.toFixed(2)}s saved as <b>${capture.lineName || 'racing line'}</b>
+      Lap ${lapTime.toFixed(2)}s saved as <b>${escAtlas(capture.lineName || 'racing line')}</b>
       (${pts} path points + chase ghost).
     </p>
     <a href="designer.html" style="
@@ -4390,13 +4390,20 @@ function addDesignerLink(text, href) {
 
 // Same key the designer uses to remember which saved course is open.
 const ACTIVE_SAVED_TRACK_KEY = 'efoil_active_saved_track_id';
+// Set by the designer while the shared course is open, not the rider's own copy of it.
+const ACTIVE_SHARED_KEY = 'efoil_active_saved_shared';
 
 function editCurrentTrack() {
-  saveDraft(currentTrack);
-  if (currentTrackKey.startsWith('saved_')) {
-    localStorage.setItem(ACTIVE_SAVED_TRACK_KEY, currentTrackKey.slice('saved_'.length));
-  } else {
-    localStorage.removeItem(ACTIVE_SAVED_TRACK_KEY);
+  // A draft being tried out is the designer's own already.
+  if (currentTrackKey !== 'draft') {
+    setDraftAside(currentTrack);
+    saveDraft(currentTrack);
+    if (currentTrackKey.startsWith('saved_')) {
+      localStorage.setItem(ACTIVE_SAVED_TRACK_KEY, currentTrackKey.slice('saved_'.length));
+    } else {
+      localStorage.removeItem(ACTIVE_SAVED_TRACK_KEY);
+    }
+    localStorage.removeItem(ACTIVE_SHARED_KEY);
   }
   window.location.href = 'designer.html';
 }

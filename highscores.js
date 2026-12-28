@@ -7,7 +7,7 @@ import {
   cleanCountry, countryFlag, countryName, countryChoices, savedCountry, rememberCountry
 } from './countries.js';
 import {
-  packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel
+  packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel, isSharedCourse
 } from './trackSchema.js';
 import { fetchRealLaps, fetchRealLap } from './realLaps.js';
 import { setupCode, setupNames } from './foilSetup.js';
@@ -43,6 +43,19 @@ function layoutCourseKeys(trackKey) {
     if (other !== trackKey && layoutKey(track) === key) keys.push(other);
   }
   return keys;
+}
+
+const isShared = trackKey => isSharedCourse(trackKey, (window.trackConfigs || {})[trackKey]);
+
+// Where this device keeps a course's laps. Every draft and every share link is
+// ridden under the same key, so theirs go by layout, or one track's laps would
+// turn up on the next.
+const layoutStore = layout => `highscores_own_${layout}`;
+
+function lapStore(trackKey) {
+  const own = trackKey === 'draft' || trackKey === 'custom';
+  const layout = own && layoutKey((window.trackConfigs || {})[trackKey]);
+  return layout ? layoutStore(layout) : `highscores_${trackKey}`;
 }
 
 function placeOf(trackKey) {
@@ -1119,10 +1132,10 @@ export class HighScoreManager {
 
   deleteLocalLaps(ids) {
     const drop = new Set(ids);
-    for (const key of this.courseKeys) {
-      const before = this.getScores(key);
+    for (const store of this.lapStores().keys()) {
+      const before = this.readScores(store);
       const scores = before.filter(score => score && !drop.has(score.id));
-      if (scores.length !== before.length) localStorage.setItem(`highscores_${key}`, JSON.stringify(scores));
+      if (scores.length !== before.length) localStorage.setItem(store, JSON.stringify(scores));
     }
     this.localLaps = this.localLaps.filter(lap => !drop.has(lap.id));
   }
@@ -1130,12 +1143,21 @@ export class HighScoreManager {
   // This device's laps on every course of the layout, each marked with its course.
   layoutLocalLaps() {
     const laps = [];
-    for (const key of this.courseKeys) {
-      for (const lap of this.getScores(key).map(normalizeLap).filter(Boolean)) {
+    for (const [store, key] of this.lapStores()) {
+      for (const lap of this.readScores(store).map(normalizeLap).filter(Boolean)) {
         laps.push({ ...lap, trackKey: key });
       }
     }
     return laps;
+  }
+
+  // The stores of the layout, each with its course. Laps ridden on a draft
+  // stay with it when the draft is saved as a track.
+  lapStores() {
+    const stores = new Map(this.courseKeys.map(key => [lapStore(key), key]));
+    const layout = layoutKey((window.trackConfigs || {})[this.trackKey]);
+    if (layout && !stores.has(layoutStore(layout))) stores.set(layoutStore(layout), this.trackKey);
+    return stores;
   }
 
   async deleteSelected() {
@@ -1167,8 +1189,16 @@ export class HighScoreManager {
   }
 
   getScores(trackKey) {
-    const scores = localStorage.getItem(`highscores_${trackKey}`);
-    return scores ? JSON.parse(scores) : [];
+    return this.readScores(lapStore(trackKey));
+  }
+
+  readScores(store) {
+    try {
+      const scores = JSON.parse(localStorage.getItem(store));
+      return Array.isArray(scores) ? scores : [];
+    } catch {
+      return [];
+    }
   }
 
   saveScore(trackKey, entry) {
@@ -1210,8 +1240,8 @@ export class HighScoreManager {
         for (const score of scores) if (!keep.has(score.id)) delete score.ghostData;
         serialized = JSON.stringify(scores);
       }
-      localStorage.setItem(`highscores_${trackKey}`, serialized);
-      postLap({ ...stored, trackKey }).catch(() => {});
+      localStorage.setItem(lapStore(trackKey), serialized);
+      if (isShared(trackKey)) postLap({ ...stored, trackKey }).catch(() => {});
       return true;
     } catch (err) {
       console.error('Error saving score:', err);
@@ -1222,7 +1252,7 @@ export class HighScoreManager {
           kind: lap.kind, brand: lap.brand, board: lap.board,
           topKmh: lap.topKmh, country: lap.country, setup: setupCode(lap.setup), colour: lap.colour
         });
-        localStorage.setItem(`highscores_${trackKey}`, JSON.stringify(retainLaps(scores)));
+        localStorage.setItem(lapStore(trackKey), JSON.stringify(retainLaps(scores)));
         return true;
       } catch (fallbackErr) {
         console.error('Complete failure to save score:', fallbackErr);
@@ -1466,7 +1496,7 @@ export class HighScoreManager {
     const seq = ++this.loadSeq;
     const filters = { ...this.filters };
     try {
-      const results = await Promise.all(this.courseKeys.map(key =>
+      const results = await Promise.all(this.courseKeys.filter(isShared).map(key =>
         fetchLaps(key, filters).then(data => ({ key, data }))
       ));
       if (seq !== this.loadSeq) return;
@@ -1474,7 +1504,7 @@ export class HighScoreManager {
       this.cloudBrands = results.flatMap(({ data }) => data.brands);
       this.cloudLoaded = true;
       this.updateBrands();
-      this.cloudNote = '';
+      this.cloudNote = isShared(this.trackKey) ? '' : 'Laps on your own tracks stay on this device.';
     } catch {
       if (seq !== this.loadSeq) return;
       this.remoteLaps = [];
