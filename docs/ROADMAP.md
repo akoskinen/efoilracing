@@ -605,6 +605,12 @@ Antti's idea: watch a race the way it would be filmed. `replayShots.js` has the 
 - Race zoom and the overviews are above all of these. Tab there comes back to a view.
 - `updateFollowCamera` with a very long step is a cut: that is how the buoy view goes back to the board.
 
+**A pause is a freeze** (28 December 2026, branch `cursor/replay-freeze`)
+
+- With no time passing, `stepCloud` leaves the whole spray alone: drops, streaks and the board's speed the streaks are drawn against. Only `frozen` is set, so nothing hears it.
+- A sheet once thrown stays while paused, however far the camera goes. A board the camera first comes to while paused, or a moment picked on the timeline, gets the spray of the 0.9 s before it (`fillPausedSpray`, the lap run through `stepCloud`).
+- The chase camera trails the board by about 2 m at 48 km/h, and in a turn its direction trails too. On a pause it used to catch up, from 5.3 to 3.5 m behind the board, which pushed the spray out of the picture. Now it holds both (`holdPausedCamera`), and the stick or a swipe still turns it.
+
 ## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
 
 Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.

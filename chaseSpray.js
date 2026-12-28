@@ -298,8 +298,9 @@ export function sprayFade(age, life, mast) {
  */
 export function stepCloud(cloud, dt, src) {
   const step = Math.max(0, Number(dt) || 0);
-  // A paused replay passes no time, so the droplets hang where they are.
+  // A paused replay passes no time: every droplet hangs where it is, streak and all.
   cloud.frozen = !(step > 0);
+  if (cloud.frozen) return;
   const ppm = src.ppm;
   const fx = Math.cos(src.heading);
   const fy = Math.sin(src.heading);
@@ -318,7 +319,7 @@ export function stepCloud(cloud, dt, src) {
 
   const drag = Math.exp(-DRAG * step);
   const hazeDrag = Math.exp(-HAZE_DRAG * step);
-  if (step > 0 && cloud.marks.length) {
+  if (cloud.marks.length) {
     const marks = cloud.marks;
     let keep = 0;
     for (let i = 0; i < marks.length; i++) {

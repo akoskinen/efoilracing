@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAST_SHEET_FULL, SPLASH_LIFE_S, clearSpray, mastClimb, mastSheetOffset, mastDrops, spray, sprayAround, sprayFade, stepSpray
+  MAST_SHEET_FULL, SPLASH_LIFE_S, clearSpray, mastClimb, mastSheetOffset, mastDrops, spray, sprayAround, sprayFade, stepSpray, createSpray, stepCloud
 } from './chaseSpray.js';
 
 test('the mast sheet is short as it starts and halfway to the board at full speed', () => {
@@ -116,4 +116,20 @@ test('on a wave the plume trails along the face, behind the board, not level int
   assert.ok(behind > 1, `behind ${behind}`);
   assert.ok(off > 0 && off < 0.6, `off the face ${off}`);
   clearSpray();
+});
+
+test('a paused spray hangs still, streaks and all, and makes no sound', () => {
+  const cloud = createSpray();
+  const src = { x: 0, y: 0, heading: 0, speedMs: 13, ppm: 4, foil: 1, rollRad: 0, chordM: 0.06, mast: { sideM: 0, upM: 0.5, aftM: 0.06 }, rail: null, splash: null, tip: null };
+  for (let i = 0; i < 60; i++) stepCloud(cloud, 1 / 60, { ...src, x: i * 13 * 4 / 60 });
+  assert.ok(cloud.count > 100);
+  const all = () => JSON.stringify([cloud.count, cloud.boardVx, cloud.boardVy, [...cloud.x], [...cloud.y], [...cloud.z], [...cloud.vx]]);
+  const before = all();
+  // The camera may go to another board and back meanwhile: the source moves, the drops don't.
+  for (let i = 0; i < 30; i++) stepCloud(cloud, 0, { ...src, x: 900, heading: 2 });
+  assert.equal(all(), before);
+  assert.equal(cloud.frozen, true);
+  stepCloud(cloud, 1 / 60, { ...src, x: 60 * 13 * 4 / 60 });
+  assert.equal(cloud.frozen, false);
+  assert.ok(cloud.count > 100);
 });

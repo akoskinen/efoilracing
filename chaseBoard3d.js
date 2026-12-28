@@ -1303,16 +1303,15 @@ function syncCloud(fx, cloud) {
     p[i * 3 + 2] = z;
     s[i] = cloud.size[i] * ppm;
     a[i] = (mist ? (cloud.mist[i] === 2 ? 0.15 : 0.2) : 0.9) * fade;
-    const live = !cloud.frozen;
     lp[i * 6] = x;
     lp[i * 6 + 1] = y;
     lp[i * 6 + 2] = z;
-    lp[i * 6 + 3] = x - (live ? (cloud.vx[i] - cloud.boardVx) * streak : 0);
-    lp[i * 6 + 4] = y + (live ? (cloud.vy[i] - cloud.boardVy) * streak : 0);
+    lp[i * 6 + 3] = x - (cloud.vx[i] - cloud.boardVx) * streak;
+    lp[i * 6 + 4] = y + (cloud.vy[i] - cloud.boardVy) * streak;
     // Off the flat a streak may well end below the board's own water.
     const tail = z - (cloud.vz[i] - cloud.boardVz) * ppm * streak;
-    lp[i * 6 + 5] = live ? (cloud.level != null ? tail : Math.max(0, tail)) : z;
-    la[i * 2] = live && !mist ? 0.42 * fade : 0;
+    lp[i * 6 + 5] = cloud.level != null ? tail : Math.max(0, tail);
+    la[i * 2] = !mist ? 0.42 * fade : 0;
     la[i * 2 + 1] = 0;
   }
   for (const attr of [fx.dropPos, fx.dropSize, fx.dropAlpha, fx.streakPos, fx.streakAlpha]) {

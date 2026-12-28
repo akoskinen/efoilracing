@@ -5924,6 +5924,32 @@ function chaseLag(pose) {
   return Math.min(1, Math.max(0, pose.behindM / CHASE_LAG_FULL_M));
 }
 
+// At speed the camera trails the board by some metres, and in a turn its direction
+// trails the board's as well. A paused replay keeps both, or the camera would run at
+// the board and push its spray out of the picture. `vx`, `vy` are the board's speed as
+// the camera feels it, null once another moment or another rider is picked.
+const pauseHeld = { t: null, on: null, swing: 0, vx: null, vy: null };
+const PAUSE_SWING_MAX = 0.4;
+function holdPausedCamera(paused, hd) {
+  const h = pauseHeld;
+  if (!paused) {
+    h.t = null;
+    return;
+  }
+  const t = ghostPlaybackTimeSec();
+  const on = cast?.on || null;
+  h.fresh = h.t === null;
+  if (h.fresh) {
+    // Further round than that it is still on its way over, not trailing.
+    const swing = angleDelta(chaseBearing(hd), viewBearing);
+    h.swing = Math.abs(swing) < PAUSE_SWING_MAX ? swing : 0;
+  }
+  if (h.fresh || h.t !== t || h.on !== on) h.vx = h.vy = null;
+  if (!h.fresh && (h.t !== t || h.on !== on)) h.swing = 0;
+  h.t = t;
+  h.on = on;
+}
+
 function chaseLookDir(pose, hd) {
   return viewBearing + angleDelta(viewBearing, hd) * chaseLag(pose);
 }
@@ -6037,10 +6063,13 @@ function updateFollowCamera(dt) {
   viewPitch += (targetPitch - viewPitch) * pitchA;
   viewDistance += (targetDist - viewDistance) * pitchA;
   const bearingTau = chasing ? BEARING_TAU * Math.max(0.25, chaseLag(pose)) : BEARING_TAU;
+  const paused = !!replay && !isGhostPreviewPlaying();
   const orbitHd = focus ? hd : chaseBearing(hd);
+  holdPausedCamera(paused && chasing, hd);
+  const swing = paused && chasing ? pauseHeld.swing : 0;
   // How far round from straight behind the board the camera sits.
   const round = surfHold.k > 0 && !replay ? angleDelta(hd, viewBearing) : chaseOrbit();
-  viewBearing = easeAngle(viewBearing, chasing ? orbitHd : FLAT_BEARING, dt, bearingTau);
+  viewBearing = easeAngle(viewBearing, chasing ? orbitHd + swing : FLAT_BEARING, dt, bearingTau);
   // The horizon tilts with the lean from behind. Swung round to the side
   // or the front it fades out, since the lean is no longer across the view.
   const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(round)) : 0;
@@ -6095,8 +6124,21 @@ function updateFollowCamera(dt) {
   }
 
   if (!focus && introCamBack > 0) {
-    introCamBack = Math.max(0, introCamBack - dt / INTRO_BACK_S);
+    if (!paused) introCamBack = Math.max(0, introCamBack - dt / INTRO_BACK_S);
     tau += (Math.max(tau, 0.9) - tau) * introCamBack * introCamBack * (3 - 2 * introCamBack);
+  }
+
+  if (paused && chasing) {
+    const v = replay.speedKmh / 3.6 * pixelsPerMeter();
+    const vx = Math.cos(hd) * v;
+    const vy = Math.sin(hd) * v;
+    if (pauseHeld.fresh) {
+      const lx = (followCam.tx - tx) / (tau * s);
+      const ly = (followCam.ty - ty) / (tau * s);
+      if (Math.hypot(lx - vx, ly - vy) < v * 0.5) Object.assign(pauseHeld, { vx: lx, vy: ly });
+    }
+    tx += (pauseHeld.vx ?? vx) * tau * s;
+    ty += (pauseHeld.vy ?? vy) * tau * s;
   }
 
   // The camera trails the board by a little. In a frame that took several times
@@ -6110,7 +6152,7 @@ function updateFollowCamera(dt) {
     followCam.ty += (ty - moved[1] * i / steps - followCam.ty) * a;
   }
   Object.assign(followAim, { tx, ty, s });
-  if (introCamBack > 0 && !focus) {
+  if (introCamBack > 0 && !focus && !paused) {
     const dx = tx - followCam.tx;
     const dy = ty - followCam.ty;
     if (dx * dx + dy * dy < 36) introCamBack = 0;
@@ -8821,7 +8863,14 @@ function wetRecorded(dt, w, stance, { trail, splash, throwSpray }) {
   stepSplash(splash, dt, boardHullDip(stance, w.leanDeg || 0, w.liftM, w.pitchDeg), stance, w.x, w.y, w.heading);
   const rail = railSpraySource(stance, w.leanDeg || 0, w.liftM, w.x, w.y, w.heading);
   layTrail(trail, dt, { x: cut.x, y: cut.y, heading: w.heading, speedMs, ppm, foil: w.liftM / BOARD_LIFT_M, rail });
-  if (!throwSpray) return;
+  if (throwSpray) throwSpray(dt, recordedSpray(w, stance, splashSpray(splash)));
+}
+
+// What stepCloud has to know of a recorded board.
+function recordedSpray(w, stance, splash) {
+  const ppm = pixelsPerMeter();
+  const speedMs = (w.speedKmh || 0) / 3.6;
+  const cut = offsetRight(w.x, w.y, w.heading, stance.waterSideM);
   let tip = null;
   if (stance.tipBreachM > 0) {
     const at = offsetRight(w.x, w.y, w.heading, stance.tipSideM);
@@ -8831,16 +8880,31 @@ function wetRecorded(dt, w, stance, { trail, splash, throwSpray }) {
       strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
     };
   }
-  throwSpray(dt, {
+  return {
     x: cut.x, y: cut.y, heading: w.heading, speedMs, ppm,
     foil: Math.min(1, w.liftM / BOARD_LIFT_M),
     rollRad: w.roll,
     chordM: MAST_CHORD_M / 2,
     mast: mastSheet(stance),
-    rail,
-    splash: splashSpray(splash),
+    rail: railSpraySource(stance, w.leanDeg || 0, w.liftM, w.x, w.y, w.heading),
+    splash,
     tip: recordedRideSpray(w, cut, stance).tip || tip
-  });
+  };
+}
+
+// Paused, a board the camera has only now come to, or a place on the timeline
+// just picked, has thrown nothing yet. Throw what led up to this moment.
+const FILL_S = 0.9;
+function fillPausedSpray(cloud, worldAt, tip) {
+  const t = ghostPlaybackTimeSec();
+  if (cloud.count || cloud.filledAt === t || ghostScrubbing) return;
+  cloud.filledAt = t;
+  const steps = Math.round(FILL_S * 60);
+  for (let i = steps - 1; i >= 0; i--) {
+    const w = worldAt(t - i / 60);
+    if (w) stepCloud(cloud, 1 / 60, recordedSpray(w, foilStance(w.liftM, w.roll, w.rideM, tip), null));
+  }
+  cloud.frozen = true;
 }
 
 /** The trail of a recorded board. `w.pitchRad` is there for one of several, `w.pitchDeg` if the lap has it. */
@@ -8866,6 +8930,7 @@ function stepReplaySpray(dt) {
       recordedBubbles(bubbles, replay, stance, ghostSetup(), prop);
     }
   }
+  else if (!cast) fillPausedSpray(spray, t => ghostWorldAt(t, currentGhost), ghostTip());
   if (!cast) wetRecorded(dt, replay, stance, { trail: riderTrail, splash: riderSplash, throwSpray: stepSpray });
 }
 
@@ -8882,7 +8947,8 @@ function stepCastWater(dt) {
     const w = m.world;
     if (!w) continue;
     m.prop.follow(dt, w.speedKmh || 0, top);
-    if (!seen.includes(m)) m.cloud = null;
+    // Paused, a sheet once thrown stays, however far the camera goes.
+    if (!seen.includes(m)) m.cloud = dt > 0 ? null : m.cloud;
     else {
       m.cloud ||= createSpray();
       m.cloud.share = m === cast.on ? 1 : share;
@@ -8890,6 +8956,7 @@ function stepCastWater(dt) {
     m.bubbles.share = BUBBLE_SHARE * (m === cast.on ? 1 : castBubbles(cast));
     const tip = m.ghost.setup ? wingTip(m.ghost.setup.front) : STANDARD_TIP;
     const stance = foilStance(w.liftM, w.roll, w.rideM, tip);
+    if (!(dt > 0) && seen.includes(m)) fillPausedSpray(m.cloud, t => mateWorld(m, t), tip);
     if (dt > 0) recordedBubbles(m.bubbles, w, stance, m.ghost.setup || STANDARD_SETUP, m.prop);
     wetRecorded(dt, w, stance, {
       trail: m.trail, splash: m.splash, throwSpray: m.cloud && ((d, src) => stepCloud(m.cloud, d, src))
