@@ -358,7 +358,7 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. `STANDARD_TUNE` in `riders.js` (48 km/h) is the ride of the standard setup.
 - `body.setup-open` and `boardSetup.open` replace the old `pro-open`.
 - The mast's small white label is on the trailing edge on both sides (Antti). `tools/mastArt.mjs` moves it in the scan's picture, and `fixFoil.mjs` takes that picture as its last argument.
-- Four front wings, five back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. But for that glide it must ride exactly as before; `foilSetup.test.js` holds it to that.
+- Five front wings, six back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. But for that glide it must ride exactly as before; `foilSetup.test.js` holds it to that.
 - **What each part does to the ride is my estimate until Antti corrects it.** Change the numbers in `foilSetup.js` and nowhere else.
 - Glide without power is Antti's own number (26 December 2026): from 30 km/h about 14 m with the fixed propeller (he tried 7 m: too hard a slowdown) and 50 m with the folding one, read as the way until the board touches the water (`glideDecel` in `foilSetup.js`). A released trigger, a trigger eased below the speed, and ↓ all slow the board by it.
 - "How it rides" is Antti's favourite part: a bar per value and a white mark for the standard setup. It must show what the ride really uses (`rideBars` reads `setupRide`), never numbers of its own.
@@ -366,6 +366,12 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - Each lap stores its wings and propeller, never the colour (`setupCode` in `foilSetup.js`, as in `havoc105/carve33/fixed`). The leaderboard shows them, and **Try** puts them on your board. A ghost or replay wears what its lap was ridden on, or the standard setup if it doesn't say. A lap without a known setup shows "—": never guess one.
 - The live board stores each lap's setup and colour since 27 December 2026 (migration and worker done, with Antti's OK). Its 76 older laps have none and show "—". A backup from just before is in `~/Sites/efoilracing-backups/`. The old simulator laps may go one day: back them up again and ask him once more. Real laps from the app are not on that board and stay.
 - The mast's leading edge has a clean piece over a dent in the scan (Antti, 26 December 2026), made in `fixFoil.mjs`.
+
+## Just landed: the 21 X and the 120 High Aspect (waiting for Antti's check in Safari, on the iPhone and iPad)
+
+Branch `cursor/more-wings`, on top of `cursor/touch-speed`, 28 December 2026. Manel asked for the 21 X back wing, Antti for the 120 because it is popular for downwind. Shapes are from Lift's pictures, how they ride is my estimate like the others. Details are in the roadmap under "Two more wings".
+
+- A sixth part in a list has to fit between the logo and the tabs on a phone held sideways, and above the bars on one held upright. Look at both before adding a seventh.
 
 ## Just landed: replaying several laps, and the buoys from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
 

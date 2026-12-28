@@ -627,6 +627,13 @@ Antti's decisions for the next steps (25 December 2026):
 - The leaderboard shows each lap's setup and lets others take it over. All old simulator laps may go when that goes live. Real laps from the app stay. Back up and ask him once more before deleting.
 - Later: tips by Antti, Piet, Carmine and Manel, in their own words only.
 
+### Two more wings (28 December 2026)
+
+- **120 High Aspect** (`high120`). Lift prints 775 cm² and an aspect ratio of 10.2 on it, so it is 89 cm across; the outline in Lift's picture gives 9.9. Against the 105 Havoc: 1.2 km/h less top speed (more skin in the water), flies from 13.5 km/h, turns 12 m wider and leans slower (20 cm more span), and glides farthest: 16 m from 30 km/h with the fixed propeller, 68 m with the folding one. At low speed its span saves more drag than its area costs.
+- **Florence 21 X** (`flo21x`, "21 X" in the lists). 135 cm², 32.6 cm across by its outline, on a 21 cm stem. Lift and its dealers describe much glide, tight turns and less stability. Against the 33 Carve: 0.8 km/h faster, turns 4 m tighter, the least steady of all. Its area times its distance from the mast is 0.74 of the Carve's.
+- The glide bar ends at 80 m now, not 70. The back wing's view steps back for a wide front wing (`nearOf` in `boardSetup.js`).
+- The live board stores any setup word of the right form, so nothing had to change there. A page that is still the old version shows "—" for these laps.
+
 ## Milestone: the phone (23 December 2026, waiting for Antti's check on the iPhone)
 
 Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, with the old photo water as well as the new. He also found the ride slow-looking, the board big, and the readout in the way.

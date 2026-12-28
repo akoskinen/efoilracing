@@ -540,19 +540,26 @@
 	  .setupTeam { height: 56px; }
 	  #boardSetup .setupTabs button { min-height: 50px; padding-top: 8px; }
 	  .setupTabs small { font-size: 12px; margin-bottom: 2px; }
-	  .setupChoices { top: 76px; transform: none; }
+	  .setupChoices { top: 66px; transform: none; }
 	  .setupRide { top: 78px; transform: none; }
 	  .setupRide h2, .setupRide p { display: none; }
 	  .setupBars div { font-size: 13px; row-gap: 5px; margin-bottom: 11px; }
-	  #boardSetup .setupList button { min-height: 44px; font-size: 16px; padding-top: 2px; padding-bottom: 2px; }
+	  /* Six of them between the logo and the tabs. */
+	  #boardSetup .setupList button { min-height: clamp(40px, calc((100dvh - max(12px, env(safe-area-inset-bottom)) - 120px) / 6), 44px); font-size: 16px; padding-top: 1px; padding-bottom: 1px; }
 	  .setupList { gap: 0; }
 	  .setupList small { font-size: 12px; margin-top: 1px; }
 	  #boardSetup .setupColours button { min-height: 58px; }
 	}
+	@media (max-height: 380px) and (min-width: 621px) {
+	  .setupChoices { width: 320px; }
+	  .setupRide { top: 68px; }
+	  .setupBars div { margin-bottom: 7px; }
+	  .setupList:not(.setupColours) { grid-template-columns: 1fr 1fr; }
+	}
 	/* Upright: everything under the board, one thing below the other. */
 	@media (max-width: 620px) {
-	  .setupChoices { width: auto; right: 20px; top: auto; transform: none; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 210px); min-height: 150px; padding-top: 62px; }
-	  .setupTabs { position: absolute; left: 0; right: 0; bottom: 364px; grid-template-columns: repeat(4, 1fr); border-top: 0; border-bottom: 1px solid rgba(255,255,255,.28); }
+	  .setupChoices { width: auto; right: 20px; top: auto; transform: none; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 224px); min-height: 150px; padding-top: 62px; }
+	  .setupTabs { position: absolute; left: 0; right: 0; bottom: 378px; grid-template-columns: repeat(4, 1fr); border-top: 0; border-bottom: 1px solid rgba(255,255,255,.28); }
 	  #boardSetup .setupTabs button { min-height: 48px; padding: 0; margin: 0 0 -2px; border-top: 0; border-bottom: 3px solid transparent; text-align: center; }
 	  #boardSetup .setupTabs .on { border-bottom-color: #7fd4ff; color: #7fd4ff; }
 	  .setupTabs small, .setupTabs b { display: none; }

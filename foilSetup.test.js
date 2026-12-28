@@ -29,6 +29,7 @@ test('without power the fixed propeller glides 14 m from 30 km/h, the folding on
 test('a smaller back wing is twitchier, a bigger one steadier with more drag', () => {
   const by = id => setupRide({ ...STANDARD_SETUP, back: id });
   assert.ok(by('glide25').steady < by('carve33').steady && by('carve33').steady < by('glide36').steady && by('glide36').steady < by('surf38').steady);
+  assert.ok(by('flo21x').steady < by('glide25').steady && by('flo21x').tune.topKmh > by('glide25').tune.topKmh);
   assert.ok(by('glide25').tune.topKmh > by('surf38').tune.topKmh);
   assert.ok(by('glide25').height.kickUpMs > by('surf38').height.kickUpMs);
 });
@@ -40,14 +41,23 @@ test('no setup is lost off the end of a bar, and each choice changes the ride', 
     for (const line of rideBars(setup)) assert.ok(line.share > 0.05 && line.share < 0.97, `${f.name} ${b.name} ${p.name} ${line.name} ${line.share}`);
     seen.add(JSON.stringify(setupRide(setup)));
   }
-  assert.equal(seen.size, 40);
+  assert.equal(seen.size, 60);
+});
+
+test('the 120 High Aspect glides farthest and flies earliest, for some top speed', () => {
+  const by = (front, prop = 'folding') => setupRide({ ...STANDARD_SETUP, front, prop });
+  for (const { id } of FRONT_WINGS) {
+    if (id === 'high120') continue;
+    assert.ok(glideM(by('high120')) > glideM(by(id)) && by('high120').liftKmh < by(id).liftKmh, id);
+    assert.ok(by('high120').tune.topKmh < by(id).tune.topKmh, id);
+  }
 });
 
 test('unknown parts become the standard ones, and stepping goes round', () => {
   assert.deepEqual(cleanSetup(null), STANDARD_SETUP);
   assert.deepEqual(cleanSetup({ front: 'lcx72', back: 'gone' }), { ...STANDARD_SETUP, front: 'lcx72' });
-  assert.equal(partAfter('front', 'vario90', 1).id, 'havoc105');
-  assert.equal(partAfter('back', 'glide25', -1).id, 'surf38');
+  assert.equal(partAfter('front', 'high120', 1).id, 'havoc105');
+  assert.equal(partAfter('back', 'flo21x', -1).id, 'surf38');
 });
 
 // How much a closed skin holds, and that no point or normal is broken.
