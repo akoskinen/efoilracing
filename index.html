@@ -436,6 +436,84 @@
 	}
 	#boardSetup.open { display: block; }
 	body.setup-open #viewChrome, body.setup-open #rideChrome, body.setup-open #atlasHud, body.setup-open #geoAttribution { visibility: hidden; }
+	#linkNote {
+	  position: fixed;
+	  left: 50%;
+	  top: 42%;
+	  transform: translateX(-50%);
+	  z-index: 1000;
+	  max-width: 86vw;
+	  text-align: center;
+	  color: #fff;
+	  font: 500 18px/1.35 system-ui, -apple-system, Helvetica, sans-serif;
+	  text-shadow: 0 1px 6px rgba(0,0,0,.8);
+	  pointer-events: none;
+	}
+	/* Sharing a replay (shareReplay.js), in the board setup's look. */
+	#shareReplay {
+	  display: none;
+	  position: fixed;
+	  inset: 0;
+	  z-index: 900;
+	  overflow: hidden;
+	  background: #0b151c;
+	  color: #fff;
+	  font-family: system-ui, -apple-system, Helvetica, sans-serif;
+	  touch-action: manipulation;
+	}
+	#shareReplay.open {
+	  display: flex;
+	  flex-direction: column;
+	  align-items: center;
+	  justify-content: center;
+	  gap: 14px;
+	  box-sizing: border-box;
+	  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+	}
+	body.share-open #viewChrome, body.share-open #rideChrome, body.share-open #geoAttribution { visibility: hidden; }
+	#shareReplay:focus { outline: none; }
+	#shareReplay > * { position: relative; }
+	#shareReplay > .shareBack {
+	  position: absolute;
+	  inset: -4%;
+	  width: 108%;
+	  height: 108%;
+	  filter: blur(9px) brightness(.55);
+	}
+	.sharePicture {
+	  flex: 0 1 auto;
+	  min-height: 0;
+	  max-width: min(100%, 1100px);
+	  object-fit: contain;
+	  box-shadow: 0 8px 40px rgba(0,0,0,.45);
+	}
+	.sharePicture[hidden], #shareReplay button[hidden] { display: none; }
+	.shareSay { margin: 0; font-size: 15px; text-align: center; }
+	.shareSay:empty, .shareLink:empty { display: none; }
+	.shareLink {
+	  flex: none;
+	  max-width: min(100%, 720px);
+	  overflow: hidden;
+	  text-overflow: ellipsis;
+	  white-space: nowrap;
+	  font-size: 13px;
+	  color: rgba(255,255,255,.7);
+	  user-select: all;
+	  -webkit-user-select: all;
+	}
+	.shareFoot { flex: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 28px; }
+	#shareReplay button {
+	  min-height: 46px;
+	  padding: 0 6px;
+	  border: 0;
+	  background: none;
+	  color: #7fd4ff;
+	  font: 600 16px/1 system-ui, -apple-system, Helvetica, sans-serif;
+	  cursor: pointer;
+	  touch-action: manipulation;
+	  -webkit-tap-highlight-color: transparent;
+	}
+	#shareReplay .shareDone { color: #fff; }
 	.setupBack {
 	  position: absolute;
 	  inset: -4%;
@@ -865,9 +943,9 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
-	#replayBadge[hidden], #replayCamBtn[hidden] { display: none; }
+	#replayBadge[hidden], #replayCamBtn[hidden], #replayShareBtn[hidden] { display: none; }
 	/* Who and what the replay's camera is on. A tap goes to the next. */
-	#replayCamBtn {
+	#replayCamBtn, #replayShareBtn {
 	  position: absolute;
 	  left: max(12px, env(safe-area-inset-left, 0px));
 	  bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 34px);
@@ -885,6 +963,7 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
+	#replayShareBtn { bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 70px); }
 	#replayBadge i {
 	  width: 7px;
 	  height: 7px;
@@ -1087,6 +1166,7 @@
 	body.atlas-open #ghostTimeline,
 	body.atlas-open #replayBadge,
 	body.atlas-open #replayCamBtn,
+	body.atlas-open #replayShareBtn,
 	body.atlas-open #replayCount,
 	body.atlas-open #zoomBtn,
 	body.atlas-open #waveNow,
@@ -1433,6 +1513,8 @@
 	body.phone #ghostTimeline { top: auto; bottom: max(20px, env(safe-area-inset-bottom, 0px)); }
 	body.phone #replayBadge { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: var(--left); min-height: 44px; }
 	body.phone #replayCamBtn { bottom: calc(max(44px, env(safe-area-inset-bottom, 0px) + 28px) + 44px); left: var(--left); min-height: 44px; }
+	/* In the other corner, or it would lie on the list of riders with the phone held sideways. */
+	body.phone #replayShareBtn { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: auto; right: var(--right); min-height: 44px; padding: 0 8px; }
 	body.phone #geoAttribution {
 	  left: var(--left);
 	  right: var(--right) !important;
@@ -1517,6 +1599,19 @@
 	</div>
   </div>
 
+  <div id="shareReplay" role="dialog" aria-modal="true" aria-label="Share this replay" tabindex="-1">
+	<canvas class="shareBack" aria-hidden="true"></canvas>
+	<img class="sharePicture" alt="The replay at the first buoy, with a QR code that opens it" hidden>
+	<p class="shareSay" role="status"></p>
+	<div class="shareLink"></div>
+	<div class="shareFoot">
+	  <button type="button" class="shareSend" hidden>Share&hellip;</button>
+	  <button type="button" class="shareCopy" hidden>Copy link</button>
+	  <button type="button" class="shareSave" hidden>Save picture</button>
+	  <button type="button" class="shareDone">Close</button>
+	</div>
+  </div>
+
   <!-- Ride / atlas chrome -->
   <div id="rideChrome">
 	<div id="ghostHud">
@@ -1551,6 +1646,7 @@
   <div id="replayCount" aria-live="assertive"></div>
   <button type="button" id="replayBadge" hidden aria-label="Leave the replay and ride (R)"><i aria-hidden="true"></i><b>Replay</b><span id="replayBadgeWho"></span><span class="dim">R to ride</span></button>
   <button type="button" id="replayCamBtn" hidden aria-label="Next camera (Tab)"></button>
+  <button type="button" id="replayShareBtn" hidden aria-label="Share this replay (H)">H Share</button>
   <div id="touchControls" aria-hidden="true">
 	<svg class="ll" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
 	<svg class="l" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>

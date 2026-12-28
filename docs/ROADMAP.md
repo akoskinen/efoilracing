@@ -611,6 +611,18 @@ Antti's idea: watch a race the way it would be filmed. `replayShots.js` has the 
 - A sheet once thrown stays while paused, however far the camera goes. A board the camera first comes to while paused, or a moment picked on the timeline, gets the spray of the 0.9 s before it (`fillPausedSpray`, the lap run through `stepCloud`).
 - The chase camera trails the board by about 2 m at 48 km/h, and in a turn its direction trails too. On a pause it used to catch up, from 5.3 to 3.5 m behind the board, which pushed the spray out of the picture. Now it holds both (`holdPausedCamera`), and the stick or a swipe still turns it.
 
+## Milestone: sharing a replay (29 December 2026, branch `cursor/share-replay`)
+
+Antti's idea: press H in a replay and send a link that starts the same replay, with a branded picture whose QR code is that link.
+
+- **The link** (`replayLink.js`): `?track=<course>&replay=<lap>.<lap>&on=<n>&cam=<view>&eye=<behind>,<height>,<degrees>`. A lap id is packed to 23 characters so the code stays coarse enough to scan. `cam` is left out for chase, `eye` is only there when the chase camera was moved by hand.
+- **Opening one**: `openStartPlace` opens the course without the tour, `loadLinked` in `highscores.js` gets the laps, and `playLinkedReplay` starts them once the sound dialog is answered. Laps that are gone, a course that is gone and no connection each say so. Leaving the replay takes it out of the address.
+- **Music and commentary** (`replayTalk.js`): `lapLines` works out a lap's start line and turn lines from its path, `createReplayTalk` says them as the replay passes them. A jump on the timeline skips what it passed over. Changing rider changes to that rider's lines. A line never cuts off the one before it, as in the live ride. The live ride judges its turns with the same functions.
+- **The picture** (`shareReplay.js`, `replayPhoto` in `engine.js`): 1600 by 1000, or 1080 by 1350 from an upright phone. The canvases take that size for about 2.5 s while the replay runs up to the first buoy behind the window, so the spray and wake are real. Without the arrows on the water. Then the clock, the camera and the canvases go back.
+- The first buoy is the first one the lap passes after 2 s: the Speedtrack has one on the start line.
+- **The code** (`qr.js`) is our own, no library. 32 codes from 5 to 1,200 characters were read back with Apple's reader, and the finished cards at 35% size too. `qr.test.js` keeps three of them.
+- The site is static, so a chat app can't show this picture as the link's own preview. Send the picture. A preview per link would need a small server (the Cloudflare worker could do it).
+
 ## Milestone: the board setup (steps 1 to 3, 25 and 26 December 2026)
 
 Antti wants the setup to be real equipment instead of sliders: a board, a front wing, a back wing and a propeller, each with its own effect on the ride, shown on the leaderboard so others can try it.

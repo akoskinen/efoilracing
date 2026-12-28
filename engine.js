@@ -7,6 +7,9 @@
 ////////////////////////////////////////////////////////////
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
+import { createReplayTalk, freshApex, lapLines, startLine, stepApex, throttleShare, turnLine } from './replayTalk.js';
+import { readReplayLink, replayLink, SIM_ADDRESS, withoutReplay } from './replayLink.js';
+import { cardSize, createShareReplay } from './shareReplay.js';
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
@@ -125,30 +128,12 @@ const availableTrackKeys = ['official'];
 
 // --- Additional Variables for Turn Apex Logic ---
 let turnStates = {};
-const THROTTLE_WINDOW = 0.5; // last 0.5s of throttle at the mark
 // Must actually round the mark — not merely recede from a distant buoy.
 const APEX_ZONE_M = 16;
-const COMMENTARY_TIGHT_LINE_M = 8;
-const OPTIMAL_SPEED_WINDOW_KMH = 8;
-// The board has come closer to the mark, or left its closest point, by this
-// much. Metres in all, not a step a frame, so a fast screen counts the same.
-const APEX_STEP_M = 0.5;
 
 function initTurnStates() {
   turnStates = {};
-  buoys.forEach(b => {
-    if (b.turnIndex != null) {
-      turnStates[b.turnIndex] = {
-        apexReached: false,
-        approached: false,
-        enteredAt: null,
-        minDistance: Infinity,
-        apexSpeed: 0,
-        throttleQueue: [],
-        queueTime: 0
-      };
-    }
-  });
+  for (const b of buoys) if (b.turnIndex != null) turnStates[b.turnIndex] = freshApex();
 }
 
 // Add this helper function at the top level, before it's used
@@ -1896,12 +1881,14 @@ const AudioManager = {
         }
         // The save dialog hushes the ride, but the finish fade goes on under it.
         // Hushed too, the old music came back when the dialog closed early.
-        if (active) this.lapLevel = mix.music;
-        const level = this.fadeStart !== null ? this.lapLevel * fade : mix.music;
+        // The padlock camera goes 50 m up as part of the show, so the music stays.
+        const loud = shotNow() === 'padlock' ? 1 : mix.music;
+        if (active) this.lapLevel = loud;
+        const level = this.fadeStart !== null ? this.lapLevel * fade : loud;
         if (!testingPlayer(music) && !music.paused) setStreamLevel(music, level);
     },
 
-    // Only a lap starts the music, so only music that was playing goes on again.
+    // Only a lap or a replay starts the music, so only music that was playing goes on again.
     musicHeld: false,
     pauseMusic() {
         const music = this.sounds[this.musicId];
@@ -1912,6 +1899,13 @@ const AudioManager = {
         try { music.pause(); } catch (error) {
             console.warn('Error pausing music:', error);
         }
+    },
+
+    // The replay was left. Paused music has nothing to fade.
+    endReplayMusic() {
+        if (this.musicHeld) this.stopSound(this.musicId);
+        else this.fadeOutMusic();
+        resetCommentaryQueue();
     },
 
     resumeMusic() {
@@ -3713,6 +3707,7 @@ bindChromeTap(document.getElementById('customizeGhostBtn'), () => {
 bindChromeTap(document.getElementById('zoomBtn'), () => cycleZoomStop(1));
 bindChromeTap(document.getElementById('replayBadge'), () => setGhostReplay(false));
 bindChromeTap(document.getElementById('replayCamBtn'), () => cycleShot(1));
+bindChromeTap(document.getElementById('replayShareBtn'), () => shareReplay.set(true));
 (function bindGhostChoices() {
   const host = document.getElementById('ghostChoices');
   if (host) {
@@ -5013,8 +5008,12 @@ function pollPadButtons(dt, list) {
   const confirm = atlasEls.confirm.classList.contains('open');
   const blocked = document.hidden || soundDialog.open || atlasPublishOpen() || camFlight;
   const action = triangle(now.triangle,
-    connected && !blocked && !confirm && !atlas.open && !pro, performance.now());
+    connected && !blocked && !confirm && !atlas.open && !pro && !shareReplay.open, performance.now());
   if (blocked) return;
+  if (shareReplay.open) {
+    if (rose('circle')) shareReplay.set(false);
+    return;
+  }
   if (confirm) {
     if (rose('circle')) keepRacingFromAtlasConfirm();
     else if (rose('cross')) leaveLapForAtlas();
@@ -5131,7 +5130,7 @@ function padChaseFromBlend() {
 function stepPadCamera(dt, list) {
   if (!(dt > 0)) return;
   const idle = camFlight || document.hidden || soundDialog.open ||
-    atlasEls.confirm.classList.contains('open') || boardSetup.open;
+    atlasEls.confirm.classList.contains('open') || boardSetup.open || shareReplay.open;
   if (idle || atlas.open) {
     padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
   }
@@ -6019,6 +6018,14 @@ function updateFollowCamera(dt) {
   }
 
   const view = shotNow();
+  if (photoCut) {
+    photoCut = false;
+    shot.lock = shot.eye = null;
+    shot.cut = true;
+    introCamBack = 0;
+    resetHeadTilt();
+    dt = 60;
+  }
   // From a buoy the picture cuts back to the board, it doesn't fly.
   if (shot.was === 'buoy' && view !== 'buoy') {
     resetHeadTilt();
@@ -6583,7 +6590,7 @@ function restoreReplayGhost() {
  * Replay these laps, one or several at once, solid and in what they were ridden
  * on. With `count` they start 3 seconds short of the line, with a countdown.
  */
-function startReplay(ghosts, { count = false } = {}) {
+function startReplay(ghosts, { count = false, view = 'chase', on = null, eye = null } = {}) {
   if (lapActive || atlas.open || camFlight) return false;
   if (ghostReplay) setGhostReplay(false);
   const list = ghosts.filter(g => g?.frames?.length > 1);
@@ -6596,6 +6603,8 @@ function startReplay(ghosts, { count = false } = {}) {
       bubbles: createBubbles(BUBBLE_SHARE * castBubbles(next))
     });
   }
+  const focus = next?.mates.find(m => on && m.ghost.lapId === on);
+  if (focus) next.on = focus;
   setReplayMenuOpen(false);
   // The tour along the racing line would keep the camera.
   if (rideIntroActive) endRideTour();
@@ -6612,13 +6621,14 @@ function startReplay(ghosts, { count = false } = {}) {
   ghostPlaying = true;
   clearGhostTrails();
   cast = next;
-  shot.view = 'chase';
   showGhost = true;
   if (!isChaseZoom()) {
     replayZoomIndex = zoomStopIndex;
     zoomStopIndex = 0;
   }
   ghostReplay = true;
+  replayTalk = createReplayTalk();
+  setReplayView(view, eye);
   clearSpray();
   clearGhostSpray();
   setGhostPreviewPlaying(true);
@@ -6641,7 +6651,31 @@ function setGhostReplay(on) {
   updateGhostStats();
 }
 
+/** The view a link asks for (LINK_VIEWS). Leaving the replay brings the rider's own camera back. */
+function setReplayView(view, eye) {
+  const stop = ZOOM_STOPS.findIndex(z => z.id === view);
+  shot.view = view === 'padlock' && !cast ? 'chase' : stop < 0 ? view : 'chase';
+  if (stop > 0) shot.linkStop = zoomStopIndex = stop;
+  if (!eye) return;
+  if (shot.mine === undefined) shot.mine = padChase;
+  // Below the water it is written as a height under 0.
+  const lowM = CHASE_LIMITS.heightM[0];
+  padChase = {
+    behindM: Math.max(CHASE_LIMITS.behindM[0], Math.min(CHASE_LIMITS.behindM[1], eye.behindM)),
+    heightM: Math.max(lowM, Math.min(CHASE_LIMITS.heightM[1], eye.heightM)),
+    orbit: angleDelta(0, eye.orbit),
+    sinkM: Math.max(0, Math.min(8, lowM - eye.heightM))
+  };
+}
+
 function dropReplay() {
+  if (ghostReplay) {
+    AudioManager.endReplayMusic();
+    forgetLinkedReplay();
+    // The rider didn't choose the overview a link opened in.
+    if (shot.linkStop && zoomStopIndex === shot.linkStop) zoomStopIndex = 0;
+    shot.linkStop = 0;
+  }
   ghostReplay = false;
   ghostReplaySample = null;
   shot.view = 'chase';
@@ -6651,6 +6685,51 @@ function dropReplay() {
   document.getElementById('replayCount').textContent = '';
   bubbles.clear();
   renderReplayList();
+}
+
+// --- A replay's music and commentary (replayTalk.js) ---
+let replayTalk = createReplayTalk();
+// The picture for sharing being taken: its size, the moment, and where the clock was.
+let photo = null;
+let photoCut = false;
+// The replay the address asks for, until it is left.
+let linkedReplay = readReplayLink(location.search);
+const lapTalk = new WeakMap();
+
+/** What the commentator says about this lap, worked out once. */
+function talkOf(ghost) {
+  const known = lapTalk.get(ghost.frames);
+  if (known && known.buoys === buoys) return known;
+  const { spots } = stopsOf(ghost);
+  const turns = buoys.filter(b => b.turnIndex != null);
+  const ppm = pixelsPerMeter();
+  const endS = ghost.frames[ghost.frames.length - 1].time;
+  const path = [];
+  for (let t = 0; t <= endS; t += 0.05) {
+    const w = ghostWorldAt(t, ghost);
+    if (w) path.push({ t, x: w.x / ppm, y: w.y / ppm, kmh: w.speedKmh, power: w.power });
+  }
+  const out = {
+    buoys,
+    startKmh: path.length ? path[0].kmh : 0,
+    lines: lapLines(path, spots.map((s, i) => ({ x: s.x, y: s.y, zoneM: apexZoneM(turns[i]), optimalKmh: apexSpeedKmh(turns[i]) })))
+  };
+  lapTalk.set(ghost.frames, out);
+  return out;
+}
+
+// The rider in focus is the one talked about, and whose start picks the music.
+function stepReplayTalk() {
+  if (!ghostReplay || lapActive || rideSimPaused || photo || shareReplay.open) return;
+  const playing = isGhostPreviewPlaying();
+  const talk = talkOf(watchedLap());
+  const due = replayTalk.step({ t: ghostPlaybackTimeSec(), playing, endS: ghostDurationSec(), lines: talk.lines });
+  if (due.music === 'start') AudioManager.startMusic(talk.startKmh);
+  if (due.music === 'end') AudioManager.fadeOutMusic();
+  if (due.say) playCommentary(due.say, { interrupt: due.say.startsWith('start_') });
+  // Pausing the replay holds the music where it is.
+  if (playing) AudioManager.resumeMusic();
+  else AudioManager.pauseMusic();
 }
 
 // --- What R offers ---
@@ -6751,6 +6830,8 @@ function replayKey(e) {
     else return false;
   } else if (ghostReplay && e.key === ' ') {
     if (!e.repeat) toggleGhostPreview();
+  } else if (ghostReplay && (e.key === 'h' || e.key === 'H')) {
+    if (!e.repeat) shareReplay.set(true);
   } else if (ghostReplay && e.key === 'Tab') {
     if (!e.repeat) cycleShot(e.shiftKey ? -1 : 1);
   } else if (cast && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
@@ -6792,7 +6873,7 @@ function renderReplayList() {
 // `lock` is the padlock camera's own motion, `eye` where the buoy camera is,
 // `was` the view of the last frame and `cut` a jump the water has to follow.
 // `mine` is the rider's own camera from before a padlock was taken over by hand.
-const shot = { view: 'chase', was: 'chase', cut: false, lock: null, eye: null, mine: undefined, swing: null };
+const shot = { view: 'chase', was: 'chase', cut: false, lock: null, eye: null, mine: undefined, swing: null, linkStop: 0 };
 const buoyCamera = createBuoyCamera();
 const SWING_S = 1.8;            // no cut this soon after going over to another rider
 const PADLOCK_LAG_S = 0.7;
@@ -7168,11 +7249,18 @@ function ghostNameText(ghost) {
 }
 
 const TAG_H = 22;
+const PHOTO_TAG = 1.7;
 const TAG_FONT = '600 13px sans-serif';
 
 function drawNameTag(name, x, y, w, color) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (photo) {
+    // Read at a fraction of its size, so they stand larger over the same spot.
+    ctx.translate(x + w / 2, y + TAG_H);
+    ctx.scale(PHOTO_TAG, PHOTO_TAG);
+    ctx.translate(-x - w / 2, -y - TAG_H);
+  }
   ctx.font = TAG_FONT;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
@@ -7270,10 +7358,7 @@ function startLap(){
   // Choose once at the gate. Commentary keeps its own speed thresholds.
   const speedKmh = speed * speedConversion;
   AudioManager.startMusic(speedKmh);
-  let startKey = "start_under30";
-  if (speedKmh > 50) startKey = "start_over50";
-  else if (speedKmh > 30) startKey = "start_30_50";
-  playCommentary(startKey, { interrupt: true });
+  playCommentary(startLine(speedKmh), { interrupt: true });
 }
 
 // Calculate average speed properly
@@ -7464,7 +7549,7 @@ document.addEventListener('keydown', function(e) {
   // Cmd and Ctrl shortcuts belong to the browser (and the edit chords): Cmd-C
   // must not open the board rack, Cmd-F must not go full screen.
   if (e.ctrlKey || e.metaKey) return;
-  if (handleSetupKey(e)) return;
+  if (handleSetupKey(e) || handleShareKey(e)) return;
 
   if (atlasEls.confirm.classList.contains('open')) {
     if (e.key === 'Escape') keepRacingFromAtlasConfirm();
@@ -7770,23 +7855,8 @@ function checkBuoyCollisions(){
   }
 }
 
-// --- THROTTLE USAGE ---
-function updateThrottleQueue(st, dt) {
-  // st => turnStates entry
-  const throttlePressed = !!keys['ArrowUp'] || (padThrottle > 0);
-  st.throttleQueue.push({ pressed: throttlePressed, dt: dt });
-  st.queueTime += dt;
-
-  // pop from front if exceed 0.5s
-  while (st.queueTime > THROTTLE_WINDOW && st.throttleQueue.length > 0) {
-    const oldest = st.throttleQueue.shift();
-    st.queueTime -= oldest.dt;
-  }
-}
-
-// --- APEX DETECTION ---
-function apexZonePx(buoy) {
-  const ppm = pixelsPerMeter();
+// --- APEX DETECTION (replayTalk.js) ---
+function apexZoneM(buoy) {
   // Designer values (~20–40) are canvas pixels at 4 to a metre.
   // Larger numbers are treated as meters. Floor is APEX_ZONE_M either way.
   let radiusM = APEX_ZONE_M;
@@ -7796,62 +7866,21 @@ function apexZonePx(buoy) {
       : buoy.apexRadius;
     radiusM = Math.max(APEX_ZONE_M, authoredM);
   }
-  return radiusM * ppm;
+  return radiusM;
 }
+
+const apexSpeedKmh = buoy => (typeof buoy.optimalSpeed === "number" ? buoy.optimalSpeed : 30);
 
 function checkBuoyApexes(dt) {
   const ppm = pixelsPerMeter();
-  buoys.forEach(b => {
-    if (b.turnIndex == null) return;
-    const st = turnStates[b.turnIndex];
-    if (!st || st.apexReached) return;
-
-    const dist = Math.hypot(b.x - pos.x, b.y - pos.y);
-    const zonePx = apexZonePx(b);
-
-    if (dist > zonePx) {
-      st.enteredAt = null;
-      st.approached = false;
-      st.minDistance = Infinity;
-      st.throttleQueue = [];
-      st.queueTime = 0;
-      return;
-    }
-
-    if (dist < st.minDistance) st.minDistance = dist;
-    updateThrottleQueue(st, dt);
-
-    if (st.enteredAt == null) st.enteredAt = dist;
-    const stepPx = APEX_STEP_M * ppm;
-    if (dist < st.enteredAt - stepPx) st.approached = true;
-    if (!st.approached || dist < st.minDistance + stepPx) return;
-
-    st.apexReached = true;
-    st.apexSpeed = speed * speedConversion;
-    handleApexCommentary(b, st, ppm);
-  });
-}
-
-function handleApexCommentary(buoy, st, ppm) {
-  let pressedTime = 0;
-  for (const item of st.throttleQueue) {
-    if (item.pressed) pressedTime += item.dt;
+  const throttleOn = !!keys['ArrowUp'] || padThrottle > 0;
+  for (const b of buoys) {
+    const st = b.turnIndex != null && turnStates[b.turnIndex];
+    if (!st || !stepApex(st, Math.hypot(b.x - pos.x, b.y - pos.y) / ppm, apexZoneM(b), throttleOn, dt)) continue;
+    playCommentary(turnLine({
+      kmh: speed * speedConversion, closestM: st.closestM, throttle: throttleShare(st), optimalKmh: apexSpeedKmh(b)
+    }));
   }
-  const fractionEngaged = (st.queueTime > 0) ? (pressedTime / st.queueTime) : 0;
-  const throttleGood = fractionEngaged > 0.6;
-
-  const optimal = (typeof buoy.optimalSpeed === "number") ? buoy.optimalSpeed : 30;
-  const nearOptimal = Math.abs(st.apexSpeed - optimal) <= OPTIMAL_SPEED_WINDOW_KMH;
-  const tightLine = st.minDistance < COMMENTARY_TIGHT_LINE_M * ppm;
-
-  let eventKey = "turn_generic";
-  if (nearOptimal) {
-    const line = tightLine ? "tightline" : "wideline";
-    const throttle = throttleGood ? "goodthrottle" : "latethrottle";
-    eventKey = `turn_optimalspeed_${line}_${throttle}`;
-  }
-
-  playCommentary(eventKey);
 }
 
 // --- Update Function ---
@@ -9426,7 +9455,7 @@ function drawCast() {
     const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter());
     for (const c of crafts) finishCraft(c, mesh);
   }
-  if (!boardState.showLabel || wet) return;
+  if (!(boardState.showLabel || photo) || wet) return;
   const tags = [];
   for (const m of seen) {
     const tag = nameTagAt(m.tag, m.world);
@@ -9434,7 +9463,7 @@ function drawCast() {
   }
   const base = ctx.globalAlpha;
   // Only the nearest few, or a full field stacks up to the sky.
-  for (const t of stackTags(tags.slice(-CAST_TAGS), TAG_H + 2)) {
+  for (const t of stackTags(tags.slice(-CAST_TAGS), (TAG_H + 2) * (photo ? PHOTO_TAG : 1))) {
     ctx.globalAlpha = base * t.alpha;
     drawNameTag(t.name, t.x, t.y, t.w, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
   }
@@ -10040,13 +10069,14 @@ function gameLoop(timestamp) {
   }
   stepSea(dt);
   stepDive(dt);
-  AudioManager.step(dt, !atlas.open && !rideSimPaused);
+  stepReplayTalk();
+  AudioManager.step(dt, !atlas.open && !rideSimPaused && !shareReplay.open);
   syncCameraPanel();
   syncSwellPanel();
   stepWaveNow();
   perfMark('sim');
-  if (boardSetup.covers) {
-    showBoardSetup(dt, pads);
+  if (boardSetup.covers || (shareReplay.covers && !photo)) {
+    if (boardSetup.open) showBoardSetup(dt, pads);
     requestAnimationFrame(gameLoop);
     return;
   }
@@ -10142,8 +10172,11 @@ function gameLoop(timestamp) {
     ctx.globalAlpha *= reveal;
     // From under the surface nothing that lies on it is drawn over the picture.
     if (!under) {
-      drawIdealLine();
-      drawTrackRacingLines();
+      // The picture for sharing is of the riders, without the arrows on the water.
+      if (!photo) {
+        drawIdealLine();
+        drawTrackRacingLines();
+      }
       drawTrack();
     }
     drawBuoysFromBelow();
@@ -10165,6 +10198,7 @@ function gameLoop(timestamp) {
   perfShow();
   if (boardSetup.open) showBoardSetup(dt, pads);
   if (highScoreManager.wantsPicture) highScoreManager.cover(pictureLayers());
+  if (shareReplay.open) stepPhoto();
 
   requestAnimationFrame(gameLoop);
 }
@@ -10406,6 +10440,9 @@ function syncReplayUi() {
   badge.hidden = !ghostReplay;
   const camera = document.getElementById('replayCamBtn');
   camera.hidden = !ghostReplay;
+  const share = document.getElementById('replayShareBtn');
+  share.hidden = !ghostReplay;
+  setTextIfChanged(share, keyLabel('H Share'));
   if (ghostReplay) setTextIfChanged(camera, `${ON_PHONE ? 'Camera:' : 'Tab'} ${shotText()}`);
   if (ghostReplay) {
     setTextIfChanged(document.getElementById('replayBadgeWho'), cast ? `${cast.mates.length} laps`
@@ -10523,7 +10560,7 @@ if (ON_PHONE) {
 
 function hudIsBusy() {
   const body = document.body;
-  return gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
+  return shareReplay.open || gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
     !!camFlight || boardSetup.open || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') || !!replayMenu ||
     document.getElementById('cameraPanel')?.hidden === false ||
@@ -10678,7 +10715,21 @@ if (chooseFileBtn && importGhostFile) {
 // is drawn, so neither the map nor another course flashes by first.
 let startHold = false;
 let startTouched = false;
+
+// A few words while a shared replay loads (playLinkedReplay).
+const linkNote = document.createElement('div');
+linkNote.id = 'linkNote';
+linkNote.setAttribute('role', 'status');
+document.body.append(linkNote);
+let linkNoteTimer = 0;
+function sayLink(text, ms = 0) {
+  clearTimeout(linkNoteTimer);
+  linkNote.textContent = text;
+  if (ms) linkNoteTimer = setTimeout(() => { linkNote.textContent = ''; }, ms);
+}
+
 const START_HOLD_MS = 1500; // Past this the map shows instead of an empty screen.
+const LINK_HOLD_MS = 9000;  // Someone who opened a shared replay waits for that.
 
 function openStartPlace(loaded) {
   const params = new URLSearchParams(window.location.search);
@@ -10696,20 +10747,38 @@ function openStartPlace(loaded) {
   if (place.wait) {
     startHold = true;
     setRideHudOpacity(0);
+    if (linkedReplay) sayLink('Loading the replay\u2026');
     setTimeout(() => {
-      if (startHold && !atlas.open) openAtlas({ immediate: true });
-    }, START_HOLD_MS);
+      if (!startHold || atlas.open) return;
+      sayLink('');
+      openAtlas({ immediate: true });
+    }, linkedReplay ? LINK_HOLD_MS : START_HOLD_MS);
     return;
   }
   const held = startHold;
   startHold = false;
+  const linked = linkedReplay && link && (place.key === link || place.key === savedTrackKey(link));
+  if (linkedReplay && !linked) {
+    forgetLinkedReplay();
+    sayLink('The course of that replay is no longer shared.', 7000);
+  }
   if (place.map) {
     if (!atlas.open) openAtlas({ immediate: true });
     return;
   }
   // The player may be flying somewhere from the map by now. Leave that alone.
-  if (atlas.anim || camFlight || currentTrackKey === place.key) return;
+  if (atlas.anim || camFlight) return;
+  if (currentTrackKey === place.key) {
+    if (linked) setTimeout(playLinkedReplay);
+    return;
+  }
   selectTrack(place.key);
+  if (linked && !atlas.open) {
+    // Straight to the replay, with no tour. It starts once this whole file has run.
+    setRideHudOpacity(1);
+    setTimeout(playLinkedReplay);
+    return;
+  }
   if (!held) return;
   if (!atlas.open) startRideReveal();
   else if (!startTouched) setAtlasOpen(false);
@@ -11366,6 +11435,173 @@ function handleSetupKey(e) {
   // The other keys belong to the ride, which is waiting.
   e.preventDefault();
   return true;
+}
+
+// --- Sharing a replay (H, shareReplay.js) ---
+// The picture is taken with the replay really running past the first buoy, behind the
+// window, so the wake, the spray and the camera are those of the ride.
+const PHOTO_LEAD_S = 2.4;
+const PHOTO_BEFORE_S = { chase: 0.15, buoy: 0.45 };   // a touch before the mark, so it's in the picture
+
+function photoSize({ w, h }) {
+  canvas.width = groundCanvas.width = w;
+  canvas.height = groundCanvas.height = h;
+  photoCut = true;
+}
+
+/** Move the replay's clock, also to a moment in the countdown. */
+function setReplayClock(t, play) {
+  seekGhostTo(0, { play });
+  ghostSeekSec = ghostClockOrigin = t;
+}
+
+/** The replay at the first buoy, in its own camera, as a canvas `w` by `h`. */
+function replayPhoto(w, h) {
+  return new Promise((done, fail) => {
+    const ghost = watchedLap();
+    // Some courses have a buoy right at the start line.
+    const first = stopsOf(ghost).stops.find(stop => stop.passS > 2);
+    const at = first ? first.passS - (PHOTO_BEFORE_S[shotNow()] || 0) : ghostDurationSec() / 2;
+    photo = { w, h, at, from: ghostPlaybackTimeSec(), late: performance.now() + 15000, started: false, done, fail };
+  });
+}
+
+function endPhoto() {
+  const p = photo;
+  photo = null;
+  const { w, h } = canvasLayoutSize();
+  photoSize({ w, h });
+  setReplayClock(p.from, false);
+}
+
+// Right after a frame was drawn. First that frame goes behind the window.
+function stepPhoto() {
+  if (!shareReplay.covers) return shareReplay.cover(pictureLayers());
+  if (!photo) return;
+  if (!ghostReplay || performance.now() > photo.late) {
+    const { fail } = photo;
+    endPhoto();
+    fail(new Error('too slow'));
+  } else if (!photo.started) {
+    photo.started = true;
+    photoSize(photo);
+    setReplayClock(photo.at - PHOTO_LEAD_S, true);
+  } else if (ghostPlaybackTimeSec() >= photo.at) {
+    const { w, h, done } = photo;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const c = out.getContext('2d');
+    c.fillStyle = '#16242d';
+    c.fillRect(0, 0, w, h);
+    for (const layer of pictureLayers()) if (layer.width && layer.height) c.drawImage(layer, 0, 0, w, h);
+    endPhoto();
+    done(out);
+  }
+}
+
+// On a page of one's own, the link leads back there, to try it out.
+const HOME_PAGE = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)|\.local$/;
+const linkBase = () => (HOME_PAGE.test(location.hostname) ? location.origin + location.pathname : SIM_ADDRESS);
+
+/** What the window shows: { info, note }, or { problem } when it can't be shared. */
+async function replayToShare() {
+  const ghosts = cast ? cast.mates.map(m => m.ghost) : [currentGhost];
+  const on = watchedLap();
+  const eye = isChaseZoom() && shot.view === 'chase' && padChase
+    ? { behindM: padChase.behindM, heightM: padChase.heightM - (padChase.sinkM || 0), orbit: padChase.orbit } : null;
+  const view = isChaseZoom() ? shot.view : zoomStop(zoomStopIndex).id;
+  const course = currentTrack.name || 'eFoil Racing';
+  const credit = document.getElementById('geoAttribution')?.textContent || '';
+  const track = highScoreManager.sharedCourse(currentTrackKey);
+  if (!track) return { problem: 'Only replays on the shared courses can be sent. Nobody else has this one.' };
+  const { ids, failed } = await highScoreManager.sharedLapIds(ghosts, currentTrackKey);
+  const known = ghosts.map((ghost, i) => ({ ghost, id: ids[i] })).filter(g => g.id);
+  const link = replayLink({
+    base: linkBase(), track: track.replace(/^saved_/, ''), laps: known.map(g => g.id),
+    on: known.find(g => g.ghost === on)?.id, view, eye
+  });
+  if (!link) {
+    return { problem: failed ? 'Couldn\u2019t reach the leaderboard. Try again in a moment.'
+      : ghosts.length > 1 ? 'None of these laps is on the leaderboard, so nobody else can open them.'
+        : 'This lap isn\u2019t on the leaderboard, so nobody else can open it. Save a lap when you finish it, then share that.' };
+  }
+  const missing = ghosts.length - known.length;
+  const names = known.map(g => ghostNameText(g.ghost) || 'Rider');
+  return {
+    note: missing ? `${missing === 1 ? 'One lap is' : `${missing} laps are`} not on the leaderboard, so the link leaves ${missing === 1 ? 'it' : 'them'} out.` : '',
+    info: {
+      link, course, credit,
+      riders: known.map((g, i) => ({ name: names[i], time: formatLapShort(g.ghost.time), note: g.ghost.real ? 'on water' : '' })),
+      title: `${course}: ${names.length === 1 ? names[0] : `${names.length} riders`}`,
+      file: `efoil-replay-${course.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`
+    }
+  };
+}
+
+let shareWasPlaying = false;
+const shareReplay = createShareReplay({
+  root: document.getElementById('shareReplay'),
+  bindTap: bindChromeTap,
+  make: replayToShare,
+  photo: () => {
+    const { w, h } = cardSize(window.innerWidth, window.innerHeight);
+    return replayPhoto(w, h);
+  },
+  onOpen() {
+    shareWasPlaying = isGhostPreviewPlaying();
+    setGhostPreviewPlaying(false);
+    AudioManager.pauseMusic();
+    AudioManager.pauseWind();
+  },
+  onClose() {
+    if (photo) endPhoto();
+    if (ghostReplay && shareWasPlaying) setGhostPreviewPlaying(true);
+  }
+});
+
+function handleShareKey(e) {
+  if (!shareReplay.open) return false;
+  if (e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('#shareReplay button'))) return true;
+  if ((e.key === 'Escape' || e.key === 'h' || e.key === 'H') && !e.repeat) shareReplay.set(false);
+  e.preventDefault();
+  return true;
+}
+
+// --- Opening a shared replay ---
+/** The replay in the address is over: a reload shouldn't bring it back. */
+function forgetLinkedReplay() {
+  linkedReplay = null;
+  if (new URLSearchParams(location.search).has('replay')) history.replaceState({}, '', withoutReplay(location.href));
+}
+
+/** The course of the link is on. Fetch its laps and start them, once sound may play. */
+async function playLinkedReplay() {
+  const want = linkedReplay;
+  const key = currentTrackKey;
+  const still = () => linkedReplay === want && currentTrackKey === key && !lapActive && !atlas.open && !camFlight;
+  sayLink('Loading the replay\u2026');
+  const { ghosts, gone, failed } = await highScoreManager.loadLinked(want.laps, key);
+  if (!still()) {
+    forgetLinkedReplay();
+    return sayLink('');
+  }
+  if (!ghosts.length) {
+    if (!failed) forgetLinkedReplay();
+    return sayLink(failed ? 'Couldn\u2019t load the replay. Reload the page to try again.'
+      : 'These laps are no longer on the leaderboard.', 8000);
+  }
+  // The first tap turns the sound on. The boards wait for it before the line.
+  startReplay(ghosts, { count: true, view: want.view, on: want.on, eye: want.eye });
+  const since = performance.now();
+  if (!soundCheckDone()) setGhostPreviewPlaying(false);
+  while (!soundCheckDone() && (soundDialog.open || performance.now() - since < 5000)) {
+    await new Promise(r => setTimeout(r, 100));
+    if (!ghostReplay || linkedReplay !== want) return sayLink('');
+  }
+  if (!isGhostPreviewPlaying()) setReplayClock(-COUNT_S, true);
+  const missing = gone + failed;
+  sayLink(missing ? `${missing === 1 ? 'One lap is' : `${missing} laps are`} no longer there.` : '', 5000);
 }
 
 function toggleGhostLabel() {
