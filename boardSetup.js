@@ -12,6 +12,7 @@
 // (foilSetup.js), with a white mark where the standard setup is.
 ////////////////////////////////////////////////////////////
 
+import { takePicture } from './backdrop.js';
 import { BOARD_COLOURS, colourById } from './boards.js';
 import { partById, PARTS, rideBars, STANDARD_SETUP } from './foilSetup.js';
 
@@ -19,7 +20,6 @@ export const VIEW = { yaw: 0.72, tilt: 0.24, near: 1 };
 const TILT_MAX = 1.45;
 const NEAR = [0.8, 3.2];
 const TURN_RAD_S = 0.16;
-const BACK_PX = 200;       // the blurred picture is this wide
 
 /**
  * The things to choose. `at` is the spot looked at, metres to starboard, up and ahead
@@ -220,17 +220,7 @@ export function createBoardSetup({ root, draw, bindTap, onPick, onOpen, onClose 
     zoom(by) { touched = true; zoomView(view, by); },
     /** Take the picture that was just drawn. In the same frame: a WebGL canvas forgets it. */
     cover(layers) {
-      const { width, height } = layers[layers.length - 1];
-      if (!width || !height) return;
-      back.width = BACK_PX;
-      back.height = Math.max(1, Math.round(BACK_PX * height / width));
-      const c = back.getContext('2d');
-      c.fillStyle = '#16242d';
-      c.fillRect(0, 0, back.width, back.height);
-      for (const layer of layers) {
-        if (layer.width && layer.height) c.drawImage(layer, 0, 0, back.width, back.height);
-      }
-      covered = true;
+      if (takePicture(back, layers)) covered = true;
     },
     frame(dt) {
       if (!open) return;

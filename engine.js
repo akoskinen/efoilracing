@@ -9924,6 +9924,7 @@ function gameLoop(timestamp) {
       AudioManager.step(dt, false);
       const mapDrawn = boardSetup.covers || drawAtlas();
       if (boardSetup.open) showBoardSetup(dt, pads);
+      if (highScoreManager.wantsPicture) highScoreManager.cover(pictureLayers());
       if (firstRide) stepFirstRide(mapDrawn);
       requestAnimationFrame(gameLoop);
       return;
@@ -10084,13 +10085,21 @@ function gameLoop(timestamp) {
   perfMark('hud');
   perfShow();
   if (boardSetup.open) showBoardSetup(dt, pads);
+  if (highScoreManager.wantsPicture) highScoreManager.cover(pictureLayers());
 
   requestAnimationFrame(gameLoop);
 }
 
+/** The canvases of the frame just drawn, the lowest first (backdrop.js). */
+function pictureLayers() {
+  if (atlas.open) return [canvas];
+  const city = shoreLayerShown && document.getElementById('shoreCanvas');
+  return city ? [groundCanvas, city, canvas] : [groundCanvas, canvas];
+}
+
 // Drawn after the game, whose picture it takes to stand in front of.
 function showBoardSetup(dt, pads) {
-  if (!boardSetup.covers) boardSetup.cover(atlas.open ? [canvas] : [groundCanvas, canvas]);
+  if (!boardSetup.covers) boardSetup.cover(pictureLayers());
   for (const pad of pads) {
     if (!pad?.connected) continue;
     const dead = v => Math.abs(v || 0) < 0.12 ? 0 : v;
@@ -10865,7 +10874,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide, .lb-scroll')) return;
     e.preventDefault();
 }, { passive: false });
 

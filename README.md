@@ -79,6 +79,7 @@ The top-left stack is **Design a track** and **Edit current track**. **Edit curr
 |---|---|
 | `trackSchema.js` | Shared track JSON, geo math, Official Speedtrack, session CSV → ghost, saved-track library |
 | `engine.js` | Physics, follow camera, streamed tiles, world atlas, ghosts, lap timing |
+| `backdrop.js` | The ride, blurred, behind the board setup and the leaderboard |
 | `highscores.js` | Full-screen leaderboard. On-water and simulator laps, period and brand |
 | `cloud.js` | Cloudflare board client. Laps and tracks. Empty URL keeps laps on this device |
 | `cloudflare/` | Worker and D1 schema for the laps and the tracks |
