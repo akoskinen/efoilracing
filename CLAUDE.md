@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch` and `cursor/ipad-keys`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed` and `cursor/more-wings`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -178,7 +178,7 @@ First step of the realism plan Antti picked on 22 December 2026 (water on every 
 Same branch, `cursor/real-water`. Details are in the roadmap under "Milestone: the phone".
 
 - Speed: the droplet rings are GPU points in the ground renderer (`chaseRings.js`), not canvas arcs. Shader variables are looked up once (`glLocations.js`); do not call `gl.getUniformLocation` in a frame. Touch devices do not read the wave sim back; the board's reflection has only its own ripples there (`setReflectionRipple`). `viewCamera()` returns one shared camera a frame, so never write to it.
-- Lens: `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
+- Lens (wider since 28 December 2026, see "speed on the iPhone and iPad"): `focalLength(viewH, viewW)` never sees less than 53° across, so a phone held upright is no telephoto. A phone (`ON_PHONE`, `body.phone`) starts with a low, close chase camera (`CHASE_PHONE`).
 - Layout on a phone: lap time and ghost gap top left, speed and height gauge top right, one Menu button for the links (with the leaderboard), nothing over the board. The CSS is the `body.phone` block at the end of the styles in `index.html`.
 - Controls on every touch screen are one thumb (Antti, 25 December 2026): up is power, sideways is lean, past the big arrows is the rail turn, and lifting it lets go of both (`touchDrive.js`). The control never moves: bottom middle upright, the middle of the right half sideways. Every other finger is the camera's: swipe, pinch, double tap to reset (`touchView.js`). The thumb feeds `racingPad()` as a gamepad would. A buzz where the browser can (`haptics.js`, not on current iPhones). Hidden on a desktop and with a gamepad connected.
 
@@ -309,6 +309,13 @@ Branch `cursor/speed-lens`, 24 December 2026. Antti found the sense of speed mut
 - In `engine.js` always ask `lensPx()` for the focal length, never `focalLength()`, or that thing will slide against the picture at speed.
 - `?lens=0` is the old fixed lens, `?lens=2` opens it twice as far.
 
+## Just landed: speed on the iPhone and iPad (waiting for Antti's check on both)
+
+Branch `cursor/touch-speed`, 28 December 2026. Antti found the ride slow on both. Details are in the roadmap under "Milestone: speed on touch screens".
+
+- Touch screens have their own lens, wider than the desktop's (`CHASE_LENS_TOUCH`), and their own low cameras (`CHASE_PHONE`, `CHASE_TABLET`). Keep the slow and the fast pose nearly alike: a swipe holds the camera where it is, and from the old 11 m the whole ride looked half as fast.
+- After the tour along the racing line the camera's slow glide back ends by the clock (`introCamBack`). It used to wait until it had caught up, which it never did with the board riding, so it stayed 21 m behind, on the Mac too.
+
 ## Just landed: real laps from the app (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
 Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with the eFoil Racing app, whose server Piet runs. Details, Piet's rules and the next steps are in the roadmap under "Milestone: real laps from the app".
@@ -351,7 +358,7 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - The pro boards (KOSKINEN, MAKA, VARKEVISSER, ARPA) and the sliders are gone. `STANDARD_TUNE` in `riders.js` (48 km/h) is the ride of the standard setup.
 - `body.setup-open` and `boardSetup.open` replace the old `pro-open`.
 - The mast's small white label is on the trailing edge on both sides (Antti). `tools/mastArt.mjs` moves it in the scan's picture, and `fixFoil.mjs` takes that picture as its last argument.
-- Four front wings, five back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. But for that glide it must ride exactly as before; `foilSetup.test.js` holds it to that.
+- Five front wings, six back wings and two propellers (`foilSetup.js`), built in 3D from Lift's pictures and sizes (`foilShapes.js`), not in the glb. The standard is Antti's race setup: 105 Havoc, 33 Carve, fixed propeller. But for that glide it must ride exactly as before; `foilSetup.test.js` holds it to that.
 - **What each part does to the ride is my estimate until Antti corrects it.** Change the numbers in `foilSetup.js` and nowhere else.
 - Glide without power is Antti's own number (26 December 2026): from 30 km/h about 14 m with the fixed propeller (he tried 7 m: too hard a slowdown) and 50 m with the folding one, read as the way until the board touches the water (`glideDecel` in `foilSetup.js`). A released trigger, a trigger eased below the speed, and ↓ all slow the board by it.
 - "How it rides" is Antti's favourite part: a bar per value and a white mark for the standard setup. It must show what the ride really uses (`rideBars` reads `setupRide`), never numbers of its own.
@@ -359,6 +366,12 @@ Branch `cursor/board-setup`, on top of `cursor/underwater`, 25 December 2026. De
 - Each lap stores its wings and propeller, never the colour (`setupCode` in `foilSetup.js`, as in `havoc105/carve33/fixed`). The leaderboard shows them, and **Try** puts them on your board. A ghost or replay wears what its lap was ridden on, or the standard setup if it doesn't say. A lap without a known setup shows "—": never guess one.
 - The live board stores each lap's setup and colour since 27 December 2026 (migration and worker done, with Antti's OK). Its 76 older laps have none and show "—". A backup from just before is in `~/Sites/efoilracing-backups/`. The old simulator laps may go one day: back them up again and ask him once more. Real laps from the app are not on that board and stay.
 - The mast's leading edge has a clean piece over a dent in the scan (Antti, 26 December 2026), made in `fixFoil.mjs`.
+
+## Just landed: the 21 X and the 120 High Aspect (waiting for Antti's check in Safari, on the iPhone and iPad)
+
+Branch `cursor/more-wings`, on top of `cursor/touch-speed`, 28 December 2026. Manel asked for the 21 X back wing, Antti for the 120 because it is popular for downwind. Shapes are from Lift's pictures, how they ride is my estimate like the others. Details are in the roadmap under "Two more wings".
+
+- A sixth part in a list has to fit between the logo and the tabs on a phone held sideways, and above the bars on one held upright. Look at both before adding a seventh.
 
 ## Just landed: replaying several laps, and the buoys from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
 

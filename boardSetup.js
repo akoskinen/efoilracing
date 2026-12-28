@@ -15,6 +15,7 @@
 import { takePicture } from './backdrop.js';
 import { BOARD_COLOURS, colourById } from './boards.js';
 import { partById, PARTS, rideBars, STANDARD_SETUP } from './foilSetup.js';
+import { wingTip } from './foilShapes.js';
 
 export const VIEW = { yaw: 0.72, tilt: 0.24, near: 1 };
 const TILT_MAX = 1.45;
@@ -33,6 +34,11 @@ export const TABS = [
   { id: 'prop', name: 'Propeller', short: 'Prop', at: [0, -0.36, -0.62], near: 4.4, yaw: Math.PI - 0.7, tilt: 0.2 }
 ];
 const GLIDE_S = 0.22;
+
+/** How near a tab looks. The back wing's looks over the front wing, and a wide one needs more room. */
+export function nearOf(tab, setup) {
+  return tab.id === 'back' ? tab.near * Math.min(1, wingTip(STANDARD_SETUP.front).halfM / wingTip(partById('front', setup?.front).id).halfM) : tab.near;
+}
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -175,7 +181,7 @@ export function createBoardSetup({ root, draw, bindTap, onPick, onOpen, onClose 
         lists.forEach((l, i) => { for (const b of l.children) b.disabled = locked && i > 0; });
         api.pickTab('board');
         Object.assign(view, VIEW);
-        Object.assign(spot, { at: [...tab.at], near: tab.near });
+        Object.assign(spot, { at: [...tab.at], near: nearOf(tab, state?.setup) });
         heading = null;
         touched = false;
         el('setupDone').textContent = done;
@@ -226,7 +232,7 @@ export function createBoardSetup({ root, draw, bindTap, onPick, onOpen, onClose 
       if (!open) return;
       const ease = still.matches ? 1 : 1 - Math.exp(-dt / GLIDE_S);
       spot.at = spot.at.map((v, i) => v + (tab.at[i] - v) * ease);
-      spot.near *= (tab.near / spot.near) ** ease;
+      spot.near *= (nearOf(tab, state?.setup) / spot.near) ** ease;
       // A folding propeller opens to be looked at.
       blades.open += ((tab.id === 'prop' ? 1 : 0) - blades.open) * ease;
       if (heading) {
