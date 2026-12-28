@@ -74,7 +74,7 @@ import {
   haversineMeters, buildRacingLineFromGhost, chaseRacingLine, ghostFromRacingLine,
   RACING_LINE_COLORS, trackFromSessionCsv, trackFromSessionGpx, sessionCsvToGhost, sessionGpxToGhost,
   applySparseGhostSmoothing, sampleCentripetalPolyline,
-  createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary, setDraftAside,
+  createOfficialSpeedtrack, loadUserTrackPresets, globalTrackPresets, globalTrackLibrarySource, loadGlobalTrackLibrary, setDraftAside,
   setGlobalTrackLibrary, parseTrackImport, validateTrack,
   countryFlagEmoji,
   buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL, firstVisitNumber,
@@ -10742,7 +10742,11 @@ function sayLink(text, ms = 0) {
 }
 
 const START_HOLD_MS = 1500; // Past this the map shows instead of an empty screen.
-const LINK_HOLD_MS = 9000;  // Someone who opened a shared replay waits for that.
+// Someone who opened a shared replay came for that, so it outlasts a slow course list
+// (5 s for the board, then the file on the site).
+const LINK_HOLD_MS = 40000;
+const LINK_TRIES = 3;       // for the laps, 8 s each
+const LINK_FAILED = 'Couldn\u2019t load the replay. Reload the page to try again.';
 
 function openStartPlace(loaded) {
   const params = new URLSearchParams(window.location.search);
@@ -10772,8 +10776,11 @@ function openStartPlace(loaded) {
   startHold = false;
   const linked = linkedReplay && link && (place.key === link || place.key === savedTrackKey(link));
   if (linkedReplay && !linked) {
-    forgetLinkedReplay();
-    sayLink('The course of that replay is no longer shared.', 7000);
+    // Without the board's own list the course may just be newer than the file. The address
+    // keeps the replay for a reload.
+    const offline = globalTrackLibrarySource() !== 'cloud';
+    if (!offline) forgetLinkedReplay();
+    sayLink(offline ? LINK_FAILED : 'The course of that replay is no longer shared.', 8000);
   }
   if (place.map) {
     if (!atlas.open) openAtlas({ immediate: true });
@@ -11617,7 +11624,11 @@ async function playLinkedReplay() {
   const key = currentTrackKey;
   const still = () => linkedReplay === want && currentTrackKey === key && !lapActive && !atlas.open && !camFlight;
   sayLink('Loading the replay\u2026');
-  const { ghosts, gone, failed } = await highScoreManager.loadLinked(want.laps, key);
+  let { ghosts, gone, failed } = await highScoreManager.loadLinked(want.laps, key);
+  for (let i = 1; failed && i < LINK_TRIES && still(); i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    ({ ghosts, gone, failed } = await highScoreManager.loadLinked(want.laps, key));
+  }
   if (!still()) {
     forgetLinkedReplay();
     return sayLink('');
@@ -11625,7 +11636,7 @@ async function playLinkedReplay() {
   if (!ghosts.length) {
     if (failed) dropLinkPath();
     else forgetLinkedReplay();
-    return sayLink(failed ? 'Couldn\u2019t load the replay. Reload the page to try again.'
+    return sayLink(failed ? LINK_FAILED
       : 'These laps are no longer on the leaderboard.', 8000);
   }
   // The first tap turns the sound on. The boards wait for it before the line.
