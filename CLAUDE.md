@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings` and `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others). Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others) and `cursor/track-designer`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -404,6 +404,17 @@ Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap unde
 - Buoy sits on the buoy the rider comes to next, and cuts hard to the following one halfway along the water. Changing the rider there is a smooth swing or flight, never a cut (Antti, 27 December 2026; `createBuoyCamera`). Its lens is long far off and wide close by. The buoy it sits on is not drawn.
 - The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
 - Steering the camera under water during the tour along the racing line now ends the tour and dives at the board. Before, nothing went under for those 20 seconds.
+
+## Just landed: the track designer, made solid (waiting for Antti's check in Safari and on the iPad)
+
+Branch `cursor/track-designer`, 28 December 2026. Details are in the roadmap under "Milestone: the track designer".
+
+- Deleting a buoy left a copy: Delete took only its turn out of the course order, and the buoy stayed on the water. All such changes go through `trackEdit.js` now, tested. A buoy picked on the map goes with all its turns, a row in the list is one turn, and a buoy goes with its last turn.
+- Undo compares whole states after every `commit()`. Never announce a step beforehand.
+- **Tracks** has "My tracks" (this device) and "Shared tracks" (everyone). Signed in as admin, Antti can update, add and remove shared ones there. The password is the board's write token, the same as for deleting laps. The board checks it on every change; the page only hides the buttons.
+- **Since 28 December 2026 the shared list on the board is what everyone gets.** `efoil-tracks-2026.json` is only the fallback for when the board can't be reached, so editing it changes nothing for riders. An update keeps the track's id, since its laps are stored under it.
+- Anyone else can **Send for approval…**: a file that Antti opens with Import and adds.
+- Laps on a rider's own tracks, drafts and share links stay on the device (`isSharedCourse` in `trackSchema.js`), kept by layout.
 
 ## Next: commentary
 

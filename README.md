@@ -104,7 +104,7 @@ A lap recorded in the sim is posted as a simulator lap on a Lift Foils Lift5 Lai
 
 A browser can point at a different worker with `localStorage.setItem('efoil_cloud_url', 'https://...')`. The write token stays out of the site. A browser that should be allowed to upload a course sets `localStorage.setItem('efoil_cloud_token', '<the WRITE_TOKEN>')`.
 
-`putTrack(key, track)` and `fetchTrack(key)` in `cloud.js` are the course side of the same worker. The designer still keeps courses locally until a save is wired through.
+`putTrack(key, track)` and `fetchTrack(key)` in `cloud.js` are the course side of the same worker. The designer keeps a rider's own courses on the device; an admin changes the shared ones from its **Tracks** menu.
 
 ## Milestones
 

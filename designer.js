@@ -17,15 +17,19 @@ import {
   buildRacingLineFromGhost, sampleCentripetalPolyline,
   BUILTIN_TRACK_PRESETS, loadUserTrackPresets, globalTrackPresets, loadGlobalTrackLibrary,
   saveUserTrackPreset,
-  deleteUserTrackPreset, getTrackPresetById,
+  deleteUserTrackPreset, getTrackPresetById, sharedTrackById, setGlobalTrackLibrary,
   flipTrackLayout, patchUserTrackPreset, replaceUserTrackPreset, countryFlagEmoji,
-  geoFromSavedEntry, placeFromTrack, migrateTrackSchema,
+  placeFromTrack, movedPlace, migrateTrackSchema,
+  trackFromEntry, trackPrint, setDraftAside, draftAside, forgetDraftAside, layoutKey, trackSubmission,
   ensureVisits, normalizePassSide, passSideLabel,
   firstVisitNumber, visitNumbersForBuoy,
   storedRounding, normalizeBuoyColorScheme, buoyColorSide, turnBuoyPaint, MARKER_BUOY_FILL,
   groupPresetsByCountry, exportTrackLibrary, parseTrackImport, mergeImportedTrackPresets,
   ensureStartTechnique, nominalLapTimeSec, nominalLapDistanceM
 } from './trackSchema.js';
+import { addTurn, createHistory, deleteSelection, setBuoyType } from './trackEdit.js';
+import { keyIsForField } from './keyFocus.js';
+import { checkWriteToken, keepWriteToken, putCatalogueTrack, removeCatalogueTrack, writeToken } from './cloud.js';
 
 // --- DOM ---
 const canvas = document.getElementById('designCanvas');
@@ -78,17 +82,21 @@ const els = {
 let track = null;
 let view = { cx: 80, cy: 60, pxPerM: 4 };
 let mode = 'select'; // select | addTurn | addMarker | gateStart | gateFinish | start | geoMove
-let selection = null; // { kind:'buoy', index } | null
+// { kind:'buoy', index } | { kind:'visit', index, onMap } | null. `onMap` means the
+// buoy itself was picked on the water, not one turn in the course order.
+let selection = null;
 let showDistanceLegs = true;
 let drag = null;
 let suppressVisitClick = false;
-let undoStack = [];
+const steps = createHistory();
 let geoOn = false;
 let map = null; // Leaflet map, created lazily
-let rotationUndoPushed = false;
 
 const BUOY_HIT_PX = 14;
 const HANDLE_HIT_PX = 10;
+// A finger is less exact than a mouse, and shakes more.
+const TOUCH_REACH = 1.8;
+const DRAG_FROM_PX = { mouse: 3, touch: 8 };
 
 // --- Poster render target (briefing PNG export) ---
 // When set, the draw helpers render into the poster canvas instead of the
@@ -138,8 +146,7 @@ function posterMetersToPx(mx, my) {
   return { x: g.ox + wp.x * g.s, y: g.oy + wp.y * g.s };
 }
 
-function posterPxToMeters(px, py) {
-  const g = poster.geo;
+function posterPxToMeters(px, py, g = poster.geo) {
   const wp = { x: (px - g.ox) / g.s, y: (py - g.oy) / g.s };
   const ll = worldPxToLatLng(wp.x, wp.y, g.z);
   return latLngToMeters(track.geo, ll.lat, ll.lng);
@@ -147,7 +154,14 @@ function posterPxToMeters(px, py) {
 const snap = v => Math.round(v * 10) / 10;
 
 // --- Track defaults / loading ---
+const isColour = c => /^#[0-9a-f]{3,8}$/i.test(c);
+const textOr = (v, other) => (typeof v === 'string' ? v : other);
+
 function withDefaults(t) {
+  if (!Array.isArray(t.buoys)) t.buoys = [];
+  t.name = textOr(t.name, '');
+  t.author = textOr(t.author, '');
+  t.notes = textOr(t.notes, '');
   migrateTrackSchema(t);
   ensureVisits(t);
   (t.buoys || []).forEach(b => {
@@ -156,14 +170,16 @@ function withDefaults(t) {
     if (b.apexRadius == null) b.apexRadius = 40;
     if (b.type === 'turn' && b.optimalSpeed == null) b.optimalSpeed = 30;
   });
-  if (!t.gate.direction) t.gate.direction = { x: 1, y: 0 };
-  if (!Array.isArray(t.racingLines)) t.racingLines = [];
+  if (!t.gate || typeof t.gate !== 'object') t.gate = { sameStartFinish: true, start: null, finish: null };
+  const d = t.gate.direction;
+  if (!d || !Number.isFinite(d.x) || !Number.isFinite(d.y)) t.gate.direction = { x: 1, y: 0 };
+  t.racingLines = (Array.isArray(t.racingLines) ? t.racingLines : []).filter(l => l && typeof l === 'object');
   t.racingLines.forEach((line, i) => {
-    if (!line.id) line.id = newRacingLineId();
-    if (!line.name) line.name = defaultRacingLineName(i);
-    if (!line.color) line.color = RACING_LINE_COLORS[i % RACING_LINE_COLORS.length];
+    if (typeof line.id !== 'string' || !line.id) line.id = newRacingLineId();
+    if (typeof line.name !== 'string' || !line.name) line.name = defaultRacingLineName(i);
+    if (!isColour(line.color)) line.color = RACING_LINE_COLORS[i % RACING_LINE_COLORS.length];
     if (line.visible == null) line.visible = true;
-    if (!line.points) line.points = [];
+    if (!Array.isArray(line.points)) line.points = [];
   });
   if (t.racingLines.length && !t.racingLines.some(l => l.chase)) {
     const recorded = t.racingLines.find(l => l.points?.length >= 2) || t.racingLines[0];
@@ -176,29 +192,78 @@ function withDefaults(t) {
 function loadInitialTrack() {
   const params = new URLSearchParams(window.location.search);
   if (params.has('data')) {
-    const { track: decoded } = decodeTrackFromParam(params.get('data'));
-    if (decoded) return withDefaults(decoded);
+    const { track: decoded, errors } = decodeTrackFromParam(params.get('data'));
+    // Left in the address, the link would undo every change at the next reload.
+    params.delete('data');
+    const query = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (query ? '?' + query : ''));
+    if (decoded) {
+      setDraftAside(decoded);
+      localStorage.removeItem(ACTIVE_SAVED_KEY);
+      localStorage.removeItem(ACTIVE_SHARED_KEY);
+      return withDefaults(decoded);
+    }
+    alert('This share link could not be read:\n' + errors.join('\n'));
   }
   const draft = loadDraft();
   if (draft) return withDefaults(draft);
   return withDefaults(createDefaultTrack());
 }
 
-// --- Undo ---
-function pushUndo() {
-  undoStack.push(JSON.stringify(serializeTrack(track)));
-  if (undoStack.length > 60) undoStack.shift();
-}
-function undo() {
-  if (!undoStack.length) return;
-  track = withDefaults(JSON.parse(undoStack.pop()));
-  selection = null;
-  commit();
+// --- Undo and redo ---
+// A step is the whole track, and which saved track it is a version of: without
+// that, undoing past "Open" would leave Save pointing at the wrong one.
+function noteStep() {
+  return steps.note(trackPrint(track), { ...active });
 }
 
+function goToStep(step) {
+  if (!step) return;
+  const placed = hasGeo(track);
+  track = withDefaults(JSON.parse(step.state));
+  selection = null;
+  setActive(entryOf(step.tag) ? step.tag : null);
+  keepDraft();
+  if (hasGeo(track) !== placed) setGeoOn(hasGeo(track));
+  if (mode !== 'select') setMode('select');
+  refreshOnly();
+}
+
+function undo() {
+  cancelDrag();
+  leaveField();
+  goToStep(steps.undo());
+}
+
+function redo() {
+  cancelDrag();
+  leaveField();
+  goToStep(steps.redo());
+}
+
+// A value typed in belongs to what was selected when it was typed, so the field
+// is left, which stores it, before anything else can be picked.
+function leaveField() {
+  const el = document.activeElement;
+  if (el && /^(?:INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.blur();
+}
+document.addEventListener('pointerdown', e => {
+  if (e.target !== document.activeElement) leaveField();
+}, true);
+
 // --- Commit pipeline ---
+let draftKept = true;
+
+function keepDraft() {
+  draftKept = saveDraft(track);
+  showState();
+}
+
+// Every finished change ends here. The step for undo is taken by comparing, so
+// nothing has to announce itself first and nothing can be forgotten.
 function commit() {
-  saveDraft(track);
+  keepDraft();
+  noteStep();
   refreshUI();
   draw();
 }
@@ -265,6 +330,7 @@ function ensureMap() {
 
 function setGeoOn(on) {
   geoOn = on;
+  if (!on && mode === 'geoMove') setMode('select');
   els.geoMapDiv.classList.toggle('on', on);
   els.geoControls.style.display = on ? '' : 'none';
   setInput(els.chkGeoMap, on);
@@ -502,12 +568,10 @@ function drawRacingLines() {
 }
 
 function drawBuoys() {
-  let turnNo = 0;
   const selBuoy = selectedBuoyIndex();
   track.buoys.forEach((b, i) => {
     const p = mToPx(b.x, b.y);
     const isTurn = b.type !== 'marker';
-    if (isTurn) turnNo += 1;
     const r = isTurn ? 10 : 5;
 
     if (isTurn) drawVisitHints(i, p, r);
@@ -525,7 +589,7 @@ function drawBuoys() {
 
     if (isTurn) {
       const visitsHere = visitNumbersForBuoy(track, i);
-      const label = visitsHere[0] ?? turnNo;
+      const label = visitsHere[0] ?? '?';
       ctx.fillStyle = paint.label;
       ctx.font = 'bold 11px sans-serif';
       ctx.textAlign = 'center';
@@ -837,14 +901,9 @@ function niceRound(v) {
 }
 
 // --- Hit testing ---
-function hitTest(px, py) {
-  // Buoys (topmost priority, reverse order so later buoys win)
-  for (let i = track.buoys.length - 1; i >= 0; i--) {
-    const p = mToPx(track.buoys[i].x, track.buoys[i].y);
-    if (Math.hypot(px - p.x, py - p.y) <= BUOY_HIT_PX) {
-      return { kind: 'buoy', index: i };
-    }
-  }
+function hitTest(px, py, reach = 1) {
+  const buoy = buoyAt(px, py, reach);
+  if (buoy != null) return { kind: 'buoy', index: buoy };
   // Gate endpoints
   const gate = track.gate;
   const segs = [];
@@ -853,22 +912,34 @@ function hitTest(px, py) {
   for (const { which, seg } of segs) {
     const p1 = mToPx(seg.x1, seg.y1);
     const p2 = mToPx(seg.x2, seg.y2);
-    if (Math.hypot(px - p1.x, py - p1.y) <= HANDLE_HIT_PX) return { kind: 'gateEnd', which, end: 1 };
-    if (Math.hypot(px - p2.x, py - p2.y) <= HANDLE_HIT_PX) return { kind: 'gateEnd', which, end: 2 };
+    if (Math.hypot(px - p1.x, py - p1.y) <= HANDLE_HIT_PX * reach) return { kind: 'gateEnd', which, end: 1 };
+    if (Math.hypot(px - p2.x, py - p2.y) <= HANDLE_HIT_PX * reach) return { kind: 'gateEnd', which, end: 2 };
   }
   // Start position marker
   const sp = track.startPosition;
   if (sp && Number.isFinite(sp.x)) {
     const p = mToPx(sp.x, sp.y);
-    if (Math.hypot(px - p.x, py - p.y) <= BUOY_HIT_PX) return { kind: 'startPos' };
+    if (Math.hypot(px - p.x, py - p.y) <= BUOY_HIT_PX * reach) return { kind: 'startPos' };
   }
   // Gate line (move whole gate)
   for (const { which, seg } of segs) {
     const p1 = mToPx(seg.x1, seg.y1);
     const p2 = mToPx(seg.x2, seg.y2);
-    if (distToSegment(px, py, p1, p2) <= 7) return { kind: 'gateLine', which };
+    if (distToSegment(px, py, p1, p2) <= 7 * reach) return { kind: 'gateLine', which };
   }
   return null;
+}
+
+// The nearest buoy under the pointer. Of two at one place, the one on top.
+function buoyAt(px, py, reach = 1) {
+  let best = null;
+  let least = BUOY_HIT_PX * reach;
+  track.buoys.forEach((b, i) => {
+    const p = mToPx(b.x, b.y);
+    const d = Math.hypot(px - p.x, py - p.y);
+    if (d <= least) { least = d; best = i; }
+  });
+  return best;
 }
 
 function distToSegment(px, py, a, b) {
@@ -922,14 +993,37 @@ function trackPointer(e) {
 function releasePointer(e) {
   activePointers.delete(e.pointerId);
   if (activePointers.size < 2) pinch = null;
+  // Of three fingers one is gone: go on from where the other two are.
+  else if (pinch) pinch.last = pointerCenterAndDist();
 }
 
 function beginPinchIfNeeded() {
   if (activePointers.size !== 2) return;
   const cd = pointerCenterAndDist();
   if (!cd || cd.dist < 2) return;
-  pinch = { lastDist: cd.dist };
+  cancelDrag();
+  pinch = { last: cd };
+}
+
+// Moves the picture by this many pixels.
+function panBy(dx, dy) {
+  if (geoOn && map) {
+    const z = map.getZoom();
+    map.setView(map.unproject(map.project(map.getCenter(), z).subtract(L.point(dx, dy)), z), z, { animate: false });
+    return;
+  }
+  view.cx -= dx / view.pxPerM;
+  view.cy += dy / view.pxPerM;
+  draw();
+}
+
+// Puts the track back as it was before a drag that isn't going to finish.
+function cancelDrag() {
+  const was = drag;
   drag = null;
+  if (!was || was.kind === 'pan' || was.kind === 'panMap' || was.kind === 'addPending') return;
+  track = withDefaults(JSON.parse(steps.now.state));
+  refreshOnly();
 }
 
 // Block Safari/iOS page zoom gestures over the map area.
@@ -938,14 +1032,16 @@ function beginPinchIfNeeded() {
 });
 
 canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   trackPointer(e);
   beginPinchIfNeeded();
-  if (pinch) return;
+  if (pinch || activePointers.size > 1) return;
 
-  if (e.button !== 0) return;
   try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointers */ }
   const p = eventPos(e);
   const m = pxToM(p.x, p.y);
+  const touch = e.pointerType !== 'mouse';
+  const reach = touch ? TOUCH_REACH : 1;
 
   // While the map is on but the track is not anchored yet, only allow map panning
   if (geoOn && !geoActive()) {
@@ -953,8 +1049,7 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
 
-  if (mode === 'geoMove') {
-    pushUndo();
+  if (mode === 'geoMove' && geoActive()) {
     drag = {
       kind: 'geoMove',
       startLL: map.containerPointToLatLng(L.point(p.x, p.y)),
@@ -963,13 +1058,15 @@ canvas.addEventListener('pointerdown', e => {
     return;
   }
 
-  if (mode === 'select') {
-    const hit = hitTest(p.x, p.y);
+  // Adding a buoy where one lies already would leave two on top of each other,
+  // so a press on a buoy picks it up in those modes too.
+  const adding = mode === 'addTurn' || mode === 'addMarker';
+  if (mode === 'select' || mode === 'geoMove' || (adding && buoyAt(p.x, p.y, reach) != null)) {
+    const hit = hitTest(p.x, p.y, reach);
     if (hit) {
-      pushUndo();
       if (hit.kind === 'buoy') {
         const vi = (track.visits || []).findIndex(v => v.buoy === hit.index);
-        selection = vi >= 0 ? { kind: 'visit', index: vi } : hit;
+        selection = { ...(vi >= 0 ? { kind: 'visit', index: vi } : hit), onMap: true };
         const b = track.buoys[hit.index];
         drag = { kind: 'buoy', index: hit.index, offX: b.x - m.x, offY: b.y - m.y };
         refreshUI();
@@ -982,6 +1079,8 @@ canvas.addEventListener('pointerdown', e => {
         const sp = track.startPosition;
         drag = { kind: 'startPos', offX: sp.x - m.x, offY: sp.y - m.y };
       }
+      drag.from = p;
+      drag.slack = touch ? DRAG_FROM_PX.touch : DRAG_FROM_PX.mouse;
     } else {
       selection = null;
       drag = geoActive()
@@ -989,25 +1088,21 @@ canvas.addEventListener('pointerdown', e => {
         : { kind: 'pan', startPx: p, startView: { cx: view.cx, cy: view.cy } };
       refreshUI();
     }
-  } else if (mode === 'addTurn' || mode === 'addMarker') {
+  } else if (adding) {
     drag = { kind: 'addPending', startPx: p };
   } else if (mode === 'addVisit') {
-    const hit = hitTest(p.x, p.y);
-    if (hit?.kind === 'buoy' && track.buoys[hit.index].type !== 'marker') {
-      pushUndo();
-      if (!track.visits) track.visits = [];
-      insertVisit(hit.index, 'right');
+    const buoy = buoyAt(p.x, p.y, reach);
+    if (buoy != null && track.buoys[buoy].type !== 'marker') {
+      insertVisit(buoy, 'right');
       setMode('select');
       commit();
     }
     return;
   } else if (mode === 'gateStart' || mode === 'gateFinish') {
-    pushUndo();
     const which = (mode === 'gateStart') ? 'start' : 'finish';
     track.gate[which] = { x1: snap(m.x), y1: snap(m.y), x2: snap(m.x), y2: snap(m.y) };
     drag = { kind: 'gateDraw', which };
   } else if (mode === 'start') {
-    pushUndo();
     if (!track.startPosition) track.startPosition = { x: 0, y: 0, headingDeg: 0 };
     track.startPosition.x = snap(m.x);
     track.startPosition.y = snap(m.y);
@@ -1017,20 +1112,26 @@ canvas.addEventListener('pointerdown', e => {
 });
 
 canvas.addEventListener('pointermove', e => {
+  // A mouse that only passes over is not a finger on the glass.
+  if (!activePointers.has(e.pointerId)) return;
   trackPointer(e);
 
   if (pinch && activePointers.size >= 2) {
     e.preventDefault();
     const cd = pointerCenterAndDist();
     if (!cd || cd.dist < 2) return;
-    const factor = cd.dist / pinch.lastDist;
-    zoomCanvasAt({ x: cd.x, y: cd.y }, factor);
-    pinch.lastDist = cd.dist;
+    panBy(cd.x - pinch.last.x, cd.y - pinch.last.y);
+    zoomCanvasAt(cd, cd.dist / pinch.last.dist);
+    pinch.last = cd;
     return;
   }
 
   if (!drag) return;
   const p = eventPos(e);
+  if (drag.slack) {
+    if (Math.hypot(p.x - drag.from.x, p.y - drag.from.y) < drag.slack) return;
+    drag.slack = 0;
+  }
   const m = pxToM(p.x, p.y);
 
   switch (drag.kind) {
@@ -1108,6 +1209,7 @@ canvas.addEventListener('pointermove', e => {
 });
 
 canvas.addEventListener('pointerup', e => {
+  if (!activePointers.has(e.pointerId)) return;
   const wasPinch = !!pinch;
   releasePointer(e);
   if (wasPinch) return;
@@ -1116,8 +1218,7 @@ canvas.addEventListener('pointerup', e => {
   if (drag) {
     if (drag.kind === 'addPending') {
       const moved = Math.hypot(p.x - drag.startPx.x, p.y - drag.startPx.y);
-      if (moved < 5) {
-        pushUndo();
+      if (moved < 10) {
         const m = pxToM(p.x, p.y);
         const buoy = (mode === 'addTurn')
           ? { x: snap(m.x), y: snap(m.y), type: 'turn', rounding: 'right', apexRadius: 40, optimalSpeed: 30 }
@@ -1139,9 +1240,9 @@ canvas.addEventListener('pointerup', e => {
       setMode('select');
     } else if (drag.kind === 'startAim' || drag.kind === 'geoMove') {
       setMode('select');
-    } else if (drag.kind === 'panMap') {
+    } else if (drag.kind === 'panMap' || drag.kind === 'pan') {
       drag = null;
-      return; // map panning doesn't modify the track — skip commit
+      return; // panning doesn't modify the track — skip commit
     }
     drag = null;
     commit();
@@ -1150,10 +1251,7 @@ canvas.addEventListener('pointerup', e => {
 
 canvas.addEventListener('pointercancel', e => {
   releasePointer(e);
-  if (activePointers.size === 0) {
-    pinch = null;
-    if (drag?.kind === 'panMap') drag = null;
-  }
+  cancelDrag();
 });
 
 canvas.addEventListener('wheel', e => {
@@ -1185,67 +1283,89 @@ function setMode(m) {
 Object.entries(modeButtons).forEach(([key, btn]) => btn.addEventListener('click', () => setMode(key)));
 
 // --- Keyboard ---
+const DIALOGS = ['shareModal', 'exportModal', 'briefingModal', 'adminModal', 'sendModal'];
+const dialogOpen = () => DIALOGS.some(id => document.getElementById(id).classList.contains('open'));
+
 document.addEventListener('keydown', e => {
-  const typing = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT';
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-    e.preventDefault();
-    undo();
+  const key = e.key.toLowerCase();
+  if (e.key === 'Escape') {
+    const inField = keyIsForField(document.activeElement, e.key);
+    leaveField();
+    if (dialogOpen()) {
+      els.shareModal.classList.remove('open');
+      closeExportModal();
+      closeBriefingModal();
+      closeAdminModal();
+      closeSendModal();
+      return;
+    }
+    closePresetsMenu();
+    if (inField) return;
+    cancelDrag();
+    setMode('select');
     return;
   }
-  if (typing) return;
-  switch (e.key) {
-    case 'v': case 'V': setMode('select'); break;
-    case 'b': case 'B': setMode('addTurn'); break;
-    case 'm': case 'M': setMode('addMarker'); break;
-    case 'g': case 'G': setMode('gateStart'); break;
-    case 's': case 'S': setMode('start'); break;
-    case 'p': case 'P':
+  const command = (e.metaKey || e.ctrlKey) && !e.altKey;
+  if (command && key === 's') {
+    e.preventDefault();
+    if (dialogOpen() || e.repeat) return;
+    leaveField();
+    saveCurrent();
+    return;
+  }
+  // In a text field Cmd-Z belongs to the text.
+  if (dialogOpen() || keyIsForField(e.target, e.key)) return;
+  if (command) {
+    if (key === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    } else if (key === 'y') {
+      e.preventDefault();
+      redo();
+    }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  switch (key) {
+    case 'v': setMode('select'); break;
+    case 'b': setMode('addTurn'); break;
+    case 'm': setMode('addMarker'); break;
+    case 'g': setMode('gateStart'); break;
+    case 's': setMode('start'); break;
+    case 'p':
       if (track.racingLines?.length) {
-        pushUndo();
         const show = track.racingLines.every(l => l.visible === false);
         track.racingLines.forEach(l => { l.visible = show; });
         commit();
       }
       break;
-    case 'd': case 'D':
+    case 'd':
       showDistanceLegs = !showDistanceLegs;
       draw();
       break;
-    case 'f': case 'F': fitView(); break;
-    case 'Escape':
-      setMode('select');
-      els.shareModal.classList.remove('open');
-      closeExportModal();
-      break;
-    case 'Delete': case 'Backspace':
-      if (selection?.kind === 'visit') {
-        e.preventDefault();
-        deleteSelectedVisit();
-      } else if (selection && selection.kind === 'buoy') {
-        e.preventDefault();
-        deleteSelectedBuoy();
-      }
+    case 'f': fitView(); break;
+    case 'delete': case 'backspace':
+      if (!selection) break;
+      e.preventDefault();
+      cancelDrag();
+      deleteSelected();
       break;
   }
 });
 
-// --- Buoy operations ---
-function deleteSelectedBuoy() {
-  const idx = selectedBuoyIndex();
-  if (idx == null) return;
-  pushUndo();
-  track.visits = (track.visits || [])
-    .filter(v => v.buoy !== idx)
-    .map(v => ({ ...v, buoy: v.buoy > idx ? v.buoy - 1 : v.buoy }));
-  track.buoys.splice(idx, 1);
-  selection = null;
-  commit();
-}
+// One-line fields are done at Enter.
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches?.('#topbar input, #sidebar input')) e.target.blur();
+});
+// A menu keeps the focus after a choice, and the keys with it.
+document.getElementById('sidebar').addEventListener('change', e => {
+  if (e.target.tagName === 'SELECT') e.target.blur();
+});
 
-function deleteSelectedVisit() {
-  if (selection?.kind !== 'visit') return;
-  pushUndo();
-  track.visits.splice(selection.index, 1);
+// --- Buoy operations ---
+function deleteSelected(what = selection) {
+  if (!deleteSelection(track, what)) return;
   selection = null;
   commit();
 }
@@ -1258,46 +1378,34 @@ function visitInsertIndex() {
 }
 
 function insertVisit(buoyIndex, side = 'right') {
-  if (!track.visits) track.visits = [];
-  const at = visitInsertIndex();
-  track.visits.splice(at, 0, { buoy: buoyIndex, side });
-  selection = { kind: 'visit', index: at };
+  selection = addTurn(track, buoyIndex, visitInsertIndex(), side);
 }
 
 function moveVisitTo(from, to) {
   const n = track.visits.length;
   if (from === to || from < 0 || to < 0 || from >= n || to >= n) return;
-  pushUndo();
   const [v] = track.visits.splice(from, 1);
   track.visits.splice(to, 0, v);
   selection = { kind: 'visit', index: to };
   commit();
 }
 
-function moveVisit(index, delta) {
-  moveVisitTo(index, index + delta);
-}
-
-function moveBuoy(index, delta) {
-  const target = index + delta;
-  if (target < 0 || target >= track.buoys.length) return;
-  pushUndo();
-  const [b] = track.buoys.splice(index, 1);
-  track.buoys.splice(target, 0, b);
-  (track.visits || []).forEach(v => {
-    if (v.buoy === index) v.buoy = target;
-    else if (delta > 0 && v.buoy > index && v.buoy <= target) v.buoy -= 1;
-    else if (delta < 0 && v.buoy >= target && v.buoy < index) v.buoy += 1;
-  });
-  if (selection?.kind === 'buoy' && selection.index === index) selection.index = target;
-  commit();
-}
-
 // --- Sidebar / UI sync ---
 function setInput(el, value) {
-  if (document.activeElement === el) return;
-  if (el.type === 'checkbox') el.checked = !!value;
-  else el.value = value ?? '';
+  if (el.type === 'checkbox') { el.checked = !!value; return; }
+  // Never under the cursor of someone typing.
+  if (document.activeElement === el && keyIsForField(el, 'a')) return;
+  el.value = value ?? '';
+}
+
+// A number typed in a field, or null when it is none (and the field goes back).
+function typedNumber(el, least, most) {
+  const v = el.value.trim() === '' ? NaN : Number(el.value);
+  if (!Number.isFinite(v)) {
+    refreshUI();
+    return null;
+  }
+  return Math.max(least, Math.min(most, v));
 }
 
 function refreshUI() {
@@ -1331,7 +1439,15 @@ function refreshUI() {
   refreshWarnings();
 }
 
+// A list is built again only when it reads differently: one replaced under the
+// finger would swallow the tap.
+let lineListSeen = '';
+let buoyListSeen = '';
+
 function rebuildLineList() {
+  const seen = JSON.stringify(track.racingLines.map(l => [l.id, l.name, l.color, l.visible, l.chase, l.points.length, l.ghost?.lapTime]));
+  if (seen === lineListSeen) return;
+  lineListSeen = seen;
   els.lineList.innerHTML = '';
   if (!track.racingLines.length) {
     const empty = document.createElement('div');
@@ -1351,7 +1467,7 @@ function rebuildLineList() {
     swatch.title = 'Cycle color';
     swatch.style.cursor = 'pointer';
     swatch.addEventListener('click', () => {
-      pushUndo();
+      const line = track.racingLines[i];
       const idx = RACING_LINE_COLORS.indexOf(line.color);
       line.color = RACING_LINE_COLORS[(idx + 1) % RACING_LINE_COLORS.length];
       commit();
@@ -1364,7 +1480,8 @@ function rebuildLineList() {
     name.value = line.name || defaultRacingLineName(i);
     name.spellcheck = false;
     name.addEventListener('change', () => {
-      pushUndo();
+      const line = track.racingLines[i];
+      if (!line) return;
       line.name = name.value.trim() || defaultRacingLineName(i);
       commit();
     });
@@ -1384,7 +1501,7 @@ function rebuildLineList() {
     vis.textContent = line.visible === false ? '\u25CB' : '\u25CF';
     vis.title = line.visible === false ? 'Show line on map' : 'Hide line on map';
     vis.addEventListener('click', () => {
-      pushUndo();
+      const line = track.racingLines[i];
       line.visible = line.visible === false;
       commit();
     });
@@ -1396,9 +1513,8 @@ function rebuildLineList() {
     chase.title = line.chase ? 'Default chase ghost' : 'Set as chase ghost';
     chase.setAttribute('aria-pressed', line.chase ? 'true' : 'false');
     chase.addEventListener('click', () => {
-      pushUndo();
       track.racingLines.forEach(l => { l.chase = false; });
-      line.chase = true;
+      track.racingLines[i].chase = true;
       commit();
     });
     item.appendChild(chase);
@@ -1415,9 +1531,11 @@ function rebuildLineList() {
     del.textContent = '\u2715';
     del.title = 'Delete line';
     del.addEventListener('click', () => {
+      const line = track.racingLines[i];
       if (!confirm(`Delete racing line "${line.name}"?`)) return;
-      pushUndo();
       track.racingLines.splice(i, 1);
+      // The ghost riders chase is one of the lines that are left.
+      if (line.chase && track.racingLines.length) (track.racingLines.find(l => l.points.length >= 2) || track.racingLines[0]).chase = true;
       commit();
     });
     item.appendChild(del);
@@ -1426,13 +1544,20 @@ function rebuildLineList() {
   });
 }
 
+// The simulator reads the draft from this browser's storage.
+function draftForSim() {
+  keepDraft();
+  if (!draftKept) alert('This browser\u2019s storage is full, so the simulator can\u2019t get the track. Export the tracks you want to keep, delete some of them here, and try again.');
+  return draftKept;
+}
+
 function startLineRecording(lineId) {
   const { errors } = validateTrack(track);
   if (errors.length) {
     alert('Fix these before recording:\n' + errors.join('\n'));
     return;
   }
-  saveDraft(track);
+  if (!draftForSim()) return;
   localStorage.setItem(LINE_RECORD_META_KEY, JSON.stringify({ lineId }));
   window.location.href = `index.html?track=draft&recordLine=${encodeURIComponent(lineId)}`;
 }
@@ -1444,8 +1569,7 @@ function absorbLineCapture() {
   localStorage.removeItem(LINE_RECORD_META_KEY);
   try {
     const capture = JSON.parse(raw);
-    if (!capture?.lineId || !capture?.points) return false;
-    pushUndo();
+    if (!capture?.lineId || !Array.isArray(capture.points)) return false;
     let line = track.racingLines.find(l => l.id === capture.lineId);
     if (!line) {
       line = {
@@ -1488,8 +1612,11 @@ function refreshGeoUI() {
 }
 
 function rebuildBuoyList() {
-  els.buoyList.innerHTML = '';
   ensureVisits(track);
+  const seen = JSON.stringify([track.visits, track.buoyColorScheme, selection?.kind === 'visit' ? selection.index : null]);
+  if (seen === buoyListSeen) return;
+  buoyListSeen = seen;
+  els.buoyList.innerHTML = '';
   if (!track.visits.length) {
     const empty = document.createElement('div');
     empty.style.cssText = 'color:var(--muted); font-size:12px; padding:4px 0;';
@@ -1526,11 +1653,10 @@ function rebuildBuoyList() {
     item.appendChild(coords);
 
     const del = document.createElement('button');
-    del.className = 'mini'; del.textContent = '\u2715'; del.title = 'Remove this turn';
+    del.className = 'mini'; del.textContent = '\u2715'; del.title = 'Remove this turn (and its buoy, when nothing else rounds it)';
     del.addEventListener('click', ev => {
       ev.stopPropagation();
-      selection = { kind: 'visit', index: i };
-      deleteSelectedVisit();
+      deleteSelected({ kind: 'visit', index: i });
     });
     item.appendChild(del);
 
@@ -1678,51 +1804,43 @@ function refreshBuoyColorLegend() {
     : 'Nautical: Left green · Right red · Neutral yellow · 360° blue';
 }
 
-els.trackName.addEventListener('input', () => { track.name = els.trackName.value; saveDraft(track); });
-els.trackAuthor.addEventListener('input', () => { track.author = els.trackAuthor.value; saveDraft(track); });
-if (els.buoyColorScheme) {
-  els.buoyColorScheme.addEventListener('change', () => {
-    pushUndo();
-    track.buoyColorScheme = normalizeBuoyColorScheme(els.buoyColorScheme.value);
-    commit();
-  });
-}
-els.trackNotes.addEventListener('input', () => { track.notes = els.trackNotes.value; saveDraft(track); });
-els.startTimetrial.addEventListener('input', () => {
-  ensureStartTechnique(track).timetrial = els.startTimetrial.value;
-  saveDraft(track);
+// Text goes into the draft as it is typed, and is one step for undo when the field is left.
+const textFields = [
+  [els.trackName, v => { track.name = v; }],
+  [els.trackAuthor, v => { track.author = v; }],
+  [els.trackNotes, v => { track.notes = v; }],
+  [els.startTimetrial, v => { ensureStartTechnique(track).timetrial = v; }],
+  [els.startElimination, v => { ensureStartTechnique(track).elimination = v; }],
+  [els.startNotes, v => { ensureStartTechnique(track).notes = v; }]
+];
+textFields.forEach(([el, set]) => {
+  el.addEventListener('input', () => { set(el.value); keepDraft(); });
+  el.addEventListener('change', () => { set(el.value); commit(); });
 });
-els.startElimination.addEventListener('input', () => {
-  ensureStartTechnique(track).elimination = els.startElimination.value;
-  saveDraft(track);
-});
-els.startNotes.addEventListener('input', () => {
-  ensureStartTechnique(track).notes = els.startNotes.value;
-  saveDraft(track);
+els.buoyColorScheme.addEventListener('change', () => {
+  track.buoyColorScheme = normalizeBuoyColorScheme(els.buoyColorScheme.value);
+  commit();
 });
 
 els.chkSameStartFinish.addEventListener('change', () => {
-  pushUndo();
   track.gate.sameStartFinish = els.chkSameStartFinish.checked;
   if (!track.gate.sameStartFinish && !track.gate.finish && track.gate.start) {
     // Seed a finish gate offset from the start gate so there is something to drag
     const s = track.gate.start;
     track.gate.finish = { x1: s.x1 + 30, y1: s.y1, x2: s.x2 + 30, y2: s.y2 };
   }
+  if (track.gate.sameStartFinish && mode === 'gateFinish') setMode('select');
   commit();
 });
 els.chkDirectional.addEventListener('change', () => {
-  pushUndo();
   track.gate.directional = els.chkDirectional.checked;
   commit();
 });
 els.chkDirectionalFinish.addEventListener('change', () => {
-  pushUndo();
   track.gate.directionalFinish = els.chkDirectionalFinish.checked;
   commit();
 });
 els.selDirection.addEventListener('change', () => {
-  pushUndo();
   const [x, y] = els.selDirection.value.split(',').map(Number);
   track.gate.direction = { x, y };
   commit();
@@ -1730,23 +1848,13 @@ els.selDirection.addEventListener('change', () => {
 
 els.buoyType.addEventListener('change', () => {
   const idx = selectedBuoyIndex();
-  const sel = idx != null ? track.buoys[idx] : null;
-  if (!sel) return;
-  pushUndo();
-  const wasTurn = sel.type !== 'marker';
-  sel.type = els.buoyType.value;
-  if (sel.type === 'turn' && !sel.rounding) sel.rounding = 'right';
-  if (wasTurn && sel.type === 'marker') {
-    track.visits = (track.visits || []).filter(v => v.buoy !== idx);
-  } else if (!wasTurn && sel.type === 'turn') {
-    insertVisit(idx, 'right');
-  }
+  if (idx == null) return;
+  selection = setBuoyType(track, idx, els.buoyType.value);
   commit();
 });
 els.buoyRounding.addEventListener('change', () => {
   const idx = selectedBuoyIndex();
   if (idx == null) return;
-  pushUndo();
   const side = normalizePassSide(els.buoyRounding.value);
   if (selection?.kind === 'visit' && track.visits[selection.index]) {
     track.visits[selection.index].side = side;
@@ -1757,31 +1865,17 @@ els.buoyRounding.addEventListener('change', () => {
   }
   commit();
 });
-els.buoyOptimalSpeed.addEventListener('change', () => {
-  const idx = selectedBuoyIndex();
-  const sel = idx != null ? track.buoys[idx] : null;
-  if (!sel) return;
-  pushUndo();
-  sel.optimalSpeed = Number(els.buoyOptimalSpeed.value) || 30;
+const buoyNumber = (el, key, least, most) => el.addEventListener('change', () => {
+  const buoy = track.buoys[selectedBuoyIndex() ?? -1];
+  const v = buoy ? typedNumber(el, least, most) : null;
+  if (v == null) return;
+  buoy[key] = v;
   commit();
 });
-els.buoyX.addEventListener('change', () => {
-  const idx = selectedBuoyIndex();
-  const sel = idx != null ? track.buoys[idx] : null;
-  if (!sel) return;
-  pushUndo();
-  sel.x = Number(els.buoyX.value) || 0;
-  commit();
-});
-els.buoyY.addEventListener('change', () => {
-  const idx = selectedBuoyIndex();
-  const sel = idx != null ? track.buoys[idx] : null;
-  if (!sel) return;
-  pushUndo();
-  sel.y = Number(els.buoyY.value) || 0;
-  commit();
-});
-els.btnDeleteBuoy.addEventListener('click', deleteSelectedBuoy);
+buoyNumber(els.buoyOptimalSpeed, 'optimalSpeed', 5, 60);
+buoyNumber(els.buoyX, 'x', -10000, 10000);
+buoyNumber(els.buoyY, 'y', -10000, 10000);
+els.btnDeleteBuoy.addEventListener('click', () => deleteSelected({ kind: 'buoy', index: selectedBuoyIndex() }));
 if (els.btnAddVisit) {
   els.btnAddVisit.addEventListener('click', () => setMode('addVisit'));
 }
@@ -1794,14 +1888,13 @@ async function geoSearch() {
   if (!q) return;
   ensureMap();
   const coords = q.match(/^(-?\d+(?:\.\d+)?)[,\s]+(-?\d+(?:\.\d+)?)$/);
-  if (coords) {
+  if (coords && Math.abs(coords[1]) <= 85 && Math.abs(coords[2]) <= 180) {
     map.setView([Number(coords[1]), Number(coords[2])], 16, { animate: false });
     draw();
     return;
   }
   try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
-    const results = await res.json();
+    const results = await nominatimJson(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
     if (!results.length) {
       alert(`No results for "${q}" — try adding the city or country, or paste "lat, lng" coordinates.`);
       return;
@@ -1819,42 +1912,32 @@ els.geoSearch.addEventListener('keydown', e => {
 
 document.getElementById('btnGeoPlace').addEventListener('click', () => {
   ensureMap();
-  pushUndo();
   const c = map.getCenter();
   anchorTrackAt(c.lat, c.lng);
   commit();
 });
 
 document.getElementById('btnFlipTrack').addEventListener('click', () => {
-  pushUndo();
   flipTrackLayout(track);
   commit();
 });
 
 els.geoRotation.addEventListener('change', () => {
-  if (!hasGeo(track)) return;
-  pushUndo();
-  setRotation(Number(els.geoRotation.value) || 0);
+  const deg = hasGeo(track) ? typedNumber(els.geoRotation, -3600, 3600) : null;
+  if (deg == null) return;
+  setRotation(((deg + 180) % 360 + 360) % 360 - 180);
   commit();
 });
 els.geoRotationSlider.addEventListener('input', () => {
   if (!hasGeo(track)) return;
-  if (!rotationUndoPushed) {
-    pushUndo();
-    rotationUndoPushed = true;
-  }
   setRotation(Number(els.geoRotationSlider.value) || 0);
   refreshOnly();
 });
-els.geoRotationSlider.addEventListener('change', () => {
-  rotationUndoPushed = false;
-  commit();
-});
+els.geoRotationSlider.addEventListener('change', commit);
 
 document.getElementById('btnGeoRemove').addEventListener('click', () => {
   if (!track.geo) return;
   if (!confirm('Remove the real-world location anchor from this track?')) return;
-  pushUndo();
   delete track.geo;
   setGeoOn(false);
   commit();
@@ -2027,14 +2110,14 @@ function buildPosterGeoView(free) {
 }
 
 // Composites Esri World Imagery under the track, north-up like the designer.
-// Must run while poster.geo is set. Returns false when tiles cannot load.
-async function drawPosterSatellite(pctx, w, h) {
-  const g = poster?.geo;
-  if (!g || !hasGeo(track)) return false;
+// Loaded before the poster is drawn: while it waits, the editor goes on drawing
+// with the same helpers. Null when tiles cannot load.
+async function loadPosterSatellite(g, w, h) {
+  if (!g || !hasGeo(track)) return null;
   const zoom = g.z;
 
   const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => {
-    const m = posterPxToMeters(x, y);
+    const m = posterPxToMeters(x, y, g);
     const ll = metersToLatLng(track.geo, m.x, m.y);
     return latLngToWorldPx(ll.lat, ll.lng, zoom);
   });
@@ -2056,7 +2139,7 @@ async function drawPosterSatellite(pctx, w, h) {
     tx0 = Math.floor(minX / 256); tx1 = Math.floor(maxX / 256);
     ty0 = Math.floor(minY / 256); ty1 = Math.floor(maxY / 256);
   }
-  if (tileSpan() > 160) return false;
+  if (tileSpan() > 160) return null;
 
   const dest = 256 * g.s;
   const jobs = [];
@@ -2066,7 +2149,7 @@ async function drawPosterSatellite(pctx, w, h) {
       const dx = g.ox + tx * dest;
       const dy = g.oy + ty * dest;
       jobs.push(
-        loadTileImage(esriTileUrl(zoom, tx, ty))
+        loadTileImage(esriTileUrl(g.z, tx, ty))
           .then(img => { placed.push({ img, dx, dy }); return true; })
           .catch(() => false)
       );
@@ -2074,7 +2157,11 @@ async function drawPosterSatellite(pctx, w, h) {
   }
   const results = await Promise.all(jobs);
   const ok = results.filter(Boolean).length;
-  if (ok === 0 || ok < results.length * 0.7) return false;
+  if (ok === 0 || ok < results.length * 0.7) return null;
+  return { placed, dest };
+}
+
+function drawPosterSatellite(pctx, w, h, { placed, dest }) {
 
   pctx.save();
   pctx.imageSmoothingEnabled = true;
@@ -2084,7 +2171,6 @@ async function drawPosterSatellite(pctx, w, h) {
 
   pctx.fillStyle = 'rgba(4,10,16,0.18)';
   pctx.fillRect(0, 0, w, h);
-  return true;
 }
 
 function drawPosterWater(pctx, w, h) {
@@ -2118,13 +2204,15 @@ function briefingField(el, stored) {
   return ((el && el.placeholder) || '').trim();
 }
 
-function syncBriefingCopyFromSidebar() {
-  if (els.trackNotes) track.notes = els.trackNotes.value;
+// The start technique on the poster: what is written, or the usual wording shown
+// in an empty field. Only for the poster, it never goes into the track.
+function briefingStart() {
   const st = ensureStartTechnique(track);
-  st.timetrial = briefingField(els.startTimetrial, st.timetrial);
-  st.elimination = briefingField(els.startElimination, st.elimination);
-  st.notes = briefingField(els.startNotes, st.notes);
-  return st;
+  return {
+    timetrial: briefingField(els.startTimetrial, st.timetrial),
+    elimination: briefingField(els.startElimination, st.elimination),
+    notes: briefingField(els.startNotes, st.notes)
+  };
 }
 
 function canEncodePosterQr(text) {
@@ -2230,7 +2318,7 @@ function drawPosterSubhead(pctx, text, x, y) {
 }
 
 function drawPosterStartTechnique(pctx, x, y, maxW, maxBottom) {
-  const st = ensureStartTechnique(track);
+  const st = briefingStart();
   const blocks = [
     ['Timetrial', (st.timetrial || '').trim()],
     ['Elimination', (st.elimination || '').trim()],
@@ -2421,8 +2509,6 @@ function drawPosterPanel(pctx, panel, shareUrl) {
 }
 
 async function renderBriefingPoster() {
-  syncBriefingCopyFromSidebar();
-  saveDraft(track);
   await ensurePacifico();
 
   const W = POSTER_W, H = POSTER_H, M = POSTER_MARGIN;
@@ -2461,16 +2547,16 @@ async function renderBriefingPoster() {
   const pgeo = hasGeo(track) ? buildPosterGeoView(free) : null;
   if (pgeo) pview.pxPerM = pgeo.pxPerM;
 
+  const satellite = await loadPosterSatellite(pgeo, W, H);
+
   // Swap the module render target so the existing draw helpers hit the poster
   const prevCtx = ctx, prevView = view, prevSelection = selection;
   ctx = pctx; view = pview; selection = null;
   poster = { ctx: pctx, w: W, h: H, geo: pgeo };
-  let satellite = false;
   try {
-    if (pgeo) {
-      satellite = await drawPosterSatellite(pctx, W, H);
-    }
-    if (!satellite) {
+    if (satellite) {
+      drawPosterSatellite(pctx, W, H, satellite);
+    } else {
       drawPosterWater(pctx, W, H);
       drawGrid(W, H);
     }
@@ -2557,51 +2643,94 @@ briefingModal.addEventListener('click', e => {
 // --- Topbar actions ---
 document.getElementById('btnFit').addEventListener('click', fitView);
 document.getElementById('btnUndo').addEventListener('click', undo);
+document.getElementById('btnRedo').addEventListener('click', redo);
 
 // --- Track Presets menu ---
 const presetsMenuWrap = document.getElementById('presetsMenuWrap');
 const presetsMenu = document.getElementById('presetsMenu');
 const btnPresets = document.getElementById('btnPresets');
 
+// The menu lies over the page, not in the bar: the bar slides on a phone, and
+// would cut it off. It hangs under its button as far as the screen allows.
+document.body.appendChild(presetsMenu);
+
+function openPresetsMenu() {
+  refreshPresetsMenu();
+  presetsMenuWrap.classList.add('open');
+  presetsMenu.classList.add('open');
+  const at = btnPresets.getBoundingClientRect();
+  const left = Math.min(at.left, window.innerWidth - presetsMenu.offsetWidth - 8);
+  presetsMenu.style.left = `${Math.max(8, left)}px`;
+  presetsMenu.style.top = `${at.bottom + 4}px`;
+  presetsMenu.style.maxHeight = `${Math.max(200, window.innerHeight - at.bottom - 16)}px`;
+}
+window.addEventListener('resize', closePresetsMenu);
+
 function closePresetsMenu() {
   presetsMenuWrap.classList.remove('open');
+  presetsMenu.classList.remove('open');
 }
 
+// Which track the draft is a version of: one of the rider's own, or a course
+// from the shared catalogue. The two can have the same id.
 const ACTIVE_SAVED_KEY = 'efoil_active_saved_track_id';
-let activeSavedTrackId = localStorage.getItem(ACTIVE_SAVED_KEY) || null;
-let savedTrackFingerprint = null;
+const ACTIVE_SHARED_KEY = 'efoil_active_saved_shared';
+let active = { id: null, shared: false };
+let activePrint = null;
+let libraryReady = false;
 
-function trackFingerprint(t) {
+function entryOf(which) {
+  if (!which?.id) return null;
+  if (which.shared) return sharedTrackById(which.id);
+  return loadUserTrackPresets().find(p => p.id === which.id) || null;
+}
+
+function setActive(which) {
+  active = { id: which?.id || null, shared: !!which?.shared };
+  const entry = entryOf(active);
+  activePrint = entry ? trackPrint(withDefaults(trackFromEntry(entry))) : null;
   try {
-    return JSON.stringify(serializeTrack(t));
-  } catch (e) {
-    return '';
-  }
+    if (active.id) localStorage.setItem(ACTIVE_SAVED_KEY, active.id);
+    else localStorage.removeItem(ACTIVE_SAVED_KEY);
+    if (active.shared) localStorage.setItem(ACTIVE_SHARED_KEY, '1');
+    else localStorage.removeItem(ACTIVE_SHARED_KEY);
+  } catch (e) { /* storage is full; only a reload would miss it */ }
+  showState();
 }
 
-function setActiveSavedTrack(id, snapshotTrack) {
-  activeSavedTrackId = id || null;
-  if (activeSavedTrackId) localStorage.setItem(ACTIVE_SAVED_KEY, activeSavedTrackId);
-  else localStorage.removeItem(ACTIVE_SAVED_KEY);
-  const src = snapshotTrack || (id && getTrackPresetById(id)?.track) || null;
-  savedTrackFingerprint = src ? trackFingerprint(src) : null;
+// The simulator hands over only an id. The rider's own track goes first, as on the map.
+function readActive() {
+  const id = localStorage.getItem(ACTIVE_SAVED_KEY);
+  if (!id) return null;
+  const mine = localStorage.getItem(ACTIVE_SHARED_KEY) !== '1' && entryOf({ id });
+  return { id, shared: !mine };
 }
 
-function clearActiveSavedTrack() {
-  setActiveSavedTrack(null, null);
+const isDirty = () => !!activePrint && trackPrint(track) !== activePrint;
+
+// Is there work in the editor that is saved nowhere?
+function hasUnsavedWork() {
+  if (activePrint) return isDirty();
+  return track.buoys.length > 0 && trackPrint(track) !== trackPrint(withDefaults(createDefaultTrack()));
 }
 
-function isActiveSavedDirty() {
-  if (!activeSavedTrackId || !savedTrackFingerprint) return false;
-  return trackFingerprint(track) !== savedTrackFingerprint;
+// One quiet line beside the name: what is open, and whether it is safe.
+let busyNote = '';
+let stateTimer = 0;
+function showState() {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(() => {
+    const el = document.getElementById('saveState');
+    const kind = !active.id ? 'Not saved as a track' : active.shared ? 'Shared track' : 'My track';
+    const edited = active.id && isDirty() ? ', edited' : '';
+    el.classList.toggle('bad', !draftKept && !busyNote);
+    el.textContent = busyNote || (draftKept ? kind + edited : 'Not kept: this browser\u2019s storage is full');
+    document.getElementById('btnUndo').disabled = !steps.canUndo;
+    document.getElementById('btnRedo').disabled = !steps.canRedo;
+  }, 60);
 }
 
-if (activeSavedTrackId && !getTrackPresetById(activeSavedTrackId)) {
-  clearActiveSavedTrack();
-} else if (activeSavedTrackId) {
-  const entry = getTrackPresetById(activeSavedTrackId);
-  if (entry?.track) savedTrackFingerprint = trackFingerprint(entry.track);
-}
+const STORAGE_FULL = 'This browser\u2019s storage is full, so the track was not saved. Export it as a file, or delete saved tracks you no longer need, and try again.';
 
 const COUNTRY_CACHE_KEY = 'efoil_country_cache_v1';
 const UNPLACED_COUNTRY = { code: '', name: 'No location', sort: '\uffff' };
@@ -2624,27 +2753,11 @@ function loadCountryCache() {
 }
 
 function saveCountryCache(cache) {
-  localStorage.setItem(COUNTRY_CACHE_KEY, JSON.stringify(cache));
+  try { localStorage.setItem(COUNTRY_CACHE_KEY, JSON.stringify(cache)); } catch (e) { /* asked again next time */ }
 }
 
 function geoCacheKey(lat, lng) {
   return 'geo:' + Number(lat).toFixed(3) + ',' + Number(lng).toFixed(3);
-}
-
-function nameCacheKey(q) {
-  return 'name:' + String(q || '').trim().toLowerCase();
-}
-
-function placeQueryFromName(name) {
-  const n = (name || '').trim();
-  if (!n) return null;
-  const dash = n.lastIndexOf(' - ');
-  if (dash >= 0) {
-    const tail = n.slice(dash + 3).trim();
-    if (tail.length >= 3) return tail;
-  }
-  if (/^(official speedtrack|my preset|untitled|saved preset)$/i.test(n)) return null;
-  return n;
 }
 
 function countryFromNominatim(data) {
@@ -2663,87 +2776,60 @@ function countryFromNominatim(data) {
   return out;
 }
 
-async function nominatimJson(url) {
-  const wait = Math.max(0, 1100 - (Date.now() - nominatimAt));
-  if (wait) await new Promise(r => setTimeout(r, wait));
-  nominatimAt = Date.now();
-  const res = await fetch(url);
-  if (!res.ok) throw new Error('Nominatim ' + res.status);
-  return res.json();
+// OpenStreetMap's search allows one request a second, so they wait in line.
+let nominatimLine = Promise.resolve();
+function nominatimJson(url) {
+  const turn = nominatimLine.then(async () => {
+    const wait = Math.max(0, 1100 - (Date.now() - nominatimAt));
+    if (wait) await new Promise(done => setTimeout(done, wait));
+    nominatimAt = Date.now();
+    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new Error('Nominatim ' + res.status);
+    return res.json();
+  });
+  nominatimLine = turn.catch(() => {});
+  return turn;
 }
 
-async function lookupCountry(place, name) {
+// The country a track lies in. Never guessed from its name: that put a track
+// called "Test A" in Argentina.
+async function lookupCountry(place) {
+  if (!place || !Number.isFinite(place.lat) || !Number.isFinite(place.lng)) return null;
   const cache = loadCountryCache();
-  if (place && Number.isFinite(place.lat) && Number.isFinite(place.lng)) {
-    const ck = geoCacheKey(place.lat, place.lng);
-    if (cache[ck]) return cache[ck];
-    try {
-      const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1' +
-        `&accept-language=en&zoom=6&lat=${encodeURIComponent(place.lat)}&lon=${encodeURIComponent(place.lng)}`;
-      const found = countryFromNominatim(await nominatimJson(url));
-      if (found) {
-        cache[ck] = found;
-        saveCountryCache(cache);
-        return found;
-      }
-    } catch (e) { /* fall through to name lookup */ }
-  }
-  const q = placeQueryFromName(name);
-  if (!q) return null;
-  const nk = nameCacheKey(q);
-  if (cache[nk]) return cache[nk];
+  const key = geoCacheKey(place.lat, place.lng);
+  if (cache[key]) return cache[key];
   try {
-    const url = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1' +
-      `&accept-language=en&q=${encodeURIComponent(q)}`;
+    const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1' +
+      `&accept-language=en&zoom=6&lat=${encodeURIComponent(place.lat)}&lon=${encodeURIComponent(place.lng)}`;
     const found = countryFromNominatim(await nominatimJson(url));
-    if (found) {
-      cache[nk] = found;
-      saveCountryCache(cache);
-      return found;
-    }
-  } catch (e) { /* leave unplaced */ }
-  return null;
+    if (found) saveCountryCache({ ...loadCountryCache(), [key]: found });
+    return found;
+  } catch (e) {
+    return null;
+  }
 }
 
 function collectPresetMenuItems() {
-  const items = [];
-  BUILTIN_TRACK_PRESETS.forEach(p => {
-    items.push({
-      id: p.id,
-      name: p.name,
-      builtin: true,
-      kind: 'preset',
-      meta: p.meta || '',
-      place: p.place || null,
-      canDelete: false
-    });
-  });
-  const userIds = new Set(loadUserTrackPresets().map(p => p.id));
-  globalTrackPresets().forEach(p => {
-    if (userIds.has(p.id)) return;
-    items.push({
+  return [
+    ...BUILTIN_TRACK_PRESETS.map(p => ({ id: p.id, name: p.name, kind: 'preset', meta: p.meta || '', place: null })),
+    // Surf spots are places, not courses, so there is nothing to design on them.
+    ...globalTrackPresets().filter(p => !p.id.startsWith('surf-')).map(p => ({
       id: p.id,
       name: p.name || 'Untitled',
-      builtin: false,
-      global: true,
       kind: 'track',
+      shared: true,
       meta: '',
-      place: p.place || placeFromTrack(p.track),
-      canDelete: false
-    });
-  });
-  loadUserTrackPresets().forEach(p => {
-    items.push({
+      place: p.place || placeFromTrack(p.track)
+    })),
+    ...loadUserTrackPresets().map(p => ({
       id: p.id,
       name: p.name || 'Untitled',
-      builtin: false,
-      kind: p.kind || 'track',
+      kind: 'track',
+      shared: false,
       meta: p.savedAt ? new Date(p.savedAt).toLocaleDateString() : '',
-      place: p.place || placeFromTrack(p.track),
-      canDelete: true
-    });
-  });
-  return items;
+      place: p.place || placeFromTrack(p.track)
+    }))
+  ];
 }
 
 function countryGroupForItem(item) {
@@ -2754,26 +2840,27 @@ function countryGroupForItem(item) {
 }
 
 function menuItemButton(p) {
-  const selected = !p.builtin && p.id === activeSavedTrackId;
-  const dirty = selected && isActiveSavedDirty();
+  const mine = p.kind === 'track' && !p.shared;
+  const selected = p.kind === 'track' && p.id === active.id && p.shared === active.shared;
+  const dirty = selected && isDirty();
   const row =
-    `<button type="button" class="menu-item${p.kind === 'track' ? ' under-country' : ''}${selected ? ' selected' : ''}" data-apply="${escHtml(p.id)}">` +
+    `<div class="menu-row">` +
+    `<button type="button" class="menu-item${p.kind === 'track' ? ' under-country' : ''}${selected ? ' selected' : ''}" data-apply="${escHtml(p.id)}"${p.shared ? ' data-shared="1"' : ''}>` +
     (selected ? '<span class="check" title="Current track">✓</span>' : '') +
-    `<span>${escHtml(p.name)}${dirty ? ' •' : ''}</span>` +
+    `<span class="menu-name">${escHtml(p.name)}${dirty ? ' •' : ''}</span>` +
     (p.meta ? `<span class="meta">${escHtml(p.meta)}</span>` : '') +
-    (p.canDelete
-      ? `<span class="del" data-del="${escHtml(p.id)}" title="Delete saved track">✕</span>`
-      : '') +
-    `</button>`;
+    `</button>` +
+    (mine ? `<button type="button" class="del" data-del="${escHtml(p.id)}" title="Delete saved track" aria-label="Delete ${escHtml(p.name)}">✕</button>` : '') +
+    `</div>`;
   if (!selected) return row;
-  return (
-    `<div class="menu-track">` + row +
-    `<div class="menu-track-actions">` +
-    `<button type="button" data-track-action="overwrite" ${dirty ? '' : 'disabled'}>Save changes</button>` +
-    `<button type="button" data-track-action="save-as">Save as…</button>` +
-    `<button type="button" data-track-action="revert" ${dirty ? '' : 'disabled'}>Revert</button>` +
-    `</div></div>`
-  );
+  const act = (id, label, on = true, cls = '') =>
+    `<button type="button" data-track-action="${id}"${cls ? ` class="${cls}"` : ''}${on ? '' : ' disabled'}>${label}</button>`;
+  const actions = mine
+    ? [act('overwrite', 'Save changes', dirty), act('save-as', 'Save as…'), act('revert', 'Revert', dirty),
+      admin ? act('publish-new', 'Add to shared…') : act('submit', 'Send for approval…')]
+    : [admin && act('publish', 'Update for everyone…', dirty), act('save-as', 'Save my own copy…'), act('revert', 'Revert', dirty),
+      admin && act('unpublish', 'Remove…', true, 'danger')];
+  return `<div class="menu-track">${row}<div class="menu-track-actions">${actions.filter(Boolean).join('')}</div></div>`;
 }
 
 function countryGroupsHtml(items) {
@@ -2808,69 +2895,68 @@ function countryGroupsHtml(items) {
 }
 
 function renderPresetsMenu(items) {
-  const saved = items.filter(i => i.kind !== 'preset');
-  const presets = items.filter(i => i.kind === 'preset');
-  const parts = [];
-
-  parts.push('<div class="menu-label">Tracks</div>');
-  if (!saved.length) {
-    parts.push('<button type="button" class="menu-item" disabled><span style="color:var(--muted)">None yet — save a track to reopen it here</span></button>');
-  } else {
-    parts.push(...countryGroupsHtml(saved));
-  }
-
-  parts.push('<div class="menu-sep"></div>');
-  parts.push('<div class="menu-label">Presets</div>');
-  presets.forEach(p => parts.push(menuItemButton(p)));
-
-  parts.push('<div class="menu-sep"></div>');
-  parts.push('<div class="menu-actions">');
-  parts.push('<button type="button" class="menu-item" data-action="save">Save current track…</button>');
-  parts.push('<button type="button" class="menu-item" data-action="export">Export JSON backup\u2026</button>');
-  parts.push('</div>');
-  presetsMenu.innerHTML = parts.join('');
+  const shared = items.filter(i => i.kind === 'track' && i.shared);
+  const mine = items.filter(i => i.kind === 'track' && !i.shared);
+  const none = text => `<div class="menu-none">${text}</div>`;
+  const action = (id, label) => `<button type="button" class="menu-item" data-action="${id}">${label}</button>`;
+  presetsMenu.innerHTML = [
+    `<div class="menu-label">My tracks <span class="menu-note">on this device</span></div>`,
+    ...(mine.length ? countryGroupsHtml(mine) : [none('None yet. Save a track to find it here.')]),
+    '<div class="menu-sep"></div>',
+    `<div class="menu-label">Shared tracks <span class="menu-note">${admin ? 'you can change these' : 'for everyone'}</span></div>`,
+    ...(shared.length ? countryGroupsHtml(shared) : [none(libraryReady ? 'They could not be loaded.' : 'Loading…')]),
+    '<div class="menu-sep"></div>',
+    '<div class="menu-label">Start from</div>',
+    ...items.filter(i => i.kind === 'preset').map(menuItemButton),
+    '<div class="menu-sep"></div>',
+    '<div class="menu-actions">',
+    action('save', 'Save as my track…'),
+    admin ? action('publish-new', 'Add to the shared tracks…') : action('submit', 'Send for approval…'),
+    action('export', 'Export JSON…'),
+    admin ? action('export-shared', 'Export the shared tracks…') : '',
+    admin ? action('sign-out', 'Sign out as admin') : action('sign-in', 'Admin sign-in…'),
+    '</div>'
+  ].join('');
 }
 
+let countriesBusy = false;
+const countryMisses = new Set();
+
 async function resolvePresetCountries(items) {
+  if (countriesBusy) return false;
+  countriesBusy = true;
   let changed = false;
-  for (const item of items) {
-    if (item.kind === 'preset' || item.global) continue;
-    if (item.place?.countryCode && Number.isFinite(item.place.lat)) continue;
-    const found = await lookupCountry(item.place, item.name);
-    if (!found) continue;
-    const prev = item.place || {};
-    item.place = {
-      ...found,
-      ...prev,
-      countryCode: found.countryCode,
-      countryName: found.countryName,
-      lat: Number.isFinite(prev.lat) ? prev.lat : found.lat,
-      lng: Number.isFinite(prev.lng) ? prev.lng : found.lng
-    };
-    patchUserTrackPreset(item.id, { place: item.place });
-    changed = true;
+  try {
+    for (const item of items) {
+      if (item.kind === 'preset' || item.shared || countryMisses.has(item.id)) continue;
+      if (!item.place || item.place.countryCode) continue;
+      const found = await lookupCountry(item.place);
+      if (!found) {
+        countryMisses.add(item.id);
+        continue;
+      }
+      item.place = { ...item.place, countryCode: found.countryCode, countryName: found.countryName };
+      if (!patchUserTrackPreset(item.id, { place: item.place })) continue;
+      changed = true;
+    }
+  } finally {
+    countriesBusy = false;
   }
   return changed;
 }
 
-function applyTrackFromMenu(nextTrack, { mode } = {}) {
-  pushUndo();
+// Puts another track in the editor. `opened` says which saved one it is, if any.
+function applyTrackFromMenu(nextTrack, opened = null, { template = false } = {}) {
   const currentGeo = hasGeo(track) ? { ...track.geo, origin: { ...track.geo.origin } } : null;
   track = withDefaults(nextTrack);
-  if (mode === 'template') {
+  if (template) {
     if (currentGeo) track.geo = currentGeo;
     else if (track.geo) delete track.geo;
   }
+  setActive(opened);
   selection = null;
-  if (hasGeo(track)) {
-    if (!geoOn) setGeoOn(true);
-    else {
-      ensureMap();
-      map.invalidateSize({ animate: false });
-    }
-  } else if (geoOn) {
-    setGeoOn(false);
-  }
+  setMode('select');
+  if (hasGeo(track) !== geoOn) setGeoOn(hasGeo(track));
   fitView();
   commit();
 }
@@ -2886,152 +2972,372 @@ function refreshPresetsMenu() {
 }
 
 loadGlobalTrackLibrary().then(() => {
+  libraryReady = true;
+  // The course handed over from the simulator may be a shared one, known only now.
+  if (active.id && !activePrint) {
+    setActive(entryOf(active) ? active : null);
+    noteStep();
+  }
   if (presetsMenuWrap.classList.contains('open')) refreshPresetsMenu();
 });
 
 btnPresets.addEventListener('click', e => {
   e.stopPropagation();
-  const willOpen = !presetsMenuWrap.classList.contains('open');
-  if (willOpen) refreshPresetsMenu();
-  presetsMenuWrap.classList.toggle('open', willOpen);
+  if (presetsMenuWrap.classList.contains('open')) closePresetsMenu();
+  else openPresetsMenu();
 });
 
-presetsMenu.addEventListener('click', async e => {
+// Saves the draft as a new track of the rider's own.
+function saveAsMine() {
+  const name = prompt('Save as my track, named:', track.name || 'My track')?.trim();
+  if (!name) return false;
+  const created = saveUserTrackPreset({ ...track, name }, name);
+  if (!created) {
+    alert(STORAGE_FULL);
+    return false;
+  }
+  track.name = name;
+  setActive({ id: created.id, shared: false });
+  commit();
+  return true;
+}
+
+// Cmd-S, and Save changes: the saved track that is open, or a new one.
+function saveCurrent() {
+  if (!active.id || active.shared) return saveAsMine();
+  if (!replaceUserTrackPreset(active.id, track, track.name)) {
+    alert(STORAGE_FULL);
+    return false;
+  }
+  setActive(active);
+  commit();
+  return true;
+}
+
+function revertToSaved() {
+  const entry = entryOf(active);
+  if (!entry) return;
+  if (!confirm(`Go back to the saved “${entry.name}”? Undo brings your changes back.`)) return;
+  applyTrackFromMenu(trackFromEntry(entry), active);
+}
+
+function openFromMenu(id, shared) {
+  const preset = BUILTIN_TRACK_PRESETS.some(p => p.id === id);
+  const entry = preset ? getTrackPresetById(id) : entryOf({ id, shared });
+  if (!entry?.track) return;
+  if (hasUnsavedWork() && !confirm(`Open “${entry.name}”? Your changes to “${track.name || 'this track'}” are not saved. Undo brings them back until you close the page.`)) return;
+  closePresetsMenu();
+  if (preset) applyTrackFromMenu(entry.track, null, { template: true });
+  else applyTrackFromMenu(trackFromEntry(entry), { id, shared });
+}
+
+const menuActions = {
+  overwrite: saveCurrent,
+  'save-as': saveAsMine,
+  save: saveAsMine,
+  revert: revertToSaved,
+  publish: () => publishTrack(active.id),
+  'publish-new': () => publishTrack(null),
+  unpublish: unpublishTrack,
+  submit: openSendModal,
+  export: openExportModal,
+  'export-shared': exportSharedTracks,
+  'sign-in': openAdminModal,
+  'sign-out': signOutAdmin
+};
+// These end in the menu, where the change shows.
+const MENU_STAYS = new Set(['overwrite', 'save-as', 'save', 'revert', 'sign-out']);
+
+presetsMenu.addEventListener('click', e => {
   e.stopPropagation();
-
-  const trackAct = e.target.closest('[data-track-action]');
-  if (trackAct) {
-    e.preventDefault();
-    const act = trackAct.getAttribute('data-track-action');
-    if (act === 'overwrite') {
-      if (!activeSavedTrackId) return;
-      replaceUserTrackPreset(activeSavedTrackId, track, track.name);
-      setActiveSavedTrack(activeSavedTrackId, track);
-      refreshPresetsMenu();
-      return;
-    }
-    if (act === 'save-as') {
-      const name = prompt('Save as new track:', track.name || 'My track');
-      if (name == null) return;
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      track.name = trimmed;
-      const created = saveUserTrackPreset(track, trimmed);
-      commit();
-      setActiveSavedTrack(created.id, track);
-      refreshPresetsMenu();
-      return;
-    }
-    if (act === 'revert') {
-      if (!activeSavedTrackId) return;
-      const entry = getTrackPresetById(activeSavedTrackId);
-      if (!entry?.track) return;
-      if (!confirm(`Revert “${entry.name}” to the last saved version? Unsaved edits will be lost.`)) return;
-      const geo = geoFromSavedEntry(entry);
-      const next = withDefaults(JSON.parse(JSON.stringify(entry.track)));
-      if (geo) next.geo = geo;
-      applyTrackFromMenu(next, { mode: 'saved' });
-      setActiveSavedTrack(activeSavedTrackId, track);
-      refreshPresetsMenu();
-      return;
-    }
-    return;
-  }
-
-  const del = e.target.closest('[data-del]');
-  if (del) {
-    e.preventDefault();
-    const id = del.getAttribute('data-del');
-    const preset = loadUserTrackPresets().find(p => p.id === id);
-    if (!preset) return;
-    if (!confirm(`Delete saved track “${preset.name}”?`)) return;
-    deleteUserTrackPreset(id);
-    if (id === activeSavedTrackId) clearActiveSavedTrack();
+  const hit = e.target.closest('button');
+  if (!hit || hit.disabled) return;
+  if (hit.dataset.del) {
+    const preset = loadUserTrackPresets().find(p => p.id === hit.dataset.del);
+    if (!preset || !confirm(`Delete “${preset.name}” from this device? This can’t be undone.`)) return;
+    deleteUserTrackPreset(preset.id);
+    if (preset.id === active.id && !active.shared) setActive(null);
     refreshPresetsMenu();
     return;
   }
+  if (hit.dataset.apply) {
+    const shared = hit.dataset.shared === '1';
+    if (hit.dataset.apply === active.id && shared === active.shared) return;
+    openFromMenu(hit.dataset.apply, shared);
+    return;
+  }
+  const id = hit.dataset.trackAction || hit.dataset.action;
+  if (!menuActions[id]) return;
+  if (!MENU_STAYS.has(id)) closePresetsMenu();
+  menuActions[id]();
+  if (MENU_STAYS.has(id)) refreshPresetsMenu();
+});
 
-  const applyBtn = e.target.closest('[data-apply]');
-  if (applyBtn) {
-    const id = applyBtn.getAttribute('data-apply');
-    const entry = getTrackPresetById(id);
-    if (!entry?.track) return;
-    const isPreset = entry.kind === 'preset' || entry.builtin;
-    if (isPreset) {
-      const msg = hasGeo(track)
-        ? `Apply “${entry.name}” here, keeping the current map location?`
-        : `Replace the current track with “${entry.name}”?`;
-      if (!confirm(msg)) return;
-      const next = withDefaults(JSON.parse(JSON.stringify(entry.track)));
-      applyTrackFromMenu(next, { mode: 'template' });
+// --- Admin: the shared catalogue ---
+// Signing in keeps the board's write token in this browser, the same one that
+// deletes laps on the leaderboard. The board checks it on every change; this
+// page only decides which buttons to show.
+let admin = !!writeToken();
+
+function setAdmin(on) {
+  admin = on;
+  document.body.classList.toggle('admin', on);
+  if (presetsMenuWrap.classList.contains('open')) refreshPresetsMenu();
+}
+document.body.classList.toggle('admin', admin);
+if (admin) {
+  checkWriteToken().then(answer => {
+    if (answer !== 'refused') return;
+    keepWriteToken('');
+    setAdmin(false);
+  });
+}
+
+const adminModal = document.getElementById('adminModal');
+const adminPassword = document.getElementById('adminPassword');
+const adminNote = document.getElementById('adminNote');
+
+function openAdminModal() {
+  adminPassword.value = '';
+  adminNote.textContent = '';
+  adminModal.classList.add('open');
+  adminPassword.focus();
+}
+function closeAdminModal() {
+  adminModal.classList.remove('open');
+  adminPassword.value = '';
+}
+function signOutAdmin() {
+  keepWriteToken('');
+  setAdmin(false);
+}
+document.getElementById('adminForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const token = adminPassword.value.trim();
+  if (!token) return;
+  const btn = document.getElementById('adminGo');
+  btn.disabled = true;
+  adminNote.textContent = 'Checking…';
+  const answer = await checkWriteToken(token);
+  btn.disabled = false;
+  if (!adminModal.classList.contains('open')) return;
+  if (answer !== 'ok') {
+    adminNote.textContent = answer === 'refused'
+      ? 'That password is not right.'
+      : 'The track board can’t be reached. Try again in a moment.';
+    return;
+  }
+  keepWriteToken(token);
+  if (writeToken() !== token) {
+    adminNote.textContent = 'This browser can’t keep the password: its storage is full or turned off.';
+    return;
+  }
+  closeAdminModal();
+  setAdmin(true);
+  openPresetsMenu();
+});
+document.getElementById('adminClose').addEventListener('click', closeAdminModal);
+adminModal.addEventListener('click', e => { if (e.target === adminModal) closeAdminModal(); });
+
+const sharedCourses = () => globalTrackPresets().filter(p => !p.id.startsWith('surf-'));
+const asShared = p => ({ id: p.id, name: p.name, savedAt: p.savedAt || null, kind: 'track', place: p.place || null, track: p.track });
+const newSharedId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// One change to the catalogue at a time, with what went wrong said in full.
+async function changeCatalogue(work, progress) {
+  if (busyNote) return false;
+  busyNote = progress;
+  showState();
+  try {
+    await work((done, total) => {
+      busyNote = `Publishing ${done} of ${total}…`;
+      showState();
+    });
+    return true;
+  } catch (err) {
+    if (err.status === 401) {
+      signOutAdmin();
+      alert('The track board no longer accepts the admin password, so nothing was changed for others. Sign in again.');
     } else {
-      if (id === activeSavedTrackId) return;
-      let geo = geoFromSavedEntry(entry);
-      const canFind = !!(geo || placeQueryFromName(entry.name));
-      const msg = canFind
-        ? `Open “${entry.name}”? The map will move to that venue.`
-        : `Open “${entry.name}”? This save has no map location.`;
-      if (!confirm(msg)) return;
-      let reconstructed = false;
-      if (!geo) {
-        const found = await lookupCountry(entry.place, entry.name);
-        if (found && Number.isFinite(found.lat) && Number.isFinite(found.lng)) {
-          geo = {
-            origin: { lat: found.lat, lng: found.lng },
-            rotationDeg: Number(found.rotationDeg) || 0
-          };
-          reconstructed = true;
-          patchUserTrackPreset(entry.id, { place: { ...(entry.place || {}), ...found } });
-        }
-      }
-      const next = withDefaults(JSON.parse(JSON.stringify(entry.track)));
-      if (geo) next.geo = geo;
-      applyTrackFromMenu(next, { mode: 'saved' });
-      if (geo && reconstructed) {
-        anchorTrackAt(geo.origin.lat, geo.origin.lng);
-        commit();
-      }
-      if (entry.global) clearActiveSavedTrack();
-      else setActiveSavedTrack(id, track);
+      alert(`The shared tracks could not be changed (${err.message}). Others still see the old version. Try again in a moment.`);
     }
-    closePresetsMenu();
+    return false;
+  } finally {
+    busyNote = '';
+    showState();
+  }
+}
+window.addEventListener('beforeunload', e => { if (busyNote) e.preventDefault(); });
+
+// Puts the draft in the catalogue: over the shared course `id`, or as a new one.
+async function publishTrack(id) {
+  const { errors } = validateTrack(track);
+  if (errors.length) {
+    alert('Fix these before sharing it with everyone:\n' + errors.join('\n'));
     return;
   }
-
-  const actionBtn = e.target.closest('[data-action]');
-  if (!actionBtn) return;
-  const action = actionBtn.getAttribute('data-action');
-  if (action === 'save') {
-    const name = prompt('Name for this saved track:', track.name || 'My track');
-    if (name == null) return;
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    track.name = trimmed;
-    const created = saveUserTrackPreset(track, trimmed);
-    commit();
-    setActiveSavedTrack(created.id, track);
-    refreshPresetsMenu();
-    const where = hasGeo(track) ? ' (with map location)' : ' (no map location yet)';
-    alert(`Saved “${trimmed}” to Tracks${where}.`);
-  } else if (action === 'export') {
-    closePresetsMenu();
-    openExportModal();
+  const name = (track.name || '').trim();
+  if (!name) {
+    alert('Give the track a name first.');
+    return;
   }
+  await loadGlobalTrackLibrary();
+  const now = sharedCourses();
+  if (!now.length) {
+    alert('The shared tracks have not loaded, so none can be changed. Reload the page and try again.');
+    return;
+  }
+  const old = id ? now.find(p => p.id === id) : null;
+  if (id && !old) return;
+  const lines = [old ? `Update “${old.name}” for everyone?` : `Add “${name}” to the shared tracks, for everyone?`];
+  if (old && old.name !== name) lines.push(`Its name becomes “${name}”.`);
+  if (old && layoutKey(old.track) !== layoutKey(track)) {
+    lines.push('The course itself has changed. Laps already on its leaderboard were ridden on the old one and will stay there. To keep them apart, cancel and use “Add to the shared tracks” instead.');
+  }
+  if (!old && now.some(p => p.name.trim().toLowerCase() === name.toLowerCase())) lines.push('There is already a shared track with this name.');
+  if (!hasGeo(track)) lines.push('It has no place on the map, so it will not show on the globe, only in the list of layouts.');
+  if (!confirm(lines.join('\n\n'))) return;
+
+  const place = placeFromTrack(track);
+  const entry = {
+    id: old ? old.id : newSharedId(),
+    name,
+    savedAt: new Date().toISOString(),
+    kind: 'track',
+    place: place && old ? movedPlace(old.place, place) : place,
+    track: trackSnapshot(name)
+  };
+  const mine = !old && active.id && !active.shared ? active.id : null;
+  const done = await changeCatalogue(async progress => {
+    if (place && !entry.place.countryCode) {
+      const found = await lookupCountry(place);
+      if (found) Object.assign(entry.place, { countryCode: found.countryCode, countryName: found.countryName });
+    }
+    await putCatalogueTrack(entry, now.map(asShared), progress);
+  }, old ? 'Updating for everyone…' : 'Adding for everyone…');
+  if (!done) return;
+  const next = old ? now.map(p => (p.id === entry.id ? entry : p)) : [...now, entry];
+  setGlobalTrackLibrary({ kind: 'efoil-track-library', tracks: next });
+  setActive({ id: entry.id, shared: true });
+  noteStep();
+  if (mine && confirm(`“${name}” is now shared with everyone. Remove your own copy from My tracks, so it isn’t on your map twice?`)) deleteUserTrackPreset(mine);
+  else if (!mine) alert(old ? `“${name}” is updated for everyone.` : `“${name}” is now shared with everyone.`);
+}
+
+const trackSnapshot = name => JSON.parse(trackPrint({ ...track, name }));
+
+async function unpublishTrack() {
+  const now = sharedCourses();
+  const entry = active.shared && now.find(p => p.id === active.id);
+  if (!entry) return;
+  if (!confirm(`Remove “${entry.name}” from the shared tracks, for everyone?\n\nIts laps stay stored, but nobody can see them while the track is gone. The track stays open here, so you can add it again as a new one.`)) return;
+  const done = await changeCatalogue(progress => removeCatalogueTrack(entry.id, now.map(asShared), progress), 'Removing for everyone…');
+  if (!done) return;
+  setGlobalTrackLibrary({ kind: 'efoil-track-library', tracks: now.filter(p => p.id !== entry.id) });
+  setActive(null);
+  noteStep();
+  alert(`“${entry.name}” is removed.`);
+}
+
+function exportSharedTracks() {
+  const json = JSON.stringify(exportTrackLibrary(sharedCourses()), null, 2);
+  downloadFile('efoil-tracks-shared.json', 'application/json', json);
+}
+
+// --- Sending a track in for approval ---
+const sendModal = document.getElementById('sendModal');
+const sendBy = document.getElementById('sendBy');
+const sendMessage = document.getElementById('sendMessage');
+const sendShare = document.getElementById('sendShare');
+const sendNote = document.getElementById('sendNote');
+const sendAddress = document.getElementById('sendAddress');
+
+function submissionFile() {
+  track.author = track.author || sendBy.value.trim();
+  const data = trackSubmission(track, { by: sendBy.value, message: sendMessage.value });
+  return new File([JSON.stringify(data, null, 2)], `${trackSlug()}.for-approval.json`, { type: 'application/json' });
+}
+
+function openSendModal() {
+  const { errors, warnings } = validateTrack(track);
+  const missing = [...errors];
+  if (!(track.name || '').trim()) missing.push('The track needs a name');
+  if (!hasGeo(track)) missing.push('The track needs a place: turn on Satellite map and put it on the water');
+  if (warnings.some(w => w.startsWith('Fewer'))) missing.push('The course needs at least two turn buoys');
+  if (missing.length) {
+    alert('Before you send it:\n' + missing.join('\n'));
+    return;
+  }
+  sendBy.value = sendBy.value || track.author || '';
+  let canShare = false;
+  try { canShare = !!navigator.canShare?.({ files: [submissionFile()] }); } catch (e) { /* no sharing here */ }
+  sendShare.hidden = !canShare;
+  document.getElementById('sendTrackName').textContent = track.name;
+  sendAddress.href = `mailto:${sendAddress.textContent}?subject=${encodeURIComponent('Track for approval: ' + track.name)}`;
+  sendNote.textContent = '';
+  sendModal.classList.add('open');
+}
+function closeSendModal() {
+  sendModal.classList.remove('open');
+}
+sendShare.addEventListener('click', async () => {
+  try {
+    await navigator.share({ files: [submissionFile()], title: track.name });
+    commit();
+    closeSendModal();
+  } catch (err) {
+    if (err.name !== 'AbortError') alert('Sharing did not work. Use Download file and send it yourself.');
+  }
+});
+document.getElementById('sendDownload').addEventListener('click', async () => {
+  const file = submissionFile();
+  downloadFile(file.name, file.type, await file.text());
+  commit();
+  // An email link can't carry a file, so this step stays with the sender.
+  sendNote.textContent = `Saved as ${file.name}. Attach it to an email to ${sendAddress.textContent}.`;
+});
+document.getElementById('sendCopy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(sendAddress.textContent);
+    sendNote.textContent = 'Address copied.';
+  } catch (err) {
+    // No clipboard on a plain http address: mark it, so it can be copied by hand.
+    window.getSelection().selectAllChildren(sendAddress);
+  }
+});
+document.getElementById('sendClose').addEventListener('click', closeSendModal);
+sendModal.addEventListener('click', e => { if (e.target === sendModal) closeSendModal(); });
+
+// --- A draft that was opened over ---
+const asideBar = document.getElementById('asideBar');
+
+function showAside() {
+  const kept = draftAside();
+  asideBar.hidden = !kept;
+  if (kept) document.getElementById('asideText').textContent = `Your unsaved track “${kept.name || 'Untitled'}” was put aside.`;
+}
+document.getElementById('asideOpen').addEventListener('click', () => {
+  const kept = draftAside();
+  if (!kept) return showAside();
+  if (hasUnsavedWork() && !confirm(`Open “${kept.name || 'Untitled'}”? Your changes to “${track.name || 'this track'}” are not saved. Undo brings them back until you close the page.`)) return;
+  applyTrackFromMenu(kept);
+  if (draftKept) forgetDraftAside();
+  showAside();
+});
+document.getElementById('asideForget').addEventListener('click', () => {
+  const kept = draftAside();
+  if (kept && !confirm(`Delete the unsaved track “${kept.name || 'Untitled'}”? This can’t be undone.`)) return;
+  forgetDraftAside();
+  showAside();
 });
 
 document.addEventListener('click', e => {
-  if (!presetsMenuWrap.contains(e.target)) closePresetsMenu();
+  if (!presetsMenuWrap.contains(e.target) && !presetsMenu.contains(e.target)) closePresetsMenu();
 });
 
 document.getElementById('btnNew').addEventListener('click', () => {
-  if (!confirm('Start a new track? The current draft will be replaced.')) return;
-  pushUndo();
-  track = withDefaults(createDefaultTrack());
-  selection = null;
-  if (geoOn) setGeoOn(false);
-  clearActiveSavedTrack();
-  fitView();
-  commit();
+  if (hasUnsavedWork() && !confirm(`Start a new track? Your changes to “${track.name || 'this track'}” are not saved. Undo brings them back until you close the page.`)) return;
+  applyTrackFromMenu(createDefaultTrack());
 });
 
 function trackSlug() {
@@ -3047,7 +3353,8 @@ function downloadFile(filename, mime, content) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  // Safari is still reading it when the click returns.
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 const exportModal = document.getElementById('exportModal');
@@ -3129,6 +3436,29 @@ document.querySelectorAll('input[name="exportScope"]').forEach(radio => {
 exportCountrySel.addEventListener('click', e => e.stopPropagation());
 exportCountrySel.addEventListener('mousedown', e => e.stopPropagation());
 
+function importLibrary(entries) {
+  const plural = n => `${n} track${n === 1 ? '' : 's'}`;
+  let result = mergeImportedTrackPresets(entries);
+  const { changed } = result;
+  const first = result.imported;
+  if (!result.full && changed.length && confirm(`${plural(changed.length)} in this file ${changed.length === 1 ? 'differs from the one' : 'differ from the ones'} you have under My tracks:\n${changed.slice(0, 12).join('\n')}${changed.length > 12 ? '\n…' : ''}\n\nReplace yours with the file’s?`)) {
+    result = mergeImportedTrackPresets(entries.filter(e => changed.includes(String(e.name || e.track?.name || '').trim().slice(0, 80))), { replace: true });
+    if (!result.full && active.id && !active.shared) setActive(active);
+  } else {
+    result = { ...result, imported: 0 };
+  }
+  refreshPresetsMenu();
+  if (result.full) {
+    alert('This browser\u2019s storage is full, so nothing more was imported. Delete saved tracks you no longer need and try again.');
+    return;
+  }
+  const said = [];
+  if (first) said.push(`Added ${plural(first)} to My tracks.`);
+  if (result.imported) said.push(`Replaced ${plural(result.imported)}.`);
+  if (result.invalid.length) said.push(`Could not read: ${result.invalid.join(', ')}.`);
+  alert(said.join('\n') || 'Nothing new to import. You have these tracks already.');
+}
+
 document.getElementById('btnImport').addEventListener('click', () => els.importFile.click());
 els.importFile.addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -3142,16 +3472,7 @@ els.importFile.addEventListener('change', async e => {
       return;
     }
     if (imported.type === 'library') {
-      const result = mergeImportedTrackPresets(imported.entries);
-      refreshPresetsMenu();
-      if (!result.imported) {
-        alert(result.skipped
-          ? 'Nothing new to import — those tracks are already in Saved tracks.'
-          : 'No valid tracks found in this file.');
-        return;
-      }
-      const extra = result.skipped ? `\n${result.skipped} already saved and skipped.` : '';
-      alert(`Imported ${result.imported} track${result.imported === 1 ? '' : 's'} into Saved tracks.${extra}`);
+      importLibrary(imported.entries);
       return;
     }
     const { errors } = validateTrack(imported.track);
@@ -3159,20 +3480,20 @@ els.importFile.addEventListener('change', async e => {
       alert('Could not import track:\n' + errors.join('\n'));
       return;
     }
-    pushUndo();
-    track = withDefaults(imported.track);
-    selection = null;
-    if (hasGeo(track) !== geoOn) setGeoOn(hasGeo(track));
-    clearActiveSavedTrack();
-    fitView();
-    commit();
+    if (hasUnsavedWork() && !confirm(`Open the track in ${file.name}? Your changes to “${track.name || 'this track'}” are not saved. Undo brings them back until you close the page.`)) return;
+    applyTrackFromMenu(imported.track);
+    if (imported.submission) {
+      const { by, message } = imported.submission;
+      alert(`“${track.name || 'Untitled'}”${by ? ` from ${by}` : ''}, sent in for approval.`
+        + (message ? `\n\n“${message}”` : '')
+        + `\n\nLook it over and take a test ride. ${admin ? 'Then open Tracks and choose “Add to the shared tracks”.' : 'An admin can add it to the shared tracks.'}`);
+    }
   } catch (err) {
     alert('Failed to read file: ' + err.message);
   }
 });
 
 document.getElementById('btnAddLine').addEventListener('click', () => {
-  pushUndo();
   const i = track.racingLines.length;
   track.racingLines.push({
     id: newRacingLineId(),
@@ -3191,7 +3512,7 @@ document.getElementById('btnTestRide').addEventListener('click', () => {
     alert('Fix these before riding:\n' + errors.join('\n'));
     return;
   }
-  saveDraft(track);
+  if (!draftForSim()) return;
   window.location.href = 'index.html?track=draft';
 });
 
@@ -3201,7 +3522,6 @@ document.getElementById('btnShare').addEventListener('click', () => {
     alert('Fix these before sharing:\n' + errors.join('\n'));
     return;
   }
-  saveDraft(track);
   const param = encodeTrackForUrl(track);
   const url = new URL('index.html', window.location.href);
   url.search = '?data=' + param;
@@ -3245,12 +3565,13 @@ els.shareModal.addEventListener('click', e => {
 
 // --- Init ---
 track = loadInitialTrack();
+setActive(readActive());
 setMode('select');
 resizeCanvas();
 fitView();
 if (hasGeo(track)) setGeoOn(true);
-if (absorbLineCapture()) {
-  // Racing line returned from simulator record mode
-}
-refreshUI();
-draw();
+steps.start(trackPrint(track), { ...active });
+keepDraft();
+absorbLineCapture(); // a racing line back from a recording in the simulator
+showAside();
+refreshOnly();

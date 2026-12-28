@@ -247,6 +247,29 @@ export async function fetchTrackLibrary() {
   };
 }
 
+/**
+ * Is the write token this browser keeps the right one? 'ok', 'refused' or
+ * 'offline'. Asks to delete no laps at all: the board checks the token first,
+ * then turns the empty list down.
+ */
+export async function checkWriteToken(token = writeToken()) {
+  const base = cloudBase();
+  if (!base) return 'offline';
+  if (!token) return 'refused';
+  try {
+    const res = await fetch(base + '/laps', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ids: [] }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (res.status === 401) return 'refused';
+    return res.status === 400 || res.ok ? 'ok' : 'offline';
+  } catch {
+    return 'offline';
+  }
+}
+
 async function putTrackStrict(key, body) {
   const res = await putTrack(key, body);
   if (!res.ok) {
@@ -282,4 +305,60 @@ export async function putTrackLibrary(entries, meta = {}, onProgress) {
     uploadedAt: new Date().toISOString()
   });
   return { ok: true, count: list.length };
+}
+
+// The ids the board lists right now, or null when it has no library of its own
+// yet and everyone gets the file shipped with the sim.
+async function libraryIds() {
+  try {
+    const index = await fetchTrack(LIBRARY_KEY);
+    return index && Array.isArray(index.ids) && index.ids.length ? index.ids : null;
+  } catch (err) {
+    if (err.status === 404) return null;
+    throw err;
+  }
+}
+
+const putLibraryIds = ids => putTrackStrict(LIBRARY_KEY, {
+  name: 'Track library',
+  kind: 'efoil-track-library-index',
+  ids,
+  uploadedAt: new Date().toISOString()
+});
+
+/**
+ * Adds one course to the shared catalogue, or updates the one with its id. The
+ * others are not touched. `shipped` is the whole catalogue as it is now: the
+ * first change ever made this way has to put all of it on the board.
+ */
+export async function putCatalogueTrack(entry, shipped, onProgress) {
+  const ids = await libraryIds();
+  if (!ids) {
+    const rest = shipped.filter(e => e.id !== entry.id);
+    const at = shipped.findIndex(e => e.id === entry.id);
+    if (at >= 0) rest.splice(at, 0, entry);
+    else rest.push(entry);
+    return putTrackLibrary(rest, {}, onProgress);
+  }
+  if (!TRACK_KEY_RE.test(String(entry.id || ''))) throw new Error('the course needs an id');
+  await putTrackStrict(entry.id, entry);
+  // Read again right before writing, so a course added meanwhile stays.
+  const now = (await libraryIds()) || ids;
+  if (!now.includes(entry.id)) await putLibraryIds([...now, entry.id]);
+  return { ok: true };
+}
+
+/** Takes one course out of the shared catalogue. Its laps stay on the board, unseen. */
+export async function removeCatalogueTrack(id, shipped, onProgress) {
+  const ids = await libraryIds();
+  if (!ids) {
+    const rest = shipped.filter(e => e.id !== id);
+    if (!rest.length) throw new Error('the last course has to stay');
+    return putTrackLibrary(rest, {}, onProgress);
+  }
+  const rest = ids.filter(k => k !== id);
+  // With an empty list everyone would get the shipped file again.
+  if (!rest.length) throw new Error('the last course has to stay');
+  await putLibraryIds(rest);
+  return { ok: true };
 }

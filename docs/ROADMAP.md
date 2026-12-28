@@ -545,6 +545,29 @@ Antti, 23 December 2026: riding fast, the wake "looks like a contrail". A real f
 - **Buoy reflections** sway less and slower than the board's (`REFLECT_SWAY`, `REFLECT_PACE` in `chaseBuoys3d.js`).
 - **Wind.** `windInEars` goes by speed alone: light off the water, most of it by 30 km/h, still growing to 62. The recording is quiet, so it plays at `WIND_LEVEL` (1.9). About 6 dB louder than before from 30 km/h up.
 
+## Milestone: the track designer (28 December 2026, waiting for Antti's check)
+
+Antti asked for an audit until the designer is "bug free and robust enough to call it a solid milestone", an admin who can change the shared tracks, and a way for others to send theirs in.
+
+What was wrong, each now with a test:
+
+- **The duplicate buoy.** A turn buoy is on the water (`buoys`) and in the course order (`visits`). Delete took it out of the order only. A buoy in no turn is now pointed out ("?" on the map and a warning), for old tracks that have one.
+- A number typed for one buoy landed on the next one clicked, or was lost. A pressed key acted behind an open window, Cmd-S switched tools, and no key worked after ticking a box.
+- A click without moving was an undo step, and undo past opening another track left Save pointing at the wrong one. There is redo now (Shift-Cmd-Z, Ctrl-Y).
+- A pinch that began on a buoy moved it. A finger has a larger reach and has to move 8 px before it drags.
+- Edits to a track opened from a share link were lost on reload, and the link replaced the draft without asking. The draft is put aside now and offered back (`setDraftAside`).
+- A full browser storage broke the page without a word. It says "Not kept" beside the name.
+- Importing the same backup twice doubled every track. The poster wrote its example text into the track. A track named "Test A" was filed under Argentina, because the country was looked up by name.
+- Files from strangers have limits (`trackFaults`), so one bad number can't freeze the page.
+
+**Admin.** Tracks → Admin sign-in… keeps the board's write token in this browser (`efoil_cloud_token`). `checkWriteToken` tries it by asking to delete no laps at all. `putCatalogueTrack` writes one course and, when new, the list; `removeCatalogueTrack` writes only the list, so the laps stay on the board. A board with no list of its own gets every course with the first change; Antti made that one on 28 December 2026. If the layout changed, the designer warns that the old laps were ridden on another course and suggests adding it as a new track. The file picker on the World Map (Cmd-C, Cmd-E) still replaces the whole list.
+
+**Approval.** Send for approval… makes `<name>.for-approval.json` (`trackSubmission`), shared from a phone or downloaded. The window shows antti@efoil.racing, the address Antti chose (28 December 2026), with a Copy button. Nothing is sent by the page itself. Import opens it with who sent it and what they wrote.
+
+**Own laps.** Only a catalogue course, ridden as it is there, posts laps and shows other people's. The others are kept under `highscores_own_<layout>`. Before this every draft on every machine shared one public list; 16 such laps under `draft` and 5 under `official` are on the live board and were left alone.
+
+`serve.py` queues 128 connections now. The usual 5 dropped some of the sim's 70 files when they were asked for at once, and the page then stood half loaded.
+
 ## Laps have to round every buoy (27 December 2026, waiting for Antti's check)
 
 Until now the sim only asked for the start line, the finish line and no buoy hit, so a lap that cut a buoy could be saved. The app's own laps ("On water") were always checked by the app's server.

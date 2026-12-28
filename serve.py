@@ -28,6 +28,8 @@ def main():
     bind = sys.argv[2] if len(sys.argv) > 2 else '127.0.0.1'
     root = os.path.dirname(os.path.abspath(__file__))
     handler = functools.partial(NoCache, directory=root)
+    # The sim asks for some 70 files at once; the usual queue of 5 drops some.
+    http.server.ThreadingHTTPServer.request_queue_size = 128
     server = http.server.ThreadingHTTPServer((bind, port), handler)
     print(f'Serving {root} at http://{bind}:{port}/ with caching off. Ctrl+C stops it.')
     try:
