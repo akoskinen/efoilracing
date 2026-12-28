@@ -136,7 +136,10 @@ export async function fetchLaps(trackKey, filters = {}) {
 
 export async function fetchLap(id) {
   const data = await cloudFetch('/laps/' + encodeURIComponent(id));
-  return data ? normalizeLap(data.lap || data) : null;
+  const raw = data && (data.lap || data);
+  const lap = normalizeLap(raw);
+  // The course it was ridden on, which a shared replay has to know.
+  return lap && { ...lap, trackKey: raw.trackKey || null };
 }
 
 export async function postLap(lap) {

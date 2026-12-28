@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -137,7 +137,7 @@ On a first visit the map also shows the controls guide. Its **Let's GO!** button
 
 `soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
 
-`waterSound.js` blends [lake, hull and bird recordings](assets/audio/README.md) with a faint breeze baked into the lake sample. Water is quiet at rest, builds up to 15 km/h and fades into wind with the actual board lift. The wake follows a stop. Above 60 m the camera hears songbirds, then a hawk from 80 m. The lap soundtrack fades to silence at 100 m and returns on descent. A start at 50 km/h or faster plays `game_music_epic.mp3` for that lap. **M** (or its link) steps through music and commentary on, music off, commentary off, both off (Antti, 26 December 2026; `SOUND_CHOICES`, remembered as `efoil_music`). The water, wind and motor always play. Only the sound dialog's skip mutes everything (`efoil_sound`), and M brings it back. **Only the start of a timed lap may start the music**: after a pause it goes on only if it was playing (`musicHeld`). After the finish it fades out once, under any dialog, and is never held: cut by the save dialog and let back in, the old lap's music came back just before the next lap (Antti, 26 December 2026). Branch `cursor/water-ambience`.
+`waterSound.js` blends [lake, hull and bird recordings](assets/audio/README.md) with a faint breeze baked into the lake sample. Water is quiet at rest, builds up to 15 km/h and fades into wind with the actual board lift. The wake follows a stop. Above 60 m the camera hears songbirds, then a hawk from 80 m. The lap soundtrack fades to silence at 100 m and returns on descent. A start at 50 km/h or faster plays `game_music_epic.mp3` for that lap. **M** (or its link) steps through music and commentary on, music off, commentary off, both off (Antti, 26 December 2026; `SOUND_CHOICES`, remembered as `efoil_music`). The water, wind and motor always play. Only the sound dialog's skip mutes everything (`efoil_sound`), and M brings it back. **Only the start of a timed lap, or of a replay's lap, may start the music**: after a pause it goes on only if it was playing (`musicHeld`). After the finish it fades out once, under any dialog, and is never held: cut by the save dialog and let back in, the old lap's music came back just before the next lap (Antti, 26 December 2026). Branch `cursor/water-ambience`.
 
 ## Just landed: imported ghosts lean and settle (waiting for Antti's check in Safari)
 
@@ -405,6 +405,16 @@ Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap unde
 - The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
 - A pause is a freeze (branch `cursor/replay-freeze`, 28 December 2026): the spray hangs in the air, streaks and all, and the camera keeps the distance and angle it had. A board or a moment first come to while paused gets the spray that led up to it.
 - Steering the camera under water during the tour along the racing line now ends the tour and dives at the board. Before, nothing went under for those 20 seconds.
+
+## Just landed: sharing a replay (waiting for Antti's check in Safari, on the iPhone and with a real phone scanning the code)
+
+Branch `cursor/share-replay`, 29 December 2026. Details are in the roadmap under "Milestone: sharing a replay".
+
+- In a replay **H** (or the Share button) makes a link and a branded picture with a QR code. The link carries the course, the laps by their id on the leaderboard, the rider in focus and the camera. Whoever opens it gets that replay, with the countdown.
+- Only laps on the leaderboard can be shared. The link holds no lap data, so a deleted lap drops out and the viewer is told. Never put lap data in the link, above all not the app's real laps.
+- The picture is taken at the first buoy the rider in focus comes to, with the camera being used. The replay really runs up to it behind the window (`replayPhoto` in `engine.js`), and everything is put back after.
+- A replay has music and commentary now: the epic track from a 50 km/h start, and lines about the rider in focus. **M** works as always, and a viewer who has music off keeps it off. `replayTalk.js` has the rules for the turn lines, shared with the live ride: change them there.
+- On Antti's own computer the link points at that computer. From 127.0.0.1 a phone can't open it.
 
 ## Just landed: the track designer, made solid (waiting for Antti's check in Safari and on the iPad)
 

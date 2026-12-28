@@ -1671,17 +1671,72 @@ export class HighScoreManager {
 
   // A lap's ride, ready for this course. Real laps are asked for again each time,
   // so one withdrawn a minute ago is not shown.
-  async loadGhost(lap, rank = 0) {
+  async loadGhost(lap, rank = 0, trackKey = this.trackKey) {
+    let onBoard = !!lap.onBoard;
     if (lap.realRef) {
-      lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[this.trackKey]);
+      lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[trackKey]);
       if (!lap) throw new Error('no such course');
     } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
       const full = await fetchLap(lap.id);
       if (full && full.ghostData) {
+        onBoard = true;
         lap = { ...full, setup: full.setup || lap.setup, colour: full.colour || lap.colour, trackKey: lap.trackKey };
       }
     }
-    return this.ghostOf(lap, this.trackKey, rank);
+    const ghost = this.ghostOf(lap, trackKey, rank);
+    return ghost && Object.assign(ghost, { onBoard });
+  }
+
+  /**
+   * The laps of a shared replay, by their ids, on this course. Those that are no
+   * longer on the leaderboard, or can't be fetched now, are left out:
+   * { ghosts, gone, failed }.
+   */
+  async loadLinked(ids, trackKey) {
+    const courses = layoutCourseKeys(trackKey);
+    let gone = 0;
+    let failed = 0;
+    const ghosts = await Promise.all(ids.map(async id => {
+      try {
+        const real = id.startsWith('app:');
+        const lap = real ? { realRef: id.slice(4) } : await fetchLap(id);
+        const ghost = lap && (real || courses.includes(lap.trackKey))
+          ? await this.loadGhost({ ...lap, onBoard: !real }, 0, trackKey) : null;
+        if (!ghost) gone++;
+        return ghost;
+      } catch (err) {
+        if (err.status === 404) gone++;
+        else failed++;
+        return null;
+      }
+    }));
+    return { ghosts: ghosts.filter(Boolean), gone, failed };
+  }
+
+  /** The course as others know it: this one, or the shared one it is a copy of. Null if there is none. */
+  sharedCourse(trackKey) {
+    return layoutCourseKeys(trackKey).find(isShared) || null;
+  }
+
+  /**
+   * Which of these replayed laps are on the leaderboard for everyone: { ids, failed }, an id
+   * or null for each. A lap of your own was saved here first and may never have arrived.
+   */
+  async sharedLapIds(ghosts, trackKey) {
+    const mine = this.getScores(trackKey).filter(lap => lap && lap.id);
+    let failed = false;
+    const ids = await Promise.all(ghosts.map(async ghost => {
+      const id = ghost.lapId || mine.find(lap => Math.abs(lap.time - ghost.time) < 0.002 && ghost.trackKey === trackKey)?.id;
+      if (!id) return null;
+      if (ghost.real || ghost.onBoard) return id;
+      try {
+        return await fetchLap(id) ? id : null;
+      } catch (err) {
+        if (err.status !== 404) failed = true;
+        return null;
+      }
+    }));
+    return { ids, failed };
   }
 
   ghostOf(lap, trackKey, rank = 0) {
@@ -1704,6 +1759,8 @@ export class HighScoreManager {
     if (frames.length < 2) return null;
     return {
       trackKey,
+      // Its place on the leaderboard, for a shared replay (replayLink.js).
+      lapId: lap.realRef ? `app:${lap.realRef}` : lap.id || null,
       distance: lap.distance,
       time: lap.time,
       frames,
