@@ -748,7 +748,7 @@ Branch `cursor/menton-film`, on top of `cursor/mouse-camera`. Antti asked for be
 - From 60 to 140 m up the filmed roofs fade to the aerial photo: the film saw them at a slant.
 - Touch screens load the 2048 px pictures (2.3 MB for both), others the 4096 px ones (6.1 MB). `-front.bin` is 1.3 MB.
 - **Trees.** `tools/bakeTrees.mjs` finds 6,139 trees in the laser scan, with their height and width, and tells palms, cypresses and others apart by shape. `townTrees.js` draws them. The kind is a guess from the shape.
-- **The licence.** CC BY 3.0 asks for the credit in `updateGeoAttribution`; keep it. Commons marks the file "License review needed". Before this goes live someone has to see that the film's own page on YouTube says Creative Commons.
+- **The licence.** CC BY 3.0 asks for the credit in `updateGeoAttribution`; keep it. Commons marks the file "License review needed"; Antti checked the licence himself on 29 December 2026 and says it is good.
 - **Speed.** Measured on the Mac at an iPhone's size: 0.1 to 0.3 ms more a frame. Not yet measured on an iPhone.
 - **Limits.** The filmed trees are lumps. The houses at the Garavan end and west of the basilica are still painted. No boats or beach life yet: ask Antti first.
 
