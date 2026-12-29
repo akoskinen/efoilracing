@@ -147,7 +147,8 @@
    "hills": true,
    "tint": [0.028, 0.15, 0.235],
    "town": true,
-   "trees": true
+   "trees": true,
+   "front": 1
   },
   {
    "id": "48.249_11.525",

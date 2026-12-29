@@ -1,6 +1,7 @@
 // Shared by the scripts here: files, the scan as points, nearest neighbours, a similarity fit.
-import { readFileSync } from 'node:fs';
-export const W0 = { x0: 180, y0: -480, w: 1500, h: 1000, st: 0.5 };
+import { existsSync, readFileSync } from 'node:fs';
+// The scan's window: Nazaré's, or the one in the work folder's window.json.
+export const W0 = existsSync('window.json') ? JSON.parse(readFileSync('window.json')) : { x0: 180, y0: -480, w: 1500, h: 1000, st: 0.5 };
 export const f32 = f => {
   const b = readFileSync(f);
   return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length));

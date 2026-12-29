@@ -14,6 +14,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { airUniforms, CITY_AIR_FRAG, SUN_DIR } from './chaseAir.js';
 import { FAR_GRID, NEAR_GRID, FLAT, FORT, LIGHTHOUSE, TOWER, WHITEWASH, readTown, spanOf } from './townFile.js';
 import { latLngToMeters } from './trackSchema.js';
+import { FRONT_FRAG, FRONT_VERT, frontCover, readFront } from './townFront.js';
 import { TREE_FRAG, TREE_VERT, readTrees, treeMesh } from './townTrees.js';
 import { CRAG_GLSL, cellsUnder, readRock } from './chaseRock.js';
 
@@ -481,27 +482,61 @@ async function loadRock(id, rocks) {
 }
 
 /** Fetches a town and builds it: ground, walls and the two photos as bitmaps, and the `rock` filmed there, if any. */
-export async function loadTown(id, rocks = 0) {
+export async function loadTown(id, rocks = 0, front = null) {
   const [bin, near, far, rock] = await Promise.all([
     file(`${id}-town.bin`), bitmap(`${id}-town-near.jpg`), bitmap(`${id}-town-far.jpg`), rocks ? loadRock(id, rocks) : null
   ]);
   const data = readTown(new Int16Array(bin));
-  const ground = groundMesh(data, rock);
+  const ground = groundMesh(data, rock || front);
+  const hid = front && frontCover(front, data.nearGrid);
   await breathe();
   const walls = { pos: [], at: [], col: [], index: [] };
   const triangulate = ring => THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(p[0], p[1])), []);
   for (let i = 0; i < data.buildings.length; i++) {
-    addBuilding(data.buildings[i], walls, ground, triangulate, data.style);
+    const b = data.buildings[i];
+    // The film sees only the front of a tower, so less of it counts as covered.
+    if (!hid || !hid.most(b.ring, b.kind === TOWER ? 0.1 : 0.5)) addBuilding(b, walls, ground, triangulate, data.style);
     // A slice at a time, so a phone keeps riding while the town goes up.
     if (i % 600 === 599) await breathe();
   }
   return { ground, walls, near, far, rock, nearGrid: data.nearGrid, count: data.buildings.length };
 }
 
-/** A venue's trees as one mesh, or null. */
-async function loadTrees(id) {
+/** The filmed seafront with its pictures, or null. Touch screens get smaller ones. */
+async function loadFront(id, parts) {
+  const small = navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches ? 's' : '';
   try {
-    const trees = readTrees(new Int16Array(await file(`${id}-trees.bin`)));
+    const [bin, ...films] = await Promise.all([
+      file(`${id}-front.bin`), ...Array.from({ length: parts }, (_, i) => bitmap(`${id}-front-${i + 1}${small}.jpg`))
+    ]);
+    return { ...readFront(bin), films };
+  } catch (err) {
+    console.warn('Seafront unavailable', err);
+    return null;
+  }
+}
+
+function frontMeshes(front, near, nearGrid, textures) {
+  return front.parts.map((p, i) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(p.pos, 3));
+    g.setAttribute('a_uv', new THREE.BufferAttribute(p.uv, 2, true));
+    g.setAttribute('a_lit', new THREE.BufferAttribute(p.lit, 4, true));
+    g.setIndex(new THREE.BufferAttribute(p.index, 1));
+    const film = texture(front.films[i]);
+    textures.push(film);
+    const uniforms = { ...airUniforms, u_eyeAt: eyeAt, u_film: { value: film }, u_near: { value: near }, u_nearAt: { value: new THREE.Vector4(...box(nearGrid)) } };
+    return new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms, vertexShader: FRONT_VERT, fragmentShader: FRONT_FRAG, side: THREE.DoubleSide }));
+  });
+}
+
+/** A venue's trees as one mesh, or null. What the filmed seafront covers it has filmed trees for. */
+async function loadTrees(id, front) {
+  try {
+    const all = readTrees(new Int16Array(await file(`${id}-trees.bin`)));
+    const shown = await front;
+    const hid = shown && frontCover(shown, NEAR_GRID);
+    const trees = hid ? all.filter(t => !hid.at(t.x, t.y)) : all;
     const t = treeMesh(trees, ({ x, y }) => Math.hypot(x - 150, y - 60));
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
@@ -517,9 +552,11 @@ async function loadTrees(id) {
   }
 }
 
-async function load(id, trees) {
-  const wood = trees ? loadTrees(id) : null;
-  const { ground, walls, count, nearGrid, ...img } = await loadTown(id);
+async function load(id, trees, fronts) {
+  const filmed = fronts ? loadFront(id, fronts) : null;
+  const wood = trees ? loadTrees(id, filmed) : null;
+  const front = await filmed;
+  const { ground, walls, count, nearGrid, ...img } = await loadTown(id, 0, front);
   const near = texture(img.near);
   const far = texture(img.far);
   const uniforms = { ...airUniforms, u_eyeM: eye };
@@ -538,6 +575,8 @@ async function load(id, trees) {
       vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG, side: THREE.DoubleSide
     }))
   ];
+  const textures = [near, far];
+  if (front) meshes.push(...frontMeshes(front, near, nearGrid, textures));
   const grown = await wood;
   if (grown) meshes.push(grown);
   for (const m of meshes) {
@@ -546,7 +585,7 @@ async function load(id, trees) {
     m.userData.keepTown = true;
   }
   console.info(`Chase town: ${count} buildings, ${Math.round((ground.index.length + walls.index.length) / 3000)}k triangles`);
-  return { id, meshes, textures: [near, far] };
+  return { id, meshes, textures };
 }
 
 /** The scape of a course with a baked town, or null. Safe to call every frame. */
@@ -561,7 +600,7 @@ export function noteTown(scape) {
   }
   state = id ? 'loading' : 'none';
   if (!id) return;
-  load(id, scape.trees).then(t => {
+  load(id, scape.trees, scape.front).then(t => {
     if (wanted !== id) return drop(t);
     if (town) drop(town);
     town = t;
