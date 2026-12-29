@@ -252,7 +252,7 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Drawing.** `chaseTown.js` builds two meshes once, in metres round the venue (503k triangles, two draw calls); a zoom or a turned course only changes their matrix. The ground stops at the waterline in the shader. Roofs use the ground's photo. Walls get a palette colour per house and shuttered windows, which average out with distance instead of shimmering.
 - **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
-- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No boats or rocks yet. Trees and the filmed old town came on 29 December 2026, see "Milestone: Menton from the film".
 
 ## Milestone: no gaps, a clean crest, still wind
 
@@ -709,6 +709,48 @@ Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, wi
 - `touchView.js` and `stepTouchCamera`: one finger swipes round the board and up or down, two swipe and pinch at once, and a double tap glides back to the camera that goes by speed. They move the same pose as the gamepad's right stick (`moveChase`), eased over 0.07 s. The picture follows the finger, as on the globe. Zooming out past 120 m goes on to race zoom, 1 km, 5 km and the World Map, one stop a pinch.
 - The numbers show only under a thumb. In a rail turn the circle and the small arrow turn blue, and `haptics.js` buzzes once on Android. An iPhone has no call for that; the hidden-switch workaround it tries reportedly died with iOS 26.5, so expect silence there. A native app round the page could do it.
 - All of it is hidden on a desktop, once a gamepad is connected (then every finger is the camera's), and in a replay.
+
+## Trackpad and mouse camera, and the close view (29 December 2026, waiting for Antti's check in Safari)
+
+Branch `cursor/mouse-camera`. Antti wanted the touch screen's camera on the Mac as well, and a second view closer to the board, because the usual one is far behind it on an iPhone.
+
+- `mouseView.js` turns a trackpad or a mouse into the same swipes and zooms as fingers (`touchView.push`), so all of it runs through `stepTouchCamera`: eased, the same limits, on past 120 m to the overviews and the World Map, one stop a gesture. It works in the ride and in a replay.
+- Two fingers on a trackpad swipe round the board and up or down, down through the surface too. A pinch zooms. A mouse drags with its button held, and its wheel zooms, toward you is out, as on the globe. A Magic Mouse swipes like a trackpad and zooms with Option or Command held.
+- A wheel event doesn't say what made it. `isNotch` tells a mouse wheel by its steps, once at the start of each gesture. Only tried with made-up events, not with a real wheel mouse.
+- Safari tells a pinch in its own gesture events, and may tell it as a wheel too. It counts once. Fingers on the glass send those events as well and are left out.
+- None of it brings the menu back while riding (`rideTakesPointer`). Moving the mouse without the button still does.
+- `viewPreset.js`: a double tap, a double click or a click of the right stick goes to the usual view, and one more from there to `CHASE_CLOSE`, 2 m behind and 1.15 m up, with the whole board in the picture at rest and at speed. The next goes back. Moving the camera by hand starts over at the usual view (`padChase.preset`). The close view stays at every speed and ends the tour along the racing line, which looks away from the board.
+- The glide between the two views is eased once. The camera follows it closely (`glideAim`), or it comes near before it looks down and the board drops out of the picture for a second.
+- Sideways on a phone the right half is the thumb's, so the double tap is on the left half.
+
+## Boards behind buoys, and M in Safari (29 December 2026, waiting for Antti's check in Safari)
+
+Same branch, `cursor/mouse-camera`. Both reported by Antti.
+
+- A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
+- **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
+
+## The board no longer jumps at the start and finish line (29 December 2026, waiting for Antti's check in Safari)
+
+On `cursor/menton-film`. Antti saw the board jump at the line and guessed the swell.
+
+- **Finish.** Leaving the water is off in a timed lap, and `waveRide` did not look at the sea at all then. The first frame after the lap compared the water's height with the one from the start of the lap and took the difference for a very steep wave. Measured at Menton: up to 28 cm off the water with 3 m swell, once a real take-off. `follow` keeps track of the sea during the lap, and lets a board that was a little off the water at the start come down smoothly. The same went for the board parked in a replay.
+- **Start.** The board was drawn one way in a lap and another way outside it, so it snapped by up to 1° at the line. It is drawn one way now (`own` in `layCraft`), and its trail under water too.
+- After: nothing over the usual movement in 16 crossings, with 1.2 m and 3 m swell. Speeds and lap times are untouched.
+
+## Milestone: Menton from the film (29 December 2026, waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/menton-film`, on top of `cursor/mouse-camera`. Antti asked for better scenery at Menton from free pictures or drone film.
+
+- **The old town and the seafront are filmed.** `townFront.js` draws two 3D models made from a drone film on Wikimedia Commons ("Aerial footage of Menton", the Dronalist, CC BY 3.0) with Apple's photogrammetry and fitted to IGN's laser scan: the arches, the coloured fronts, the basilica and its tower, and the school, villas and terraces to the north. About 82,000 triangles. Off the scan by 0.7 and 0.95 m in the middle case. `tools/rock/README.md` says how to make them again.
+- `frontCover` says where the film stands. The painted houses, the grown trees and the ground under it are left out there, or they stand through it. A tower is left out sooner than a house.
+- What lies below the sea's level is thrown away in the shader, because the town is a layer over the water and would show on top of it.
+- From 60 to 140 m up the filmed roofs fade to the aerial photo: the film saw them at a slant.
+- Touch screens load the 2048 px pictures (2.3 MB for both), others the 4096 px ones (6.1 MB). `-front.bin` is 1.3 MB.
+- **Trees.** `tools/bakeTrees.mjs` finds 6,139 trees in the laser scan, with their height and width, and tells palms, cypresses and others apart by shape. `townTrees.js` draws them. The kind is a guess from the shape.
+- **The licence.** CC BY 3.0 asks for the credit in `updateGeoAttribution`; keep it. Commons marks the file "License review needed"; Antti checked the licence himself on 29 December 2026 and says it is good.
+- **Speed.** Measured on the Mac at an iPhone's size: 0.1 to 0.3 ms more a frame. Not yet measured on an iPhone.
+- **Limits.** The filmed trees are lumps. The houses at the Garavan end and west of the basilica are still painted. No boats or beach life yet: ask Antti first.
 
 ## Milestone: one camera, board at real size
 

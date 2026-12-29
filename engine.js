@@ -16,7 +16,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, nextSoundChoice, onSoundMuted, soundChoice, WIND_LEVEL, lipBoom
+  isSoundMuted, nextSoundChoice, onSoundMuted, setStreamMuted, soundChoice, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
   BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_LIFT_KMH, riderDynamics, STANDARD_TUNE
@@ -30,9 +30,11 @@ import { climbTo,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_TOUR, CHASE_TOUR_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
 } from "./chaseCam.js";
-import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
+import { buoyOutline, buoyReachM, buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
+import { createMouseView } from "./mouseView.js";
+import { nextPreset, CHASE_CLOSE } from "./viewPreset.js";
 import { buzz } from "./haptics.js";
 import { keyIsForField } from "./keyFocus.js";
 import { warmUnder, drawBoardPortrait, drawChaseBoards, setBoardSkin, setReflectionRipple, setReflectionWaves } from "./chaseBoard3d.js";
@@ -314,6 +316,7 @@ function updateGeoAttribution(show) {
   div.textContent = 'Imagery \u00A9 Esri \u2014 Maxar, Earthstar Geographics'
     + (realityMeshActive() ? ' \u00B7 Helsinki 3D \u00A9 City of Helsinki, CC BY 4.0' : '')
     + (townActive() ? ' \u00B7 Town: IGN \u2013 BD TOPO, BD ORTHO, LiDAR HD, 12/2026' : '')
+    + (townActive() && lastScape && lastScape.front ? ' \u00B7 Old town: film by the Dronalist, CC BY 3.0, made into 3D' : '')
     + (lastScape && lastScape.town && surfSpotNear(lastScape.lat, lastScape.lng) ? ' \u00B7 Cliff and town: Fonte: Dire\u00E7\u00E3o-Geral do Territ\u00F3rio (DGT), CC BY 4.0' : '')
     + (lastScape ? ' \u00B7 Water \u00A9 OpenFreeMap, OpenMapTiles, OpenStreetMap \u00B7 Terrain: Mapzen' : '');
   div.style.display = show ? 'block' : 'none';
@@ -1220,7 +1223,7 @@ function stepBubbles(air, r) {
   const y = r.y / ppm;
   const level = seaHeight(r.x, r.y);
   const s = r.stance;
-  const own = r.own && craftPose.on && !lapActive;
+  const own = r.own && craftPose.on;
   let wing;
   let side;
   let up;
@@ -1489,7 +1492,7 @@ function rideKmh() {
 function stepOnWater(dt) {
   if (lapActive || !(dt > 0)) {
     if (waveRide.state.mode === 'face') waveRide.reset();
-    waveRide.state.gap = 0;
+    if (lapActive) waveRide.follow(dt, waveRideSea(), pos);
     return false;
   }
   if (lineupWait && ridePowerPct() < 2) {
@@ -1938,7 +1941,7 @@ function stepSound() {
 onSoundMuted(muted => {
   const { name, music, voice: talk } = soundChoice();
   for (const [id, audio] of Object.entries(AudioManager.sounds)) {
-    if (audio) audio.muted = muted || (!music && (id === 'music' || id === 'epic'));
+    if (audio) setStreamMuted(audio, muted || (!music && (id === 'music' || id === 'epic')));
   }
   setCommentaryMuted(muted || !talk);
   const btn = document.getElementById('soundBtn');
@@ -4952,6 +4955,7 @@ function padButtonDown(button) {
 
 const touchDrive = createTouchDrive();
 const touchView = createTouchView();
+const mouseView = createMouseView();
 
 function racingPad() {
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -5099,8 +5103,9 @@ function pollPadButtons(dt, list) {
 // overviews L1 and R1 zoom the view the same smooth way. Every move eases
 // in and out over PAD_EASE_S, so a run filmed off the screen is smooth.
 // Once moved, chase stays where the pad left it at any speed. A click on
-// the right stick puts it back to PAD_CHASE_DEFAULT. Until the pad moves
-// the camera, chase keeps the speed blend in chaseSettings (V Camera).
+// the right stick puts it back to PAD_CHASE_DEFAULT, and one more from there
+// brings it in close (viewPreset.js). Until the pad moves the camera, chase
+// keeps the speed blend in chaseSettings (V Camera).
 const PAD_CHASE_DEFAULT = Object.freeze({ behindM: 20, heightM: 5 });
 const PAD_ORBIT_RATE = 2.4;    // radians per second at full stick
 const PAD_CLIMB_RATE = 1.3;    // e-folds of height per second at full stick
@@ -5108,14 +5113,19 @@ const PAD_BOARD_BELOW_DEG = 4;
 const PAD_CHASE_NEAR_M = 1.5;
 const PAD_CHASE_FAR_M = 250;
 const PAD_VIEW_ZOOM_MAX = 6;
-let padChase = null;           // { behindM, heightM, orbit }
+let padChase = null;           // { behindM, heightM, orbit, preset }: preset until moved by hand
 const padCamVel = { orbit: 0, climb: 0, zoom: 0 };
 // Race zoom and the overviews: how far L1 and R1 have zoomed from the stop.
 let padViewZoom = 1;
 
 function resetPadChase() {
+  if (camFlight) return;
+  if (presetAfter(padChase?.preset) === 'close') { goClose(); return; }
+  // From close it glides, from anywhere else it is there at once.
+  const from = isChaseZoom() && padChase?.preset === 'close' ? padChase : null;
+  viewGlide = from ? 'pad' : null;
   shot.view = 'chase';
-  padChase = { ...PAD_CHASE_DEFAULT, orbit: 0 };
+  padChase = { ...PAD_CHASE_DEFAULT, orbit: 0, ...from, preset: 'default' };
   // Where the camera is held: back to the view along the wave, or off one to
   // straight behind the board as it heads now. Then held there.
   if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: true });
@@ -5204,6 +5214,8 @@ function stepPadCamera(dt, list) {
 function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   takeShotByHand();
   if (!padChase) padChase = padChaseFromBlend();
+  padChase.preset = null;
+  viewGlide = null;
   padChase.orbit = angleDelta(0, padChase.orbit + orbit);
   const [hLo, hHi] = CHASE_LIMITS.heightM;
   // One height all the way down, on through the surface and back.
@@ -5233,16 +5245,37 @@ const TOUCH_STOP_PINCH = Math.log(1.18);
 const TOUCH_RESET_S = 0.25;
 let touchPinch = 0;            // the pinch so far that could not move the camera
 let touchPinchDone = false;    // one stop a pinch: lift the fingers for the next
-let touchResetting = false;
+let viewGlide = null;          // 'default', 'pad' (its own default) or 'close', while the camera glides there
 
-/** Two quick taps: glide back behind the board, to the camera that goes by speed. */
+/** Which view one more double tap or stick click goes to. */
+function presetAfter(preset) {
+  return nextPreset(isChaseZoom() && shotNow() === 'chase' ? preset : null);
+}
+
+/** Glide in close behind the board, and stay there at every speed. */
+function goClose() {
+  // The tour along the racing line looks away from the board.
+  if (introLineCameraFocus(rideIntroFrame)) endRideTour();
+  touchView.stop();
+  padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
+  if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: true });
+  if (!padChase) padChase = padChaseFromBlend();
+  padChase.preset = 'close';
+  viewGlide = 'close';
+}
+
+/**
+ * Two quick taps: glide back behind the board, to the camera that goes by speed.
+ * From there two more go in close, and the next two back again.
+ */
 function resetTouchChase() {
   if (camFlight) return;
+  if (presetAfter(padChase && viewGlide !== 'default' ? padChase.preset : 'default') === 'close') { goClose(); return; }
   shot.view = 'chase';
   touchView.stop();
   if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: false });
   if (isChaseZoom()) {
-    touchResetting = !!padChase;
+    viewGlide = padChase ? 'default' : null;
     return;
   }
   resetPadChase();
@@ -5251,22 +5284,24 @@ function resetTouchChase() {
 
 function stepTouchCamera(dt) {
   if (!(dt > 0)) return;
-  if (!touchView.fingers) { touchPinch = 0; touchPinchDone = false; }
+  if (!touchView.fingers && !mouseView.busy(performance.now())) { touchPinch = 0; touchPinchDone = false; }
   if (camFlight || atlas.open || boardSetup.open || shotNow() === 'buoy') {
     touchView.stop();
     return;
   }
   const move = touchView.step(dt);
-  if (move) touchResetting = false;
-  if (touchResetting) {
-    if (!padChase || !isChaseZoom()) { touchResetting = false; return; }
-    const to = padChaseFromBlend();
+  if (move) viewGlide = null;
+  if (viewGlide) {
+    if (!padChase || !isChaseZoom()) { viewGlide = null; return; }
+    const held = viewGlide === 'close' ? CHASE_CLOSE : viewGlide === 'pad' ? PAD_CHASE_DEFAULT : null;
+    const to = held || padChaseFromBlend();
     const a = 1 - Math.exp(-dt / TOUCH_RESET_S);
     padChase.orbit -= padChase.orbit * a;
+    padChase.sinkM = (padChase.sinkM || 0) * (1 - a);
     for (const key of ['behindM', 'heightM']) padChase[key] += (to[key] - padChase[key]) * a;
     if (Math.abs(padChase.orbit) < 0.004 && Math.abs(padChase.behindM - to.behindM) + Math.abs(padChase.heightM - to.heightM) < 0.05) {
-      padChase = null;
-      touchResetting = false;
+      padChase = held ? { ...held, orbit: 0, preset: padChase.preset } : null;
+      viewGlide = null;
     }
     return;
   }
@@ -5283,6 +5318,54 @@ function stepTouchCamera(dt) {
   if (touchPinch > 0) nudgeZoomStop(-1);
   else if (!nudgeZoomStop(1)) requestAtlas();
 }
+
+// A trackpad and a mouse move it too (mouseView.js), on the Mac and on an
+// iPad with a keyboard. None of it brings the menu back while riding.
+function rideTakesPointer(e) {
+  return !atlas.open && !boardSetup.open && e.target === canvas;
+}
+let mouseHeld = null;
+let glassTouches = 0;
+
+canvas.addEventListener('wheel', e => {
+  if (!rideTakesPointer(e)) return;
+  e.preventDefault();
+  const move = mouseView.wheel(e, performance.now());
+  touchView.push(move.x, move.y, move.zoom);
+}, { passive: false });
+canvas.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'mouse' || e.button !== 0 || !rideTakesPointer(e)) return;
+  mouseHeld = e.pointerId;
+  try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* already up */ }
+  touchView.update([mouseView.finger(e)], performance.now());
+});
+canvas.addEventListener('pointermove', e => {
+  if (e.pointerId !== mouseHeld) return;
+  if (!rideTakesPointer(e) || !(e.buttons & 1)) dropMouse();
+  else touchView.update([mouseView.finger(e)], performance.now());
+});
+canvas.addEventListener('pointerup', e => {
+  if (e.pointerId !== mouseHeld) return;
+  mouseHeld = null;
+  if (touchView.update([], performance.now())) resetTouchChase();
+});
+canvas.addEventListener('pointercancel', e => { if (e.pointerId === mouseHeld) dropMouse(); });
+
+/** Lets go without counting it as a click. */
+function dropMouse() {
+  mouseHeld = null;
+  touchView.update([], Infinity);
+}
+
+// Safari tells a trackpad pinch in its own events. Fingers on the glass send
+// them as well, and those are counted already.
+document.addEventListener('gesturestart', e => {
+  if (!glassTouches && rideTakesPointer(e)) mouseView.pinchStart(performance.now());
+});
+document.addEventListener('gesturechange', e => {
+  touchView.push(0, 0, mouseView.pinch(e.scale, performance.now()));
+});
+document.addEventListener('gestureend', () => mouseView.pinchEnd());
 
 // The pad pose as chase settings: the same pose at every speed. The look
 // tilt keeps the board PAD_BOARD_BELOW_DEG below the middle of the screen
@@ -5710,6 +5793,11 @@ const ZOOM_STOPS = [
   { id: 'km5', meters: 5000, title: 'Overview — 5 km' }
 ];
 const PITCH_TAU = 0.62;
+// A glide between the views (viewGlide) is eased already. The camera follows it
+// closely, or it comes near before it looks down and the board drops out of the
+// picture. `k` is how closely, 0 to 1, `ahead` where it aimed last.
+const GLIDE_TAU = 0.08;
+const glideAim = { k: 0, ahead: null };
 const BEARING_TAU = 0.4;
 const CHASE_CENTER_TAU = 0.55;
 let viewPitch = 0;
@@ -6084,7 +6172,8 @@ function updateFollowCamera(dt) {
   let tau = isOverviewZoom() ? OVERVIEW_CENTER_TAU : FOLLOW_TAU;
   const pose = surfPose(currentChasePose(!!focus));
   const chasing = isChaseZoom();
-  const pitchA = 1 - Math.exp(-dt / PITCH_TAU);
+  glideAim.k += ((viewGlide && chasing && !focus ? 1 : 0) - glideAim.k) * (1 - Math.exp(-dt / 0.12));
+  const pitchA = 1 - Math.exp(-dt / (PITCH_TAU * Math.pow(GLIDE_TAU / PITCH_TAU, glideAim.k)));
   const targetPitch = chasing ? pose.pitch : 0;
   const flatD = lensPx() / Math.max(s, 1e-4);
   const targetDist = chasing ? pose.distance : flatD;
@@ -6103,6 +6192,7 @@ function updateFollowCamera(dt) {
   // or the front it fades out, since the lean is no longer across the view.
   const tiltShare = chasing && !focus && pose.blend >= 1 ? Math.max(0, Math.cos(round)) : 0;
   stepHeadTilt(dt, tiltShare, replay ? replay.leanDeg : bankAngleDeg);
+  if (!chasing) glideAim.ahead = null;
   if (isChaseZoom()) {
     const dir = focus ? hd : chaseLookDir(pose, orbitHd);
     // Aim from the eased tilt and distance, not their targets, so the eye
@@ -6116,6 +6206,10 @@ function updateFollowCamera(dt) {
     const mid = focus ? { x: px, y: py } : boardMiddle(px, py, hd);
     const lx = mid.x + Math.cos(dir) * ahead;
     const ly = mid.y + Math.sin(dir) * ahead;
+    const nearer = glideAim.ahead == null || focus ? 0 : (glideAim.ahead - ahead) * glideAim.k * s;
+    followCam.tx += Math.cos(dir) * nearer;
+    followCam.ty += Math.sin(dir) * nearer;
+    glideAim.ahead = focus ? null : ahead;
     tx = w / 2 - lx * s;
     ty = h / 2 - ly * s;
     // The follow lag trails the camera behind the board. Swung round to the
@@ -7930,6 +8024,8 @@ function updateRide(dt) {
   // Replay watches the loaded lap. The rider's board stays where it is
   // so turning Replay off puts the camera back on it.
   if (ghostReplay && !lapActive) {
+    // The sea goes on under the parked board, which must not leap at the end.
+    waveRide.state.last = null;
     updateFollowCamera(dt);
     const replay = ghostReplaySample;
     const kmh = replay ? replay.speedKmh : 0;
@@ -8459,9 +8555,36 @@ function buoyMarkSpots(b) {
   return spots;
 }
 
+// The buoys of this frame, for the boards behind them (drawChaseBoards).
+let hullsShown = [];
+
+/** Keep what is drawn next on the water at a spot off the buoys that stand before it. */
+function clipBehindBuoys(x, y, reachM) {
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  const at = projectWorld(x, y);
+  const d = depthAt(cam, x, y, 0);
+  const reach = buoyReachM() * ppm;
+  if (!at || !(d > 1)) return;
+  for (const b of hullsShown) {
+    const bd = depthAt(cam, b.x, b.y, 0);
+    if (bd > d + reach || bd < reach) continue;
+    const p = projectWorld(b.x, b.y);
+    if (!p || Math.hypot(p.x - at.x, p.y - at.y) > cam.f * (2 * reach / bd + reachM * ppm / d)) continue;
+    const line = buoyOutline(cam, b, ppm);
+    if (!line.length) continue;
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    line.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+    ctx.closePath();
+    ctx.clip('evenodd');
+  }
+}
+
 /** `items` are `{ b, alpha }` turn buoys. */
 function drawChaseBuoyLayer(items) {
   const list = [];
+  hullsShown = [];
   for (const { b, alpha } of items) {
     if (b.turnIndex == null) continue;
     for (const p of buoyMarkSpots(b)) {
@@ -8469,6 +8592,8 @@ function drawChaseBuoyLayer(items) {
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
+  // One still fading in hides nothing yet.
+  if (chaseBuoysAvailable()) hullsShown = list.filter(b => b.alpha > 0.99);
   const half = dive.eye && Math.abs(dive.eye.depth) < LENS_M;
   if (half) {
     ctx.save();
@@ -9368,7 +9493,7 @@ function ownCraft(stance, x, y) {
 
 function drawCraft(...args) {
   const craft = layCraft(...args);
-  finishCraft(craft, drawChaseBoards(ctx, viewCamera(), [craft.pose], pixelsPerMeter()));
+  finishCraft(craft, drawChaseBoards(ctx, viewCamera(), [craft.pose], pixelsPerMeter(), hullsShown));
 }
 
 // `skin` is the colour's picture (boards.js), and the rider's own without. `mate` is
@@ -9381,7 +9506,8 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
   // The mast stands square to the water, so on a wave face the board leans
   // out from it. Behind the lip it shows faintly through the water.
   const wave = surfUnder(x, y);
-  const own = !ghost && craftPose.on && (!lapActive || waveRide.busy()) && !ghostReplaySample;
+  // In a timed lap too, or the board snaps to another pose at the line.
+  const own = !ghost && craftPose.on && !ghostReplaySample;
   const off = own ? wingOffWater(x, y) : 0;
   let waveRoll = 0;
   let through = 1;
@@ -9481,7 +9607,7 @@ function drawCast() {
       m.ghost.setup || STANDARD_SETUP, ghostSkin(m.ghost), m);
   });
   if (crafts.length) {
-    const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter());
+    const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter(), hullsShown);
     for (const c of crafts) finishCraft(c, mesh);
   }
   if (!(boardState.showLabel || photo) || wet) return;
@@ -9615,6 +9741,7 @@ function drawBoardShadow(x, y, worldHeading, liftM) {
   // No ctx.filter blur: Safari on iOS runs a canvas filter as an extra pass
   // over the whole canvas, every frame, for every lifted board. The radial
   // gradient already fades to nothing at the rim.
+  clipBehindBuoys(x, y, BOARD_LENGTH_M);
   ctx.translate(o.x, o.y);
   ctx.transform(s.x - o.x, s.y - o.y, n.x - o.x, n.y - o.y, 0, 0);
   const g = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
@@ -10184,12 +10311,10 @@ function gameLoop(timestamp) {
     ctx.save();
     if (!under) {
       drawTrackRacingLines(intro);
+      withDrawAlpha(intro.rider, drawWake);
       drawTrack(intro);
     }
-    withDrawAlpha(intro.rider, () => {
-      if (!under) drawWake();
-      drawBoards();
-    });
+    withDrawAlpha(intro.rider, drawBoards);
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -10204,12 +10329,14 @@ function gameLoop(timestamp) {
     if (!under) {
       drawIdealLine();
       drawTrackRacingLines();
+      perfMark('lines');
+      // It lies on the water, so the buoys stand before it.
+      drawWake();
+      perfMark('wake');
       drawTrack();
     }
     drawBuoysFromBelow();
     perfMark('lines');
-    if (!under) drawWake();
-    perfMark('wake');
     drawBoards();
     perfMark('boards');
     ctx.restore();
@@ -10548,15 +10675,15 @@ function wakeHud() {
 }
 
 window.addEventListener('pointermove', e => {
-  if (e.pointerType === 'touch') return;
+  if (e.pointerType === 'touch' || mouseHeld !== null) return;
   if (hudPointerX !== null && Math.abs(e.clientX - hudPointerX) + Math.abs(e.clientY - hudPointerY) < 3) return;
   hudPointerX = e.clientX;
   hudPointerY = e.clientY;
   wakeHud();
 }, { passive: true });
-window.addEventListener('wheel', wakeHud, { passive: true });
+window.addEventListener('wheel', e => { if (!rideTakesPointer(e)) wakeHud(); }, { passive: true });
 window.addEventListener('pointerdown', e => {
-  if (e.pointerType === 'touch' && e.target === canvas) return;
+  if ((e.pointerType === 'touch' || e.pointerType === 'mouse') && rideTakesPointer(e)) return;
   wakeHud();
 }, { capture: true, passive: true });
 
@@ -10972,6 +11099,7 @@ const touchControls = {
 
     // The thumb on the control rides. Every other finger moves the camera.
     applyRideTouches(touches) {
+        glassTouches = touches.length;
         const rail = touchDrive.rail;
         const steering = ridingByTouch() && !ghostReplay && !boardSetup.open;
         const others = touchDrive.update(
@@ -10983,6 +11111,7 @@ const touchControls = {
     },
 
     dropRideTouches() {
+        glassTouches = 0;
         touchDrive.update([], null);
         touchView.update([], performance.now());
         touchView.stop();

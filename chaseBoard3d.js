@@ -27,6 +27,7 @@
 
 import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
+import { buoyReachM, makeBuoyMask, placeBuoyMask } from './chaseBuoys3d.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
 import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
@@ -1590,11 +1591,45 @@ function undressWet() {
   if (bubbleFx) bubbleFx.points.visible = bubbleFx.veils.mesh.visible = false;
 }
 
+// Buoys between the eye and a board hide what is behind them. They are painted
+// before the boards, so each stands in the board's picture as well, unseen.
+const buoyMasks = [];
+
+/** The buoys of `list` that can hide something of this board, with how near they come. */
+export function buoysBefore(cam, box, pose, list, reach) {
+  const out = [];
+  const seaZ = cam.sea ? cam.sea(pose.x, pose.y) : 0;
+  for (const b of list) {
+    const c = cameraAt(cam, b.x, b.y);
+    const d = depthAt(c, b.x, b.y, 0);
+    if (d - reach > box.maxD || d < reach) continue;
+    const p = projectHeight(c, b.x, b.y, 0);
+    const r = cam.f * 2 * reach / Math.max(1, d - reach);
+    if (!p || p.x + r < box.x0 || p.x - r > box.x0 + box.bw || p.y + r < box.y0 || p.y - r > box.y0 + box.bh) continue;
+    out.push({ x: b.x, y: b.y, facing: b.facing, z: cam.sea ? cam.sea(b.x, b.y) - seaZ : 0, nearD: d - reach });
+  }
+  return out;
+}
+
+function placeMasks(list, ppm) {
+  while (buoyMasks.length < list.length) {
+    const mask = makeBuoyMask();
+    gl.scene.add(mask);
+    buoyMasks.push(mask);
+  }
+  buoyMasks.forEach((mask, i) => {
+    mask.visible = i < list.length;
+    if (mask.visible) placeBuoyMask(mask, list[i], ppm);
+  });
+}
+
 const TRAIL_SEEN_M = 160;
 function renderJob(cam, job, ppm) {
   const { renderer } = gl;
   const { box, pose, vw, vh } = job;
-  const near = box.minD > 2 && !pose.under ? box.minD * 0.85 : Math.max(0.5, 0.04 * ppm);
+  const nearest = Math.min(box.minD, ...job.hidden.map(b => b.nearD));
+  const near = nearest > 2 && !pose.under ? nearest * 0.85 : Math.max(0.5, 0.04 * ppm);
+  placeMasks(job.hidden, ppm);
   // Its trail runs on far behind the board, as far as one can see in there.
   const far = Math.max(near * 4, box.maxD * 1.15 + 4, pose.under ? TRAIL_SEEN_M * ppm : 0);
   setCamera(cam, box.x0, box.y0, box.bw, box.bh, near, far);
@@ -1655,10 +1690,11 @@ function renderJob(cam, job, ppm) {
  * the wings and which propeller (foilSetup.js), the standard ones without. `skin` is its
  * colour's picture, null for the model's own blue; without it the board has the rider's.
  * `cloud` is its own spray, for a board among many.
+ * `hides` are the buoys, { x, y, facing }: a board shows only where none is before it.
  * `under` { fog: [dark, light], bubbles(out), veils(out), trail } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.
  */
-export function drawChaseBoards(ctx, cam, list, ppm) {
+export function drawChaseBoards(ctx, cam, list, ppm, hides = []) {
   if (!setup() || !craft) {
     loadModel();
     return false;
@@ -1672,7 +1708,9 @@ export function drawChaseBoards(ctx, cam, list, ppm) {
     .filter(job => job.box);
   if (!jobs.length) return false;
 
+  const reach = buoyReachM() * ppm;
   for (const job of jobs) {
+    job.hidden = job.pose.under ? [] : buoysBefore(cam, job.box, job.pose, hides, reach);
     const area = job.box.bw * job.box.bh;
     // Under water all is soft, and the box is the whole screen: fewer pixels do.
     const ss = job.pose.under ? Math.min(1, Math.sqrt(WET_PIXELS / area)) : area < 50000 ? 2 : 1;
@@ -1738,6 +1776,7 @@ function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
   for (const job of jobs) renderJob(job.cam, job, ppm);
+  placeMasks([], ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;
   craft.reflect.visible = false;

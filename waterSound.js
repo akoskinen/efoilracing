@@ -581,14 +581,19 @@ if (typeof window !== 'undefined') {
 // A zero-gain output lets us test real, unmuted playback without an audible
 // burst. Reuse this node for the ride, including on devices with fixed volume.
 const outputs = new WeakMap();
+const levels = new WeakMap();
+const silenced = new WeakSet();
 export function setStreamLevel(audio, level) {
   let gain = outputs.get(audio);
+  levels.set(audio, level);
+  if (silenced.has(audio)) level = 0;
   if (!gain && ac?.createMediaElementSource) {
     gain = ac.createGain();
     gain.gain.value = level;
     ac.createMediaElementSource(audio).connect(gain).connect(ac.destination);
     // The sim may have run muted before the context existed.
     audio.volume = 1;
+    audio.muted = false;
     outputs.set(audio, gain);
   }
   if (gain) {
@@ -596,6 +601,17 @@ export function setStreamLevel(audio, level) {
   } else {
     audio.volume = Math.min(1, level);
   }
+}
+
+/**
+ * Silence a player while it runs on. Safari still sends a muted player through the
+ * mixer at full level, so there it has to be the mixer's own level (Antti, 29 December 2026).
+ */
+export function setStreamMuted(audio, on) {
+  if (on) silenced.add(audio);
+  else silenced.delete(audio);
+  if (outputs.has(audio)) setStreamLevel(audio, levels.get(audio) ?? 1);
+  else audio.muted = !!on;
 }
 
 const silent = { bed: 0, wash: 0, rail: 0, spray: 0, wind: 0, music: 0, calls: null, hush: true };

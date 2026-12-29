@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links` and `cursor/app-sign-in`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera` and `cursor/menton-film`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -69,7 +69,7 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - Right stick sideways orbits the chase camera round the board. Pushing up lowers the camera and pulling down raises it, like a third-person game (Antti's choice). Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
 - Every pad camera move eases in and out (`PAD_EASE_S`). Antti wants smooth camera runs he can film for Instagram, so keep the moves granular and eased.
 - The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
-- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
+- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop. Clicked again from there it goes in close, see "the camera by trackpad and mouse".
 - R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the board setup, L1 and R1 change the part and the D-pad the choice.
 
 ## Just landed: globe gestures (waiting for Antti's check on iPad and iPhone)
@@ -233,7 +233,7 @@ Branch `cursor/wave-physics`, on top of `cursor/breaking-waves`. Details are in 
 - `waveRide.js` holds the ride on a wave. The board follows the wave's real section, up the wall, past vertical and along the ceiling, held on by its speed. It is no longer placed on one height per spot, so do not go back to `surfAt` for the rider's height or tilt on a wave.
 - When the wing can't pull hard enough to stay in, the board flies: head-on over the crest, off the end of the ceiling, or over the falls. Landing too hard, crooked or tilted is a wipeout, and so is the tube shutting on the rider. The board tumbles, floats, rights itself after about 3 s and starts from a standstill.
 - A pumped jump works on any water: three squeezes of the trigger in rhythm, then a fourth pulled to the end, above 18 km/h and nearly upright (`createPump`).
-- **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash.
+- **All of it is off while a lap is timed.** This replaces Antti's earlier rule that hitting a buoy is the only crash. The board still has to follow the water then (`follow` in `waveRide.js`): it used to stop, and the first frame after the finish took a whole lap's change in the swell for one steep wave and threw the board up (Antti, 29 December 2026).
 - Speed runs on smoothly through a wave, a jump and a landing (Antti, 23 December 2026). The meter shows the speed over the ground (`rideKmh`).
 - Spray on a wave is thrown from the leaning, moving water (`sprayOnWave` in `engine.js`, `wave` in `chaseSpray.js`), never over a level plane, or it flies off sideways.
 - The camera turns its eye to keep the board in the picture (`stepGaze` in `engine.js`). It is no longer pushed out of the wall: it may go into the water, see "soft white water and the view from under water".
@@ -438,6 +438,24 @@ Branch `cursor/app-sign-in`, 29 December 2026. Details are in the roadmap under 
 - The rider's key stays in the browser and goes only to the app's server. Never log it, and never send it anywhere else.
 - "eFoil Racing board" on the leaderboard is the app's own board. Never store it, and never copy it to ours.
 - Tests never post to the real server: they use a stand-in.
+
+## Just landed: the camera by trackpad and mouse, and a close view (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under "Trackpad and mouse camera, and the close view".
+
+- On a computer two fingers on the trackpad swipe round the board and a pinch zooms, as on a touch screen. A mouse drags, and its wheel zooms. `mouseView.js` feeds the same camera as the fingers (`touchView.js`), so change how it moves there, not twice.
+- A double tap, a double click or a right-stick click goes to the usual view, and the next one in close behind the board, all of it still in the picture (`viewPreset.js`). Moving the camera by hand starts over at the usual view.
+- A buoy hides the board behind it. The boards are painted after the buoys, so the buoys stand unseen in each board's picture as well (`buoysBefore` in `chaseBoard3d.js`). Anything new that lies on the water is drawn before the buoys.
+- **M** silences music and commentary in Safari too. Safari plays a muted player at full level through the mixer, so use `setStreamMuted` in `waterSound.js`, never `.muted`.
+
+## Just landed: Menton's old town from a drone film, and real trees (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/menton-film`, on top of `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under "Milestone: Menton from the film".
+
+- The seafront with the arches, the basilica and the terraces to the north are 3D models from a free film on Wikimedia Commons, fitted to the laser scan (`townFront.js`, `tools/rock/README.md`). Never edit `-front.bin` by hand. Keep the film's credit in `updateGeoAttribution`: the licence asks for it.
+- Antti checked the film's licence on 29 December 2026: it is good.
+- The painted houses and trees are left out where the film stands (`frontCover`).
+- 6,139 trees stand where the laser scan sees them (`townTrees.js`, `node tools/bakeTrees.mjs <venue id> <cache folder>`).
 
 ## Next: commentary
 
