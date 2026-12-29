@@ -10,6 +10,8 @@ import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commen
 import { createReplayTalk, freshApex, lapLines, startLine, stepApex, throttleShare, turnLine } from './replayTalk.js';
 import { readReplayLink, replayLink, SIM_ADDRESS, withoutReplay } from './replayLink.js';
 import { cardSize, createShareReplay } from './shareReplay.js';
+import { createSignIn } from './signIn.js';
+import { fetchMe, keptKey, sendLap, sendWaiting } from './simBoard.js';
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
@@ -5024,8 +5026,12 @@ function pollPadButtons(dt, list) {
   const confirm = atlasEls.confirm.classList.contains('open');
   const blocked = document.hidden || soundDialog.open || atlasPublishOpen() || camFlight;
   const action = triangle(now.triangle,
-    connected && !blocked && !confirm && !atlas.open && !pro && !shareReplay.open, performance.now());
+    connected && !blocked && !confirm && !atlas.open && !pro && !shareReplay.open && !signIn.open, performance.now());
   if (blocked) return;
+  if (signIn.open) {
+    if (rose('circle')) signIn.set(false);
+    return;
+  }
   if (shareReplay.open) {
     if (rose('circle')) shareReplay.set(false);
     return;
@@ -5146,7 +5152,7 @@ function padChaseFromBlend() {
 function stepPadCamera(dt, list) {
   if (!(dt > 0)) return;
   const idle = camFlight || document.hidden || soundDialog.open ||
-    atlasEls.confirm.classList.contains('open') || boardSetup.open || shareReplay.open;
+    atlasEls.confirm.classList.contains('open') || boardSetup.open || shareReplay.open || signIn.open;
   if (idle || atlas.open) {
     padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
   }
@@ -7523,9 +7529,16 @@ function completeLap() {
         // Update ghost stats display
         updateGhostStats();
 
+        // Signed in with the app, the lap goes to its Simulator board, whether or not
+        // it is saved here (simBoard.js).
+        const posting = keptKey() ? sendLap(currentTrack, {
+            time: currentLapTime, frames: recordedGhost, board: SIM_BOARD, setup: newGhostData.setup
+        }) : null;
+
         // After recording ghost data, show input form if it's a good time
         setTimeout(() => {
             highScoreManager.showInputForm(currentLapTime, recordedGhost, {
+              posting,
               kind: 'sim',
               brand: SIM_BRAND,
               board: SIM_BOARD,
@@ -7565,7 +7578,7 @@ document.addEventListener('keydown', function(e) {
   // Cmd and Ctrl shortcuts belong to the browser (and the edit chords): Cmd-C
   // must not open the board rack, Cmd-F must not go full screen.
   if (e.ctrlKey || e.metaKey) return;
-  if (handleSetupKey(e) || handleShareKey(e)) return;
+  if (handleSignInKey(e) || handleSetupKey(e) || handleShareKey(e)) return;
 
   if (atlasEls.confirm.classList.contains('open')) {
     if (e.key === 'Escape') keepRacingFromAtlasConfirm();
@@ -10046,8 +10059,9 @@ function gameLoop(timestamp) {
     syncTouchControls();
     if (atlas.open) {
       AudioManager.step(dt, false);
-      const mapDrawn = boardSetup.covers || drawAtlas();
+      const mapDrawn = boardSetup.covers || signIn.covers || drawAtlas();
       if (boardSetup.open) showBoardSetup(dt, pads);
+      if (signIn.open) signIn.cover(pictureLayers());
       if (highScoreManager.wantsPicture) highScoreManager.cover(pictureLayers());
       if (firstRide) stepFirstRide(mapDrawn);
       requestAnimationFrame(gameLoop);
@@ -10091,7 +10105,7 @@ function gameLoop(timestamp) {
   syncSwellPanel();
   stepWaveNow();
   perfMark('sim');
-  if (boardSetup.covers || (shareReplay.covers && !photo)) {
+  if (boardSetup.covers || signIn.covers || (shareReplay.covers && !photo)) {
     if (boardSetup.open) showBoardSetup(dt, pads);
     requestAnimationFrame(gameLoop);
     return;
@@ -10212,6 +10226,7 @@ function gameLoop(timestamp) {
   if (boardSetup.open) showBoardSetup(dt, pads);
   if (highScoreManager.wantsPicture) highScoreManager.cover(pictureLayers());
   if (shareReplay.open) stepPhoto();
+  if (signIn.open) signIn.cover(pictureLayers());
 
   requestAnimationFrame(gameLoop);
 }
@@ -10573,7 +10588,7 @@ if (ON_PHONE) {
 
 function hudIsBusy() {
   const body = document.body;
-  return shareReplay.open || gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
+  return shareReplay.open || signIn.open || gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
     !!camFlight || boardSetup.open || chromeMenuOpen() ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') || !!replayMenu ||
     document.getElementById('cameraPanel')?.hidden === false ||
@@ -11401,9 +11416,66 @@ export function resumeGame() {
     lastTimestamp = performance.now();  // Prevent time jump
 }
 
-const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay,
+const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay, signIn: signInForLap,
   replayBlocked: () => (lapActive ? 'Finish the lap first.' : atlas.open || camFlight ? 'Fly back to the course first.' : '')
 });
+
+// --- Signing in with the eFoil Racing app (signIn.js) ---
+let signInPausedRide = false;
+let onceSigned = null;   // what waits for the rider to be signed in
+
+function showSigned(rider) {
+  setTextIfChanged(document.getElementById('signInBtn'), rider || 'Sign in');
+}
+
+function openSignIn() {
+  if (camFlight || atlas.anim || startHold || boardSetup.open || shareReplay.open) return;
+  signIn.set(true);
+}
+
+/** From the save dialog of a lap that wasn't let in: sign in, then send it. */
+function signInForLap(done) {
+  onceSigned = done;
+  signIn.set(true);
+}
+
+function handleSignInKey(e) {
+  if (!signIn.open) return false;
+  if (e.key === 'Tab' || ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('#signIn :is(button, a)'))) return true;
+  if (e.key === 'Escape' && !e.repeat) signIn.set(false);
+  e.preventDefault();
+  return true;
+}
+
+const signIn = createSignIn({
+  root: document.getElementById('signIn'),
+  bindTap: bindChromeTap,
+  phone: ON_PHONE,
+  touch: fingerPointer.matches,
+  // The ride waits, a timed lap and its clock too.
+  onOpen() {
+    for (const key of Object.keys(keys)) keys[key] = false;
+    signInPausedRide = !atlas.open && !rideSimPaused && !gamePaused;
+    if (signInPausedRide) pauseRideSim();
+  },
+  onClose() {
+    if (signInPausedRide) resumeRideSim({ music: true });
+    signInPausedRide = false;
+    onceSigned = null;
+  },
+  onSigned(rider) {
+    showSigned(rider);
+    if (!rider || !onceSigned) return;
+    onceSigned(sendWaiting());
+    signIn.set(false);
+  }
+});
+bindChromeTap(document.getElementById('signInBtn'), openSignIn);
+// Next to the leaderboard in the phone's menu, where the links stand in pairs.
+if (ON_PHONE) document.getElementById('boardRow').append(document.getElementById('signInBtn'));
+showSigned(keptKey()?.rider);
+// Signed out from the app since the last visit? It can wait until the ride is on.
+if (keptKey()) setTimeout(() => fetchMe().then(me => showSigned(me?.rider), () => {}), 4000);
 
 // --- The board setup (boardSetup.js) ---
 function pickBoard(id) {

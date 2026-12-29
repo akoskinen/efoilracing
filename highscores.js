@@ -10,6 +10,7 @@ import {
   packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel, isSharedCourse
 } from './trackSchema.js';
 import { fetchRealLaps, fetchRealLap } from './realLaps.js';
+import { fetchSimBoard, fetchSimLap, keptKey, setupText } from './simBoard.js';
 import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
@@ -126,7 +127,9 @@ const REAL_STATS = 10;
 const KIND_CHOICES = [
   ['all', 'All'],
   ['real', 'On water'],
-  ['sim', 'Simulator']
+  ['sim', 'Simulator'],
+  // The app's own board of simulator laps, on its official courses only.
+  ['app', 'eFoil Racing board']
 ];
 // Leaderboard columns. `num` columns are right-aligned. `first` is the
 // direction a column sorts in on its first tap: fastest or shortest first.
@@ -212,7 +215,8 @@ export class HighScoreManager {
    * `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could.
    * `replayBlocked()` says why nothing can be replayed now, and `startReplay(ghosts)` does it.
    */
-  constructor({ mySetup, trySetup, replayBlocked, startReplay } = {}) {
+  constructor({ mySetup, trySetup, replayBlocked, startReplay, signIn } = {}) {
+    this.signIn = signIn;
     this.replayBlocked = replayBlocked;
     this.startReplay = startReplay;
     // Picking laps to replay together: id → lap, kept as the filters change.
@@ -424,6 +428,7 @@ export class HighScoreManager {
         color: #b9cad5;
       }
       .lb-seg { display: flex; flex-wrap: wrap; gap: 0 20px; }
+      .lb-choice[hidden], .lb-filter[hidden] { display: none; }
       .lb-choice {
         min-width: 32px;
         min-height: 44px;
@@ -601,6 +606,9 @@ export class HighScoreManager {
       }
       .lb-try:hover { color: #fff; }
       .lb-worn { flex: none; padding: 0 8px; font-size: 13px; color: rgba(255,255,255,0.42); }
+      .highscore-input .lap-posting { margin: -4px 0 16px; font-size: 14px; line-height: 1.4; color: #7fd4ff; }
+      .highscore-input .lap-posting[hidden] { display: none; }
+      .highscore-input .lap-posting button { display: block; min-height: 44px; margin: 4px auto 0; }
       .highscore-input .lap-setup { margin: -6px 0 14px; font-size: 14px; color: rgba(255,255,255,0.7); }
       .lb-race {
         min-height: 44px;
@@ -723,6 +731,7 @@ export class HighScoreManager {
         <h2>Save this lap</h2>
         <p class="lap-time"></p>
         <p class="lap-setup" hidden></p>
+        <p class="lap-posting" role="status" hidden></p>
         <input type="text" id="nickname-input" maxlength="24" placeholder="Name" autocomplete="name">
         <label class="lb-field-label" for="country-input">Representing</label>
         <select id="country-input"></select>
@@ -883,7 +892,7 @@ export class HighScoreManager {
         if (!lap || !lap.setup) return;
         if (this.trySetup(lap.setup) === false) showNote('Finish the lap to change wings.', 3000);
       } else if (btn.classList.contains('lb-edit-all')) {
-        this.selected = new Set(this.visibleLaps().filter(lap => !lap.realRef).map(lap => lap.id));
+        this.selected = new Set(this.visibleLaps().filter(lap => !lap.realRef && !lap.simRef).map(lap => lap.id));
         this.render();
       } else if (btn.classList.contains('lb-edit-delete')) {
         this.deleteSelected();
@@ -972,7 +981,7 @@ export class HighScoreManager {
 
   toggleSelected(id) {
     // The app's laps are not ours to delete.
-    if (!id || this.realLaps.some(lap => lap.id === id)) return;
+    if (!id || this.filters.kind === 'app' || this.realLaps.some(lap => lap.id === id)) return;
     if (this.selected.has(id)) this.selected.delete(id);
     else this.selected.add(id);
     this.render();
@@ -1309,7 +1318,8 @@ export class HighScoreManager {
       this.overlay.querySelector('.lap-time').textContent = formatLap(lapTime);
       const worn = this.overlay.querySelector('.lap-setup');
       worn.hidden = !meta.setup;
-      if (meta.setup) worn.textContent = setupLine(meta.setup);
+      if (meta.setup) worn.textContent = setupText(meta.setup);
+      this.followPosting(meta.posting);
       const picker = this.overlay.querySelector('#country-input');
       if (picker) {
         const chosen = savedCountry();
@@ -1340,6 +1350,30 @@ export class HighScoreManager {
     }, 2000);
   }
 
+  /**
+   * The lap is on its way to the app's Simulator board: `posting` resolves to what came of
+   * it (sendLap in simBoard.js), or to null when it isn't going there.
+   */
+  followPosting(posting) {
+    const line = this.overlay.querySelector('.lap-posting');
+    if (!line || !posting) return;
+    const lap = this.pendingScore;
+    const here = () => line.isConnected && this.pendingScore === lap;
+    line.textContent = 'Sending it to the eFoil Racing board\u2026';
+    line.hidden = false;
+    posting.then(result => {
+      if (!here()) return;
+      line.hidden = !result;
+      line.textContent = result ? result.text : '';
+      if (!result?.signIn || !this.signIn) return;
+      const go = el('button', '', 'Sign in');
+      go.type = 'button';
+      // Signed in again, the lap is sent, and the line tells how that went.
+      go.addEventListener('click', () => this.signIn(sent => { if (here()) this.followPosting(sent); }));
+      line.append(go);
+    });
+  }
+
   // On a pad, cross saves the lap under the name in the box (the last one
   // used) and circle cancels, so the rider keeps both hands on the pad. The
   // game loop is paused under the dialog, so the dialog reads the pad itself.
@@ -1356,8 +1390,9 @@ export class HighScoreManager {
       const hint = form.querySelector('.lb-pad-hint');
       if (hint) hint.hidden = !padConnected();
       const now = padFaceButtons();
-      const crossRose = now.cross && !held.cross;
-      const circleRose = now.circle && !held.circle;
+      const signing = document.body.classList.contains('sign-in-open');
+      const crossRose = now.cross && !held.cross && !signing;
+      const circleRose = now.circle && !held.circle && !signing;
       held = now;
       if (crossRose && typeof window._tempSaveScore === 'function') {
         this.padWatch = 0;
@@ -1409,6 +1444,7 @@ export class HighScoreManager {
     this.remoteLaps = [];
     this.cloudLoaded = false;
     this.realLaps = [];
+    this.appLaps = null;
     this.cloudBrands = [];
     this.cloudNote = '';
     this.realNote = '';
@@ -1434,6 +1470,7 @@ export class HighScoreManager {
     this.openTimer = setTimeout(() => this.reveal(), 400);
     this.loadCloud();
     this.loadRealLaps();
+    this.loadAppBoard();
   }
 
   /** The game's frame, just drawn, as the backdrop. Called by the game loop. */
@@ -1491,10 +1528,25 @@ export class HighScoreManager {
     this.render();
   }
 
+  // The app's Simulator board. Kept only while the board is open, like the real laps.
+  async loadAppBoard() {
+    const track = (window.trackConfigs || {})[this.trackKey];
+    const { board, trackKey } = this;
+    if (!track) return;
+    const laps = await fetchSimBoard(track).catch(() => null);
+    if (this.trackKey !== trackKey || !this.overlay.contains(board)) return;
+    this.appLaps = laps;
+    if (!laps && this.filters.kind === 'app') {
+      this.filters.kind = 'all';
+      this.loadCloud();
+    }
+    this.render();
+  }
+
   async loadCloud() {
     if (!cloudBase() || !this.trackKey) return;
     const seq = ++this.loadSeq;
-    const filters = { ...this.filters };
+    const filters = { ...this.filters, kind: this.filters.kind === 'app' ? 'sim' : this.filters.kind };
     try {
       const results = await Promise.all(this.courseKeys.filter(isShared).map(key =>
         fetchLaps(key, filters).then(data => ({ key, data }))
@@ -1515,6 +1567,9 @@ export class HighScoreManager {
   }
 
   visibleLaps() {
+    if (this.filters.kind === 'app') {
+      return (this.appLaps || []).filter(lap => lapMatches(lap, { period: this.filters.period })).sort((a, b) => a.time - b.time);
+    }
     const byId = new Map();
     for (const lap of [...this.remoteLaps, ...this.localLaps, ...this.realLaps]) {
       if (!lapMatches(lap, this.filters)) continue;
@@ -1527,10 +1582,13 @@ export class HighScoreManager {
   render() {
     for (const btn of this.board.querySelectorAll('.lb-choice')) {
       if (btn.dataset.filter === 'brand') continue;
+      if (btn.dataset.value === 'app') btn.hidden = !this.appLaps && this.filters.kind !== 'app';
       btn.setAttribute('aria-pressed', String(btn.dataset.value === this.filters[btn.dataset.filter]));
     }
     const brands = this.board.querySelector('.lb-brands');
     brands.innerHTML = '';
+    // Everyone rides the sim's own board there.
+    brands.parentElement.hidden = this.filters.kind === 'app';
     for (const value of ['all', ...this.brands]) {
       const btn = el('button', 'lb-choice', value === 'all' ? 'All' : value);
       btn.type = 'button';
@@ -1540,7 +1598,9 @@ export class HighScoreManager {
       brands.append(btn);
     }
     const status = this.board.querySelector('.lb-status');
-    status.textContent = [this.cloudNote, this.realNote].filter(Boolean).join(' ');
+    status.textContent = this.filters.kind === 'app'
+      ? 'The Simulator board in the eFoil Racing app: every rider\u2019s fastest simulator lap.' + (keptKey() ? '' : ' Sign in to be on it.')
+      : [this.cloudNote, this.realNote].filter(Boolean).join(' ');
     const count = this.board.querySelector('.lb-edit-count');
     const remove = this.board.querySelector('.lb-edit-delete');
     const bar = this.board.querySelector('.lb-edit');
@@ -1556,7 +1616,7 @@ export class HighScoreManager {
       const li = el('li', 'lb-empty');
       li.textContent = this.filters.kind === 'real'
         ? 'No on-water laps in this period yet.'
-        : this.filters.kind === 'sim'
+        : this.filters.kind !== 'all'
           ? 'No simulator laps in this period yet.'
           : 'No laps in this period yet.';
       rows.append(li);
@@ -1601,7 +1661,7 @@ export class HighScoreManager {
 
       const gear = el('div', 'lb-gear');
       // A rider in the app may not have said which board it was.
-      if (lap.brand) gear.append(el('span', 'lb-brand', lap.brand), el('span', 'lb-board', lap.board));
+      if (lap.brand || lap.board) gear.append(el('span', 'lb-brand', lap.brand || lap.board), el('span', 'lb-board', lap.brand ? lap.board : ''));
       else gear.append(el('span', 'lb-none', '—'));
       li.append(gear);
 
@@ -1617,7 +1677,7 @@ export class HighScoreManager {
           go.type = 'button';
           go.dataset.id = lap.id;
           go.title = 'Put this setup on your board';
-          go.setAttribute('aria-label', `Try ${lap.nickname}’s setup: ${setupLine(lap.setup)}`);
+          go.setAttribute('aria-label', `Try ${lap.nickname}’s setup: ${setupText(lap.setup)}`);
           setup.append(go);
         }
       } else {
@@ -1675,6 +1735,9 @@ export class HighScoreManager {
     let onBoard = !!lap.onBoard;
     if (lap.realRef) {
       lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[trackKey]);
+      if (!lap) throw new Error('no such course');
+    } else if (lap.simRef) {
+      lap = await fetchSimLap(lap.simRef, (window.trackConfigs || {})[trackKey]);
       if (!lap) throw new Error('no such course');
     } else if (!(lap.ghostData && lap.ghostData.length > 1) && cloudBase()) {
       const full = await fetchLap(lap.id);
@@ -1760,7 +1823,7 @@ export class HighScoreManager {
     return {
       trackKey,
       // Its place on the leaderboard, for a shared replay (replayLink.js).
-      lapId: lap.realRef ? `app:${lap.realRef}` : lap.id || null,
+      lapId: lap.realRef ? `app:${lap.realRef}` : lap.simRef ? null : lap.id || null,
       distance: lap.distance,
       time: lap.time,
       frames,
@@ -1772,7 +1835,7 @@ export class HighScoreManager {
       // A real lap says so: "on water · 11 Apr".
       sourceNote: (lap.realRef
         ? ['on water', formatWhen(lap.date)]
-        : [rank > 0 ? `#${rank}` : '', placeOf(lap.trackKey)]).filter(Boolean).join(' · ')
+        : [rank > 0 ? `#${rank}` : '', lap.simRef ? 'eFoil Racing board' : placeOf(lap.trackKey)]).filter(Boolean).join(' · ')
     };
   }
 
@@ -1842,7 +1905,6 @@ export class HighScoreManager {
   }
 }
 
-const setupLine = setup => `${setupNames(setup).join(' · ')} propeller`;
 
 function retainLaps(scores) {
   const laps = scores.map(normalizeLap).filter(Boolean);

@@ -323,7 +323,7 @@ Branch `cursor/real-laps`, 24 December 2026. First step of joining the sim with 
 - On the Official Speedtrack courses the leaderboard lists the app's real laps as "On water", and **Race** puts one on the water as the pink ghost. `realLaps.js` fetches them.
 - **Never store these laps or copy them to our own board** (`cloud.js`). They are asked for again each time the board opens or one is raced. Show the rider's name exactly as given.
 - The GPS is cleaned as a lap loads (`ghostFromFrames`): a clock that slips back, and strays from a second track.
-- The sim's own address is **sim.efoil.racing** (Antti, 24 December 2026). Sign-in and challenges come next; Piet has to allow the new address on the server first.
+- The sim's own address is **sim.efoil.racing** (Antti, 24 December 2026). Sign-in is built, see below; challenges come next.
 
 ## Just landed: soft white water and the view from under water (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
@@ -429,6 +429,15 @@ Branch `cursor/track-designer`, 28 December 2026. Details are in the roadmap und
 - **Since 28 December 2026 the shared list on the board is what everyone gets.** `efoil-tracks-2026.json` is only the fallback for when the board can't be reached, so editing it changes nothing for riders. An update keeps the track's id, since its laps are stored under it.
 - Anyone else can **Send for approval…**: a file that Antti opens with Import and adds.
 - Laps on a rider's own tracks, drafts and share links stay on the device (`isSharedCourse` in `trackSchema.js`), kept by layout.
+
+## Just landed: signing in with the app (waiting for a test with Piet)
+
+Branch `cursor/app-sign-in`, 29 December 2026. Details are in the roadmap under "Milestone: signing in, and the app's Simulator board".
+
+- **Sign in** is a link top right. Signed in, every clean lap on the Speedtrack and Marti's Track goes to the app's Simulator board, and the save dialog says how it went. `simBoard.js` and `signIn.js`.
+- The rider's key stays in the browser and goes only to the app's server. Never log it, and never send it anywhere else.
+- "eFoil Racing board" on the leaderboard is the app's own board. Never store it, and never copy it to ours.
+- Tests never post to the real server: they use a stand-in.
 
 ## Next: commentary
 
