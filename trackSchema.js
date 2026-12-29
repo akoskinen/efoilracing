@@ -967,17 +967,45 @@ export function setGlobalTrackLibrary(parsed) {
   return globalTrackList;
 }
 
-// The cloud library wins when the board has one. Past this the bundled file
-// is used, so a slow board never keeps the World Map empty.
-const CLOUD_LIBRARY_WAIT_MS = 5000;
+// The board's list wins. A slow board never keeps the World Map empty: past the first of
+// these the bundled file is fetched as well, past the second it is used if it is there.
+const BACKUP_ASK_MS = 3000;
+const BACKUP_USE_MS = 5000;
 
-function cloudLibrary() {
-  return Promise.race([
-    fetchTrackLibrary(),
-    new Promise(resolve => setTimeout(() => resolve(null), CLOUD_LIBRARY_WAIT_MS))
-  ]).catch(err => {
-    console.warn('Cloud track library unavailable, using the bundled file', err);
-    return null;
+/**
+ * The board's list, or the bundled one when the board fails, has none, or is slower.
+ * Neither is given up while the other may still come. Resolves to { source, library }.
+ */
+export function pickLibrary(board, askBackup, { askMs = BACKUP_ASK_MS, useMs = BACKUP_USE_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    let backup = null;
+    let asked = false;
+    let boardOut = false;
+    let backupError = null;
+    let late = false;
+    const timers = [setTimeout(ask, askMs), setTimeout(() => { late = true; settle(); }, useMs)];
+    const done = (fn, value) => {
+      timers.forEach(clearTimeout);
+      fn(value);
+    };
+    function settle() {
+      if (backup && (late || boardOut)) done(resolve, { source: 'bundled', library: backup });
+      else if (backupError && boardOut) done(reject, backupError);
+    }
+    function ask() {
+      if (asked) return;
+      asked = true;
+      askBackup().then(lib => { backup = lib; }, err => { backupError = err; }).then(settle);
+    }
+    board.catch(err => {
+      console.warn('Cloud track library unavailable, using the bundled file', err);
+      return null;
+    }).then(lib => {
+      if (lib && lib.tracks.length) return done(resolve, { source: 'cloud', library: lib });
+      boardOut = true;
+      ask();
+      settle();
+    });
   });
 }
 
@@ -1004,18 +1032,13 @@ function surfSpots() {
  */
 export function loadGlobalTrackLibrary() {
   if (globalTrackLoad) return globalTrackLoad;
-  globalTrackLoad = cloudLibrary()
-    .then(lib => {
-      if (lib && lib.tracks.length) {
-        globalTrackSource = 'cloud';
-        return lib;
-      }
-      globalTrackSource = 'bundled';
-      return bundledLibrary();
-    })
-    .then(async parsed => {
-      surfSpotList = await surfSpots();
-      return setGlobalTrackLibrary(parsed);
+  // Asked for together: one after the other, each waits out a slow line again.
+  const spots = surfSpots();
+  globalTrackLoad = pickLibrary(fetchTrackLibrary(), bundledLibrary)
+    .then(async ({ source, library }) => {
+      surfSpotList = await spots;
+      globalTrackSource = source;
+      return setGlobalTrackLibrary(library);
     })
     .catch(err => {
       console.error('Global tracks did not load', err);
