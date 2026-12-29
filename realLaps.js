@@ -24,7 +24,7 @@ const BUOY_TOL_M = 1;
 const LINE_TOL_M = 2;
 const LAYOUTS_KEEP_MS = 5 * 60 * 1000;
 
-async function ask(path) {
+export async function askApp(path) {
   const res = await fetch(REAL_LAPS_URL + path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
   if (!res.ok) {
     const err = new Error('real laps ' + res.status);
@@ -113,14 +113,32 @@ export function matchLayout(layout, track) {
 let layouts = null;
 let layoutsAt = 0;
 
-async function findLayout(track) {
+/** The turn and shift of matchLayout() the other way: the course's metres to the layout's. */
+export function backwards(place) {
+  const o = place({ x: 0, y: 0 });
+  const e = place({ x: 1, y: 0 });
+  const cos = e.x - o.x;
+  const sin = e.y - o.y;
+  return p => ({
+    x: (p.x - o.x) * cos + (p.y - o.y) * sin,
+    y: (p.y - o.y) * cos - (p.x - o.x) * sin
+  });
+}
+
+/**
+ * The app's layout this course is a copy of, or null: { code, version, simBoard, place,
+ * placeBack }. `simBoard` says whether the app has a Simulator board for it now.
+ */
+export async function findLayout(track) {
   if (!layouts || Date.now() - layoutsAt > LAYOUTS_KEEP_MS) {
-    layouts = await ask('/layouts');
+    layouts = await askApp('/layouts');
     layoutsAt = Date.now();
   }
   for (const layout of layouts || []) {
     const place = matchLayout(layout, track);
-    if (place) return { code: layout.code, place };
+    if (place) {
+      return { code: layout.code, version: layout.version, simBoard: layout.sim_board !== false, place, placeBack: backwards(place) };
+    }
   }
   return null;
 }
@@ -153,7 +171,7 @@ export function realLapRow(raw) {
 export async function fetchRealLaps(track) {
   const match = await findLayout(track);
   if (!match) return [];
-  const laps = await ask(`/layouts/${encodeURIComponent(match.code)}/laps`);
+  const laps = await askApp(`/layouts/${encodeURIComponent(match.code)}/laps`);
   return (laps || []).map(realLapRow).filter(Boolean);
 }
 
@@ -161,7 +179,7 @@ export async function fetchRealLaps(track) {
 export async function fetchRealLap(ref, track) {
   const match = await findLayout(track);
   if (!match) return null;
-  const raw = await ask(`/laps/${encodeURIComponent(ref)}`);
+  const raw = await askApp(`/laps/${encodeURIComponent(ref)}`);
   const lap = realLapRow(raw);
   if (!lap) return null;
   const ghost = ghostFromFrames(raw.frames, lap.time, match.place);
@@ -281,6 +299,19 @@ export function ghostFromFrames(frames, lapTime, place = p => p) {
     fixes = fixes.filter((f, i) => i === 0 || f.t - fixes[i - 1].t > 1e-3);
   }
 
+  return ghostAlong(fixes, place);
+}
+
+/** The frames of a lap ridden in the sim: nothing in them needs cleaning. */
+export function plainGhost(frames, lapTime, place = p => p) {
+  const fixes = (frames || [])
+    .filter(f => Array.isArray(f) && [0, 1, 2].every(i => Number.isFinite(f[i])))
+    .map(f => ({ t: Math.min(lapTime, Math.max(0, f[0])), x: f[1], y: f[2], kmh: Math.max(0, Number(f[4]) || 0) }))
+    .filter((f, i, all) => i === 0 || f.t > all[i - 1].t);
+  return fixes.length < 2 ? [] : ghostAlong(fixes, place);
+}
+
+function ghostAlong(fixes, place) {
   const pts = fixes.map(f => ({ ...place(f), t: f.t, kmh: f.kmh }));
   return pts.map((p, i) => {
     const a = pts[Math.max(0, i - 1)];

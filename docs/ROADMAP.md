@@ -69,6 +69,7 @@ Older notes: [MILESTONE-5.md](MILESTONE-5.md) (geo camera, streaming tiles, sess
 | `motorSound.js` | The motor: revs from trigger, speed and load, and the hum made from them |
 | `waterSound.js` | [Ride audio](../assets/audio/README.md) follows board lift, camera elevation and lap start speed. M steps through music and commentary on and off |
 | `realLaps.js` | Real laps from the eFoil Racing app: finding the course, fetching, cleaning the GPS |
+| `simBoard.js`, `signIn.js` | Signing in with the app, sending laps to its Simulator board, reading that board; the sign-in window |
 | `cloud.js` | The leaderboard and the track board on Cloudflare (`cloudflare/worker.js`), including the shared track library |
 | `index.html` | The page, the world-map HUD, the dialogs |
 | `lib/three/` | Vendored three.js. Do not add a bundler for it |
@@ -274,12 +275,22 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 **The address.** The sim is at sim.efoil.racing. In Squarespace, where efoil.racing's DNS is, `sim` is a CNAME to `akoskinen.github.io`; the `CNAME` file in this repo does the rest. Take neither away without the other. Old akoskinen.github.io/efoilracing links are sent on with their path and `?track=` or `?data=`. A browser keeps saved tracks, name, setup and swell per address, so those start afresh on the new one. The track publishing token has to be entered again too.
 
-**Next:** sign-in, sending sim laps and showing challenges (Piet's note "eFoil Racing Simulator sign-in and challenges"). Before that:
+The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 
-- Piet's server allows sign-in only from akoskinen.github.io and localhost, so Piet has to add https://sim.efoil.racing. Reading the real laps already works from there.
-- The sim does not check that every buoy was rounded; his server does, and refuses the lap.
-- The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
-- Marti's Track is our Race Days 2026 course (buoys within 8 cm), but the server has every buoy side the wrong way round. Our side names the side the rider passes on; his names where the buoy is, so `right` here is `left` there.
+## Milestone: signing in, and the app's Simulator board (29 December 2026, waiting for a test with Piet)
+
+Piet's "first working loop": sign in with the app, ride, see the lap on the Simulator board. `simBoard.js` talks to the server, `signIn.js` is the window, `simBoard.test.js` tests both sides of the talk with a stand-in.
+
+- **Sign in** (top-right links, first in the phone's menu) asks for a code at once. A computer shows it as a QR code, a phone as a button to the app, a tablet both. The rider says yes in the app; the sim asks every 2.5 s, and at once when the page comes back to the front. Signed in, the link is the rider's name, and the window shows their best on each board and **Sign out**.
+- The secret behind a code is kept in memory only. The key the server gives lasts 30 days and is kept in this browser (`efoil_app_key`). It goes to the app's server and nowhere else. A 401 on any call means it is over: it is forgotten.
+- **Every clean lap on an official course is sent** the moment it is finished, whether or not it is saved in the dialog, as Piet asked. The dialog says what came of it: the place, that an older best still stands, or why the server refused it. Laps with a hit or a missed buoy, and laps ridden signed out, are not sent. A lap that met an ended key waits for signing in again from the dialog.
+- `lapFrames` sends 20 frames a second in the layout's metres, run out to exactly 0 and the lap time. The layout's version comes from `GET /layouts` each time.
+- **The board** is "eFoil Racing board" under Source on the leaderboard, only on the app's courses and only while Piet has it switched on (`sim_board`). It is everyone's one fastest simulator lap, so it is not mixed with our own laps. Its laps can be raced and replayed, on their own wings when our names for them are recognised (`setupFromText`). Never stored, never copied to our board, never deleted from here.
+- The server takes a key only from sim.efoil.racing, the old github.io address and this computer (localhost, 127.0.0.1). A phone on the home network can't sign in to Antti's own copy.
+- The app version that can say yes to a code isn't in the stores yet. Until then the link opens a page that says to update.
+- Marti's Track is our Race Days course. Our side names the side the rider passes on, the app's names where the buoy is, so `right` here is `left` there.
+
+**Next, in Piet's order:** the rider's own real laps as ghosts (`GET /me`), the Share button for a challenge link and opening with `?challenge=`, ghosts on the gear of the real ride, running challenges.
 
 ## Milestone: speed on touch screens (28 December 2026, waiting for Antti's check on the iPhone and iPad)
 

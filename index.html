@@ -450,7 +450,7 @@
 	  pointer-events: none;
 	}
 	/* Sharing a replay (shareReplay.js), in the board setup's look. */
-	#shareReplay {
+	#shareReplay, #signIn {
 	  display: none;
 	  position: fixed;
 	  inset: 0;
@@ -461,7 +461,7 @@
 	  font-family: system-ui, -apple-system, Helvetica, sans-serif;
 	  touch-action: manipulation;
 	}
-	#shareReplay.open {
+	#shareReplay.open, #signIn.open {
 	  display: flex;
 	  flex-direction: column;
 	  align-items: center;
@@ -470,10 +470,10 @@
 	  box-sizing: border-box;
 	  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
 	}
-	body.share-open #viewChrome, body.share-open #rideChrome, body.share-open #geoAttribution { visibility: hidden; }
-	#shareReplay:focus { outline: none; }
-	#shareReplay > * { position: relative; }
-	#shareReplay > .shareBack {
+	body:is(.share-open, .sign-in-open) :is(#viewChrome, #rideChrome, #atlasHud, #geoAttribution) { visibility: hidden; }
+	:is(#shareReplay, #signIn):focus { outline: none; }
+	:is(#shareReplay, #signIn) > * { position: relative; }
+	#shareReplay > .shareBack, #signIn > .signBack {
 	  position: absolute;
 	  inset: -4%;
 	  width: 108%;
@@ -502,7 +502,7 @@
 	  -webkit-user-select: all;
 	}
 	.shareFoot { flex: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 0 28px; }
-	#shareReplay button {
+	#shareReplay button, #signIn button {
 	  min-height: 46px;
 	  padding: 0 6px;
 	  border: 0;
@@ -513,7 +513,31 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
-	#shareReplay .shareDone { color: #fff; }
+	#shareReplay .shareDone, #signIn .signDone { color: #fff; }
+	/* Signing in with the app (signIn.js), the same look. Over the save dialog too. */
+	#signIn { z-index: 1050; }
+	#signIn h2 { margin: 0; font-size: 24px; font-weight: 650; text-align: center; }
+	#signIn [hidden] { display: none !important; }
+	.signSay { margin: 0; max-width: 32em; font-size: 15px; line-height: 1.45; text-align: center; color: rgba(255,255,255,.8); }
+	.signQr { flex: 0 1 auto; min-height: 0; max-width: 100%; object-fit: contain; border-radius: 10px; }
+	.signCode { font-size: 38px; font-weight: 700; letter-spacing: .08em; }
+	.signCode:empty, .signBests:empty { display: none; }
+	#signIn .signApp {
+	  display: flex;
+	  align-items: center;
+	  min-height: 46px;
+	  padding: 0 6px;
+	  color: #7fd4ff;
+	  font-size: 18px;
+	  font-weight: 600;
+	  text-decoration: none;
+	}
+	.signBests p { display: flex; justify-content: center; gap: 14px; margin: 8px 0; font-size: 16px; color: rgba(255,255,255,.75); }
+	.signBests b { color: #fff; font-variant-numeric: tabular-nums; }
+	@media (max-height: 480px) {
+	  #signIn { gap: 8px; }
+	  #signIn h2 { font-size: 20px; }
+	}
 	.setupBack {
 	  position: absolute;
 	  inset: -4%;
@@ -1525,6 +1549,7 @@
 	}
 	@media (max-height: 480px) {
 	  body.phone #viewChrome.menu-open { width: min(460px, 60vw); }
+	  body.phone #viewChrome.menu-open > #boardRow,
 	  body.phone #viewChrome.menu-open > .viewChromeRow {
 	    align-self: stretch;
 	    display: grid;
@@ -1654,6 +1679,20 @@
 	<svg class="rr" viewBox="0 0 16 28"><path d="m1 1 13 13L1 27"/></svg>
 	<div id="touchDot"><span><i id="touchLean" style="font-style:normal">0°</i><b id="touchPower">0%</b></span></div>
   </div>
+  <div id="signIn" role="dialog" aria-modal="true" aria-label="Sign in with eFoil Racing" tabindex="-1">
+	<canvas class="signBack" aria-hidden="true"></canvas>
+	<h2 class="signTitle"></h2>
+	<canvas class="signQr" role="img" aria-label="QR code that opens the eFoil Racing app" hidden></canvas>
+	<div class="signCode"></div>
+	<p class="signSay" role="status"></p>
+	<a class="signApp" target="_blank" rel="noopener" hidden>Open the eFoil Racing app</a>
+	<div class="signBests"></div>
+	<div class="shareFoot">
+	  <button type="button" class="signAgain" hidden></button>
+	  <button type="button" class="signOut" hidden>Sign out</button>
+	  <button type="button" class="signDone">Close</button>
+	</div>
+  </div>
   <div id="viewChrome">
 	<button type="button" id="menuBtn" aria-expanded="false" aria-controls="viewChrome">Menu</button>
 	<div class="viewChromeRow" id="boardRow">
@@ -1663,6 +1702,8 @@
 	  <button type="button" id="boardSetupBtn" aria-controls="boardSetup">C Board setup</button>
 	  <span class="viewChromeSep" aria-hidden="true">•</span>
 	  <button type="button" id="ghostLabelBtn" aria-pressed="true">N Ghost name</button>
+	  <span class="viewChromeSep" aria-hidden="true">•</span>
+	  <button type="button" id="signInBtn" aria-controls="signIn">Sign in</button>
 	</div>
 	<div class="viewChromeRow">
 	  <a id="atlasHint" href="#">T World Map</a>
