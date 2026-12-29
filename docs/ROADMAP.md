@@ -710,6 +710,19 @@ Antti's iPhone ran at 12 to 34 fps close to the board and near 50 zoomed out, wi
 - The numbers show only under a thumb. In a rail turn the circle and the small arrow turn blue, and `haptics.js` buzzes once on Android. An iPhone has no call for that; the hidden-switch workaround it tries reportedly died with iOS 26.5, so expect silence there. A native app round the page could do it.
 - All of it is hidden on a desktop, once a gamepad is connected (then every finger is the camera's), and in a replay.
 
+## Trackpad and mouse camera, and the close view (29 December 2026, waiting for Antti's check in Safari)
+
+Branch `cursor/mouse-camera`. Antti wanted the touch screen's camera on the Mac as well, and a second view closer to the board, because the usual one is far behind it on an iPhone.
+
+- `mouseView.js` turns a trackpad or a mouse into the same swipes and zooms as fingers (`touchView.push`), so all of it runs through `stepTouchCamera`: eased, the same limits, on past 120 m to the overviews and the World Map, one stop a gesture. It works in the ride and in a replay.
+- Two fingers on a trackpad swipe round the board and up or down, down through the surface too. A pinch zooms. A mouse drags with its button held, and its wheel zooms, toward you is out, as on the globe. A Magic Mouse swipes like a trackpad and zooms with Option or Command held.
+- A wheel event doesn't say what made it. `isNotch` tells a mouse wheel by its steps, once at the start of each gesture. Only tried with made-up events, not with a real wheel mouse.
+- Safari tells a pinch in its own gesture events, and may tell it as a wheel too. It counts once. Fingers on the glass send those events as well and are left out.
+- None of it brings the menu back while riding (`rideTakesPointer`). Moving the mouse without the button still does.
+- `viewPreset.js`: a double tap, a double click or a click of the right stick goes to the usual view, and one more from there to `CHASE_CLOSE`, 2 m behind and 1.15 m up, with the whole board in the picture at rest and at speed. The next goes back. Moving the camera by hand starts over at the usual view (`padChase.preset`). The close view stays at every speed and ends the tour along the racing line, which looks away from the board.
+- The glide between the two views is eased once. The camera follows it closely (`glideAim`), or it comes near before it looks down and the board drops out of the picture for a second.
+- Sideways on a phone the right half is the thumb's, so the double tap is on the left half.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.

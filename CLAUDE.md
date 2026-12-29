@@ -69,7 +69,7 @@ In `racingPad`, `pollPadButtons` and `stepPadCamera` in `engine.js`. Details are
 - Right stick sideways orbits the chase camera round the board. Pushing up lowers the camera and pulling down raises it, like a third-person game (Antti's choice). Once moved, chase keeps that pose at every speed (`padChase`) instead of the speed blend. Editing **V Camera** hands chase back to the panel's settings.
 - Every pad camera move eases in and out (`PAD_EASE_S`). Antti wants smooth camera runs he can film for Instagram, so keep the moves granular and eased.
 - The follow lag and the horizon tilt stay when chasing from behind (Antti likes both). Both fade as the camera orbits to the side or the front.
-- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop.
+- Right-stick click (button 11) resets to **20 m behind, 5 m above**, straight behind (`PAD_CHASE_DEFAULT`), and returns to the chase stop. Clicked again from there it goes in close, see "the camera by trackpad and mouse".
 - R1 and L1, held, are a smooth zoom (R1 in, L1 out, Antti's choice): in chase they glide the camera in and out along its line to the board; in race zoom and the overviews they zoom the view (`padViewZoom`, reset when the stop changes). Triangle is the stop cycle. In the board setup, L1 and R1 change the part and the D-pad the choice.
 
 ## Just landed: globe gestures (waiting for Antti's check on iPad and iPhone)
@@ -438,6 +438,13 @@ Branch `cursor/app-sign-in`, 29 December 2026. Details are in the roadmap under 
 - The rider's key stays in the browser and goes only to the app's server. Never log it, and never send it anywhere else.
 - "eFoil Racing board" on the leaderboard is the app's own board. Never store it, and never copy it to ours.
 - Tests never post to the real server: they use a stand-in.
+
+## Just landed: the camera by trackpad and mouse, and a close view (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under "Trackpad and mouse camera, and the close view".
+
+- On a computer two fingers on the trackpad swipe round the board and a pinch zooms, as on a touch screen. A mouse drags, and its wheel zooms. `mouseView.js` feeds the same camera as the fingers (`touchView.js`), so change how it moves there, not twice.
+- A double tap, a double click or a right-stick click goes to the usual view, and the next one in close behind the board, all of it still in the picture (`viewPreset.js`). Moving the camera by hand starts over at the usual view.
 
 ## Next: commentary
 

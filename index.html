@@ -1404,9 +1404,10 @@
 	#touchLean { display: block; font-size: 14px; }
 	#touchPower { display: block; font-size: 16px; font-weight: 600; }
 
+	#rideGuide .look { margin-bottom: 9px; }
 	#rideGuide .thumbs { display: none; }
 	@media (pointer: coarse) {
-	  #rideGuide .bindings { display: none; }
+	  #rideGuide .bindings, #rideGuide .look { display: none; }
 	  #rideGuide .thumbs {
 	    display: grid;
 	    gap: 8px;
@@ -1781,7 +1782,7 @@
 	  <h2>Ride controls</h2>
 	  <div class="thumbs">
 		<p><strong>One thumb</strong> Slide up for power, sideways to lean. The outer arrows are a rail turn. Let go to slow down</p>
-		<p><strong>Other fingers</strong> Swipe to look around, pinch to zoom, double tap to reset the view</p>
+		<p><strong>Other fingers</strong> Swipe to look around, pinch to zoom, double tap for the usual view and again to go in close</p>
 	  </div>
 	  <div class="bindings">
 		<span><kbd>←</kbd> or <kbd>J</kbd> Steer left</span>
@@ -1789,6 +1790,7 @@
 		<span><kbd>→</kbd> or <kbd>L</kbd> Steer right</span>
 		<span><kbd>↓</kbd> or <kbd>K</kbd> Slow down</span>
 	  </div>
+	  <p class="look"><strong>Camera</strong> Swipe with two fingers or drag to look around, pinch or turn the wheel to zoom, double click for the usual view and again to go in close</p>
 	  <p>For finer control, use a <strong>PS4 controller</strong>. Steer with the left stick and use either trigger for speed.</p>
 	  <button id="rideStart" type="button" disabled>Let's GO!</button>
 	</div>

@@ -52,6 +52,12 @@ export function createTouchView() {
 
   return {
     update,
+    /** A swipe (px) and a zoom (e-folds) that no finger on the glass made. */
+    push(x, y, zoom) {
+      left.x += x;
+      left.y += y;
+      left.zoom += zoom;
+    },
     /** How much of the swipe (px) and pinch (e-folds) to show this frame, or null. */
     step(dt) {
       if (!left.x && !left.y && !left.zoom) return null;
