@@ -313,3 +313,40 @@ test('white water takes hold of a hull gently', () => {
     last = go;
   }
 });
+
+// Swell 2 m high and 70 m long, going the board's way or against it.
+const swellSea = (t, way) => ({ ppm: 1, swellAt: () => 0, heightAt: x => Math.sin((x - way * 10.5 * t) * 2 * Math.PI / 70) });
+
+test('the board stays on the swell when a timed lap ends', () => {
+  for (const way of [1, -1]) for (let lapS = 1; lapS < 9; lapS += 0.7) {
+    const ride = createWaveRide(undefined, () => 0.7);
+    let t = 0;
+    let x = 0;
+    const go = timed => {
+      t += DT;
+      x += 12.5 * DT;
+      const o = { x, y: 0, heading: 0, ms: 12.5, foil: 1 };
+      if (timed) ride.follow(DT, swellSea(t, way), o);
+      else ride.ride(DT, swellSea(t, way), o);
+      assert.ok(ride.state.gap < 0.001 && !ride.busy(), `${way}, a lap of ${lapS.toFixed(1)} s: ${ride.state.gap} m up`);
+    };
+    while (t < 1) go(false);
+    while (t < 1 + lapS) go(true);
+    while (t < 4 + lapS) go(false);
+  }
+});
+
+test('a board a little off the water when a lap starts comes back down smoothly', () => {
+  const ride = createWaveRide(undefined, () => 0.7);
+  const flat = { ppm: 1, heightAt: () => 0, swellAt: () => 0 };
+  const o = { x: 0, y: 0, heading: 0, ms: 12.5, foil: 1 };
+  ride.ride(DT, flat, o);
+  ride.state.gap = 0.2;
+  let was = 0.2;
+  for (let i = 0; i < 60; i++) {
+    ride.follow(DT, flat, o);
+    assert.ok(ride.state.gap <= was && was - ride.state.gap < 0.03);
+    was = ride.state.gap;
+  }
+  assert.ok(was < 0.002);
+});

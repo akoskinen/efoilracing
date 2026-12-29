@@ -240,7 +240,9 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     gap: 0, gapV: 0, z: 0,
     v: [0, 0, 0], ax: boardAxes([1, 0, 0], [0, 0, 1]), spin: [0, 0, 0],
     t: 0, pop: 0, topM: 0, why: '', wetS: 0,
-    last: null, climb: 0, inside: 0,
+    last: null, climb: 0,   // the plain sea's height a frame ago, and how fast it rises
+    fresh: true,            // `climb` is not known yet
+    inside: 0,
     drift: 0,               // m/s the board gained on the water this frame, see ride()
     over: null,             // the way it goes over the ground, m/s
     flow: null,
@@ -432,22 +434,48 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     return place;
   }
 
-  // The plain sea: the board leaves it only where the swell drops away.
-  function level(dt, sea, o) {
-    const z = sea.heightAt(o.x, o.y);
+  // How fast the sea rises under the board, eased, in `climb`. Gives what it
+  // was a frame ago, or null where the board has only just been put there.
+  function rise(dt, z) {
     s.at = null;
     if (s.last == null || !(dt > 0) || Math.abs(z - s.last) > 1.5) {
       s.gap = s.gapV = s.climb = 0;
       s.z = s.last = z;
+      s.fresh = true;
       return null;
     }
     const climb = (z - s.last) / dt;
+    if (s.fresh) s.climb = climb;
+    s.fresh = false;
     const was = s.climb;
     s.climb += (climb - s.climb) * (1 - Math.exp(-dt / 0.12));
+    s.last = z;
+    return was;
+  }
+
+  /**
+   * One frame of a timed lap: the sea carries the board and it can't leave it.
+   * It still has to know how the water moves, or after the finish it takes
+   * all that changed during the lap for one steep wave, and flies.
+   */
+  function follow(dt, sea, o) {
+    s.event = null;
+    s.scrub = s.drift = 0;
+    const z = sea.heightAt(o.x, o.y);
+    if (rise(dt, z) == null) return;
+    s.gapV = 0;
+    s.gap *= Math.exp(-dt / 0.15);
+    s.z = z + s.gap;
+  }
+
+  // The plain sea: the board leaves it only where the swell drops away.
+  function level(dt, sea, o) {
+    const z = sea.heightAt(o.x, o.y);
+    const was = rise(dt, z);
+    if (was == null) return null;
     const pull = -((s.climb - was) / dt + G + tune.holdMs2);
     s.gapV = Math.max(s.gapV + pull * dt, pull > 0 ? 0 : -1.5);
     s.gap = Math.max(0, s.gap + s.gapV * dt);
-    s.last = z;
     s.z = z + s.gap;
     if (s.gap > tune.slackM) leave([Math.cos(o.heading) * o.ms, Math.sin(o.heading) * o.ms, s.climb + s.gapV], [0, 0, 0], s.z, 'sea');
     return null;
@@ -603,5 +631,5 @@ export function createWaveRide(tune = WAVE_TUNING, random = Math.random) {
     return { x, y };
   }
 
-  return { state: s, busy, reset, ride, jump, fly, crash };
+  return { state: s, busy, reset, ride, follow, jump, fly, crash };
 }

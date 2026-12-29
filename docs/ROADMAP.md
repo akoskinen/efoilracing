@@ -730,6 +730,14 @@ Same branch, `cursor/mouse-camera`. Both reported by Antti.
 - A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
 - **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
 
+## The board no longer jumps at the start and finish line (29 December 2026, waiting for Antti's check in Safari)
+
+On `cursor/menton-film`. Antti saw the board jump at the line and guessed the swell.
+
+- **Finish.** Leaving the water is off in a timed lap, and `waveRide` did not look at the sea at all then. The first frame after the lap compared the water's height with the one from the start of the lap and took the difference for a very steep wave. Measured at Menton: up to 28 cm off the water with 3 m swell, once a real take-off. `follow` keeps track of the sea during the lap, and lets a board that was a little off the water at the start come down smoothly. The same went for the board parked in a replay.
+- **Start.** The board was drawn one way in a lap and another way outside it, so it snapped by up to 1° at the line. It is drawn one way now (`own` in `layCraft`), and its trail under water too.
+- After: nothing over the usual movement in 16 crossings, with 1.2 m and 3 m swell. Speeds and lap times are untouched.
+
 ## Milestone: Menton from the film (29 December 2026, waiting for Antti's check in Safari and on the iPhone)
 
 Branch `cursor/menton-film`, on top of `cursor/mouse-camera`. Antti asked for better scenery at Menton from free pictures or drone film.

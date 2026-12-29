@@ -1223,7 +1223,7 @@ function stepBubbles(air, r) {
   const y = r.y / ppm;
   const level = seaHeight(r.x, r.y);
   const s = r.stance;
-  const own = r.own && craftPose.on && !lapActive;
+  const own = r.own && craftPose.on;
   let wing;
   let side;
   let up;
@@ -1492,7 +1492,7 @@ function rideKmh() {
 function stepOnWater(dt) {
   if (lapActive || !(dt > 0)) {
     if (waveRide.state.mode === 'face') waveRide.reset();
-    waveRide.state.gap = 0;
+    if (lapActive) waveRide.follow(dt, waveRideSea(), pos);
     return false;
   }
   if (lineupWait && ridePowerPct() < 2) {
@@ -8024,6 +8024,8 @@ function updateRide(dt) {
   // Replay watches the loaded lap. The rider's board stays where it is
   // so turning Replay off puts the camera back on it.
   if (ghostReplay && !lapActive) {
+    // The sea goes on under the parked board, which must not leap at the end.
+    waveRide.state.last = null;
     updateFollowCamera(dt);
     const replay = ghostReplaySample;
     const kmh = replay ? replay.speedKmh : 0;
@@ -9504,7 +9506,8 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
   // The mast stands square to the water, so on a wave face the board leans
   // out from it. Behind the lip it shows faintly through the water.
   const wave = surfUnder(x, y);
-  const own = !ghost && craftPose.on && (!lapActive || waveRide.busy()) && !ghostReplaySample;
+  // In a timed lap too, or the board snaps to another pose at the line.
+  const own = !ghost && craftPose.on && !ghostReplaySample;
   const off = own ? wingOffWater(x, y) : 0;
   let waveRoll = 0;
   let through = 1;
