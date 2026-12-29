@@ -36,3 +36,22 @@ test('the pages start through boot.js', () => {
     assert.ok(!html.includes(`type="module" src="${entry}"`), `${page} no longer loads ${entry} directly`);
   }
 });
+
+test('the game code is asked for at once, and before the sounds', () => {
+  const boot = fs.readFileSync('boot.js', 'utf8');
+  const list = name => [...boot.match(new RegExp(`var ${name} = \\[([\\s\\S]*?)\\];`))[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  const game = modulesOf(['engine.js']);
+  const skipped = list('DESIGNER_ONLY');
+  assert.deepEqual(list('MODULES').filter(f => !game.has(f)).sort(), [...skipped].sort());
+  // lib/ files, and what those import in turn.
+  const libs = new Set();
+  const walk = f => {
+    if (libs.has(f)) return;
+    libs.add(f);
+    for (const m of fs.readFileSync(f, 'utf8').matchAll(/from\s*["'](\.[^"']+)["']/g)) walk(path.normalize(path.join(path.dirname(f), m[1])));
+  };
+  for (const f of game) for (const m of fs.readFileSync(f, 'utf8').matchAll(/from\s*["']\.\/(lib\/[^"']+)["']/g)) walk(m[1]);
+  assert.deepEqual(list('GAME_LIBS').sort(), [...libs].sort());
+  const html = fs.readFileSync('index.html', 'utf8');
+  for (const m of html.matchAll(/<audio [^>]*>/g)) assert.match(m[0], /preload="none"/);
+});

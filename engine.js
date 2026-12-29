@@ -1780,6 +1780,11 @@ const AudioManager = {
         });
     },
 
+    /** Fetch the sounds ahead of their moment. index.html leaves them all for later. */
+    preload() {
+        for (const id of ['wind', 'music', 'boomStop', 'collision']) this.sounds[id].preload = 'auto';
+    },
+
     ensureWindPlaying() {
         const wind = this.sounds.wind;
         // Until the page has had a click or a key press the browser refuses
@@ -11028,6 +11033,8 @@ if (firstVisit(localStorage, bootParams, hasSavedTracks)) watchFirstRide();
 
 loadGlobalTrackLibrary().then(() => {
   libraryLoaded = true;
+  // The code and the course are in. Now the sounds that a ride needs soon.
+  if (!isSoundMuted()) AudioManager.preload();
   globalTrackPresets().forEach(p => {
     const key = savedTrackKey(p.id);
     if (!trackConfigs[key]) registerCustomTrack(key, trackFromPreset(p));

@@ -730,6 +730,15 @@ Same branch, `cursor/mouse-camera`. Both reported by Antti.
 - A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
 - **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
 
+## The code before the sounds (29 December 2026, branch `cursor/code-first`)
+
+A first visit on a slow line took about 20 s. The music and the wind (15 MB) began to load before the code, and the code came in steps: `engine.js`, then what it imports, then three.js.
+
+- No `<audio>` in `index.html` loads by itself any more. The sound check asks for the sounds as soon as the code runs, and `AudioManager.preload` does once the courses are in. With the sound off nothing is fetched.
+- `boot.js` asks for every module the game needs at once, after the import map. A new file from `lib/` goes into `GAME_LIBS`, one that only the designer uses into `DESIGNER_ONLY`; `boot.test.js` checks both.
+- Seconds until the linked course is on, before and after, in Chrome with an empty cache against a local server that works like GitHub Pages (HTTP/2, gzip), without map tiles: 2.7 and 0.9 at 50 Mbit/s, 10.4 and 3.2 at 10, 25 and 7.6 at 4. On a first visit at 10 Mbit/s the sound prompt comes after 1.4 s instead of 5, and all sounds are ready after 10.5 s instead of 12.4.
+- Starts in Safari on the iPhone simulator, with the sound prompt.
+
 ## Course links wait, and say what is wrong (29 December 2026, branch `cursor/course-links`)
 
 - A link to a course (`?track=<id>`) showed the World Map after 1.5 s if the course list was slow, then jumped to the course. It waits for the list now, like a shared replay (`LINK_HOLD_MS`), with "Loading the course…". Without a link the map still shows after 1.5 s.
