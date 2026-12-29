@@ -10871,7 +10871,7 @@ if (chooseFileBtn && importGhostFile) {
 let startHold = false;
 let startTouched = false;
 
-// A few words while a shared replay loads (playLinkedReplay).
+// A few words while a shared replay or a linked course loads.
 const linkNote = document.createElement('div');
 linkNote.id = 'linkNote';
 linkNote.setAttribute('role', 'status');
@@ -10884,7 +10884,7 @@ function sayLink(text, ms = 0) {
 }
 
 const START_HOLD_MS = 1500; // Past this the map shows instead of an empty screen.
-// Someone who opened a shared replay came for that, so it outlasts a slow course list
+// Someone who opened a link came for what it shows, so it outlasts a slow course list
 // (5 s for the board, then the file on the site).
 const LINK_HOLD_MS = 40000;
 const LINK_TRIES = 3;       // for the laps, 8 s each
@@ -10906,23 +10906,30 @@ function openStartPlace(loaded) {
   if (place.wait) {
     startHold = true;
     setRideHudOpacity(0);
-    if (linkedReplay) sayLink('Loading the replay\u2026');
+    // Only a link waits for longer: the course ridden last is worth no more than a moment.
+    const waitsForLink = !!link && link !== 'draft';
+    if (linkedReplay || waitsForLink) sayLink(linkedReplay ? 'Loading the replay\u2026' : 'Loading the course\u2026');
     setTimeout(() => {
       if (!startHold || atlas.open) return;
       sayLink('');
       openAtlas({ immediate: true });
-    }, linkedReplay ? LINK_HOLD_MS : START_HOLD_MS);
+    }, linkedReplay || waitsForLink ? LINK_HOLD_MS : START_HOLD_MS);
     return;
   }
   const held = startHold;
   startHold = false;
-  const linked = linkedReplay && link && (place.key === link || place.key === savedTrackKey(link));
+  const found = !!link && (place.key === link || place.key === savedTrackKey(link));
+  const linked = linkedReplay && found;
   if (linkedReplay && !linked) {
     // Without the board's own list the course may just be newer than the file. The address
     // keeps the replay for a reload.
     const offline = globalTrackLibrarySource() !== 'cloud';
     if (!offline) forgetLinkedReplay();
     sayLink(offline ? LINK_FAILED : 'The course of that replay is no longer shared.', 8000);
+  } else if (!linkedReplay && link && link !== 'draft') {
+    if (found) sayLink('');
+    else sayLink(globalTrackLibrarySource() === 'cloud' ? 'The course in that link is not shared any more.'
+      : 'Couldn\u2019t load the course in that link. Reload the page to try again.', 8000);
   }
   if (place.map) {
     if (!atlas.open) openAtlas({ immediate: true });
