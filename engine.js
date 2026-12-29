@@ -69,7 +69,7 @@ import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
-import { HighScoreManager, lastNickname } from './highscores.js';
+import { HighScoreManager, offeredName } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
@@ -7602,7 +7602,7 @@ function completeLap() {
             distance: distanceTraveled,
             time: currentLapTime,
             avgSpeed: avgSpeedKmh, // Store the calculated average speed
-            riderName: lastNickname() || 'Your lap',
+            riderName: offeredName() || 'Your lap',
             setup: { ...boardState.setup },
             colour: boardState.colour,
             frames: recordedGhost.map(frame => ({

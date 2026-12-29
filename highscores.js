@@ -86,6 +86,11 @@ export function lastNickname() {
   try { return (localStorage.getItem(NICKNAME_KEY) || '').slice(0, 24); } catch { return ''; }
 }
 
+/** The name to offer for a lap: the signed-in rider's, or the last one typed here. */
+export function offeredName() {
+  return (keptKey()?.rider || '').trim().slice(0, 24) || lastNickname();
+}
+
 function rememberNickname(name) {
   try { if (name) localStorage.setItem(NICKNAME_KEY, name); } catch {}
 }
@@ -1291,7 +1296,8 @@ export class HighScoreManager {
       window._tempSaveScore = function () {
         const input = document.getElementById('nickname-input');
         const nickname = input && input.value.trim() ? input.value.trim().slice(0, 24) : 'RIDER';
-        if (input && input.value.trim()) rememberNickname(nickname);
+        // The signed-in name is known already, and shouldn't stay after signing out.
+        if (input && input.value.trim() && nickname !== offeredName()) rememberNickname(nickname);
         const picker = document.getElementById('country-input');
         const country = cleanCountry(picker && picker.value);
         rememberCountry(country);
@@ -1332,7 +1338,7 @@ export class HighScoreManager {
       this.gamePaused = true;
       const inputField = this.overlay.querySelector('#nickname-input');
       if (inputField) {
-        inputField.value = lastNickname();
+        inputField.value = offeredName();
         inputField.addEventListener('keypress', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();

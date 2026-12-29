@@ -56,7 +56,19 @@ test('the server only ever hears the hash of the secret until the code is redeem
 
 test('a link that is no web address is not shown', async () => {
   answers['POST /auth/start'] = { body: { data: { code: 'K7Q-4MD', link: 'javascript:alert(1)', expiresIn: 300 } } };
-  await assert.rejects(startSignIn());
+  await assert.rejects(startSignIn(now));
+});
+
+test('one hiccup while asking for a code does not show, two do', async () => {
+  const good = { body: { data: { code: 'K7Q-4MD', link: 'https://example.test/K7Q-4MD', expiresIn: 300 } } };
+  answers['POST /auth/start'] = [{ status: 503 }, good];
+  assert.equal((await startSignIn(now)).code, 'K7Q-4MD');
+  assert.equal(asked.length, 2);
+  assert.notEqual(asked[0].body.challenge, asked[1].body.challenge);
+  asked = [];
+  delete answers['POST /auth/start'];   // no answer at all
+  await assert.rejects(startSignIn(now));
+  assert.equal(asked.length, 2);
 });
 
 test('waiting, signed in, and a code that ran out', async () => {
