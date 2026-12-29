@@ -1563,12 +1563,13 @@
   </style>
 </head>
 <body>
-  <!-- Audio elements -->
-  <audio id="windAudio" src="wind.mp3" loop preload="auto"></audio>
-  <audio id="musicAudio" src="game_music.mp3" preload="auto"></audio>
+  <!-- Audio elements. 15 MB of sound would hold up the code, so none of it
+       loads by itself: engine.js asks for it once it runs. -->
+  <audio id="windAudio" src="wind.mp3" loop preload="none"></audio>
+  <audio id="musicAudio" src="game_music.mp3" preload="none"></audio>
   <audio id="epicAudio" src="game_music_epic.mp3" preload="none"></audio>
-  <audio id="boomStopAudio" src="boom_stop.mp3" preload="auto"></audio>
-  <audio id="collisionAudio" src="collision.wav" preload="auto"></audio>
+  <audio id="boomStopAudio" src="boom_stop.mp3" preload="none"></audio>
+  <audio id="collisionAudio" src="collision.wav" preload="none"></audio>
 
   <canvas id="groundCanvas"></canvas>
   <canvas id="gameCanvas"></canvas>

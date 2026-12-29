@@ -22,6 +22,9 @@
     'shareReplay.js', 'shoreBreak.js', 'signIn.js', 'simBoard.js', 'soundCheck.js', 'surf.js', 'swell.js', 'swellPanel.js', 'touchDrive.js', 'touchView.js', 'townFile.js', 'townFront.js', 'townTrees.js', 'trackEdit.js', 'trackSchema.js', 'underwater.js', 'venueScape.js', 'viewPreset.js', 'waterMask.js', 'waterSound.js',
     'waveRide.js'
   ];
+  // What the game imports from lib/, and what only the designer needs.
+  var GAME_LIBS = ['lib/three/three.module.min.js', 'lib/three/three.core.min.js'];
+  var DESIGNER_ONLY = ['designer.js', 'trackEdit.js'];
   // Past this, start without versions rather than keep the player waiting.
   var WAIT_MS = 2500;
 
@@ -31,6 +34,18 @@
       im.type = 'importmap';
       im.textContent = JSON.stringify({ imports: map });
       document.head.appendChild(im);
+    }
+    // A browser finds out what a module imports only once it has it, so the
+    // game came in steps: engine.js, then the rest, then three.js. This asks
+    // for all of it at once. The map has to be in the page before the links.
+    if (entry === 'engine.js') {
+      MODULES.concat(GAME_LIBS).forEach(function (name) {
+        if (DESIGNER_ONLY.indexOf(name) >= 0) return;
+        var l = document.createElement('link');
+        l.rel = 'modulepreload';
+        l.href = (map && map['./' + name]) || name;
+        document.head.appendChild(l);
+      });
     }
     var s = document.createElement('script');
     s.type = 'module';
