@@ -16,7 +16,7 @@ import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
 import {
   stepRideSound, lapSoundtrack, musicLevel, setStreamLevel,
-  isSoundMuted, nextSoundChoice, onSoundMuted, soundChoice, WIND_LEVEL, lipBoom
+  isSoundMuted, nextSoundChoice, onSoundMuted, setStreamMuted, soundChoice, WIND_LEVEL, lipBoom
 } from "./waterSound.js";
 import {
   BANK_ANGLE_MAX as RIDER_BANK_MAX, BOARD_LIFT_KMH, riderDynamics, STANDARD_TUNE
@@ -30,7 +30,7 @@ import { climbTo,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_TOUR, CHASE_TOUR_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
 } from "./chaseCam.js";
-import { buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
+import { buoyOutline, buoyReachM, buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
 import { createTouchView } from "./touchView.js";
 import { createMouseView } from "./mouseView.js";
@@ -1940,7 +1940,7 @@ function stepSound() {
 onSoundMuted(muted => {
   const { name, music, voice: talk } = soundChoice();
   for (const [id, audio] of Object.entries(AudioManager.sounds)) {
-    if (audio) audio.muted = muted || (!music && (id === 'music' || id === 'epic'));
+    if (audio) setStreamMuted(audio, muted || (!music && (id === 'music' || id === 'epic')));
   }
   setCommentaryMuted(muted || !talk);
   const btn = document.getElementById('soundBtn');
@@ -8552,9 +8552,36 @@ function buoyMarkSpots(b) {
   return spots;
 }
 
+// The buoys of this frame, for the boards behind them (drawChaseBoards).
+let hullsShown = [];
+
+/** Keep what is drawn next on the water at a spot off the buoys that stand before it. */
+function clipBehindBuoys(x, y, reachM) {
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  const at = projectWorld(x, y);
+  const d = depthAt(cam, x, y, 0);
+  const reach = buoyReachM() * ppm;
+  if (!at || !(d > 1)) return;
+  for (const b of hullsShown) {
+    const bd = depthAt(cam, b.x, b.y, 0);
+    if (bd > d + reach || bd < reach) continue;
+    const p = projectWorld(b.x, b.y);
+    if (!p || Math.hypot(p.x - at.x, p.y - at.y) > cam.f * (2 * reach / bd + reachM * ppm / d)) continue;
+    const line = buoyOutline(cam, b, ppm);
+    if (!line.length) continue;
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    line.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+    ctx.closePath();
+    ctx.clip('evenodd');
+  }
+}
+
 /** `items` are `{ b, alpha }` turn buoys. */
 function drawChaseBuoyLayer(items) {
   const list = [];
+  hullsShown = [];
   for (const { b, alpha } of items) {
     if (b.turnIndex == null) continue;
     for (const p of buoyMarkSpots(b)) {
@@ -8562,6 +8589,8 @@ function drawChaseBuoyLayer(items) {
       list.push({ x: p.x, y: p.y, facing: courseFacing(p.x, p.y), alpha });
     }
   }
+  // One still fading in hides nothing yet.
+  if (chaseBuoysAvailable()) hullsShown = list.filter(b => b.alpha > 0.99);
   const half = dive.eye && Math.abs(dive.eye.depth) < LENS_M;
   if (half) {
     ctx.save();
@@ -9461,7 +9490,7 @@ function ownCraft(stance, x, y) {
 
 function drawCraft(...args) {
   const craft = layCraft(...args);
-  finishCraft(craft, drawChaseBoards(ctx, viewCamera(), [craft.pose], pixelsPerMeter()));
+  finishCraft(craft, drawChaseBoards(ctx, viewCamera(), [craft.pose], pixelsPerMeter(), hullsShown));
 }
 
 // `skin` is the colour's picture (boards.js), and the rider's own without. `mate` is
@@ -9574,7 +9603,7 @@ function drawCast() {
       m.ghost.setup || STANDARD_SETUP, ghostSkin(m.ghost), m);
   });
   if (crafts.length) {
-    const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter());
+    const mesh = drawChaseBoards(ctx, cam, crafts.map(c => c.pose), pixelsPerMeter(), hullsShown);
     for (const c of crafts) finishCraft(c, mesh);
   }
   if (!(boardState.showLabel || photo) || wet) return;
@@ -9708,6 +9737,7 @@ function drawBoardShadow(x, y, worldHeading, liftM) {
   // No ctx.filter blur: Safari on iOS runs a canvas filter as an extra pass
   // over the whole canvas, every frame, for every lifted board. The radial
   // gradient already fades to nothing at the rim.
+  clipBehindBuoys(x, y, BOARD_LENGTH_M);
   ctx.translate(o.x, o.y);
   ctx.transform(s.x - o.x, s.y - o.y, n.x - o.x, n.y - o.y, 0, 0);
   const g = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1);
@@ -10277,12 +10307,10 @@ function gameLoop(timestamp) {
     ctx.save();
     if (!under) {
       drawTrackRacingLines(intro);
+      withDrawAlpha(intro.rider, drawWake);
       drawTrack(intro);
     }
-    withDrawAlpha(intro.rider, () => {
-      if (!under) drawWake();
-      drawBoards();
-    });
+    withDrawAlpha(intro.rider, drawBoards);
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -10297,12 +10325,14 @@ function gameLoop(timestamp) {
     if (!under) {
       drawIdealLine();
       drawTrackRacingLines();
+      perfMark('lines');
+      // It lies on the water, so the buoys stand before it.
+      drawWake();
+      perfMark('wake');
       drawTrack();
     }
     drawBuoysFromBelow();
     perfMark('lines');
-    if (!under) drawWake();
-    perfMark('wake');
     drawBoards();
     perfMark('boards');
     ctx.restore();

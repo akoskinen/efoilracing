@@ -723,6 +723,13 @@ Branch `cursor/mouse-camera`. Antti wanted the touch screen's camera on the Mac 
 - The glide between the two views is eased once. The camera follows it closely (`glideAim`), or it comes near before it looks down and the board drops out of the picture for a second.
 - Sideways on a phone the right half is the thumb's, so the double tap is on the left half.
 
+## Boards behind buoys, and M in Safari (29 December 2026, waiting for Antti's check in Safari)
+
+Same branch, `cursor/mouse-camera`. Both reported by Antti.
+
+- A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
+- **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
+
 ## Milestone: one camera, board at real size
 
 Landed with Claude on 10 December 2026. Not yet checked in Safari.

@@ -377,6 +377,7 @@ function hullMesh() {
 
 // The scene uses world pixels with y flipped (x right, y north, z up), which
 // is right-handed, so the hull's outward winding and normals stay correct.
+/** `b.z` lifts it, in world px. */
 function placeMesh(mesh, b, ppm, up = 1) {
   const s = buildShape();
   const yaw = (b.facing || 0) - s.faceAz;
@@ -386,10 +387,68 @@ function placeMesh(mesh, b, ppm, up = 1) {
   mesh.matrix.set(
     c * k, 0, -sn * k, b.x,
     -sn * k, 0, -c * k, -b.y,
-    0, up * k, 0, -up * s.draft * ppm,
+    0, up * k, 0, -up * s.draft * ppm + (b.z || 0),
     0, 0, 0, 1
   );
   mesh.matrixWorldNeedsUpdate = true;
+}
+
+/** How far from its middle a buoy reaches, in metres. */
+export const buoyReachM = () => buildShape().reach;
+
+/**
+ * A hull that can't be seen but still hides what is behind it, for a picture that is
+ * laid over the buoys afterwards (the boards). `placeBuoyMask` puts it where `b` is.
+ */
+export function makeBuoyMask() {
+  const mask = new THREE.Mesh(buildShape().geometry, new THREE.MeshBasicMaterial({ colorWrite: false }));
+  mask.matrixAutoUpdate = false;
+  mask.frustumCulled = false;
+  mask.renderOrder = -10;
+  mask.visible = false;
+  return mask;
+}
+
+export const placeBuoyMask = placeMesh;
+
+/** The outline of a buoy on the screen, or [] when it is not all in front of the eye. */
+export function buoyOutline(cam, b, ppm) {
+  const s = buildShape();
+  const at = s.geometry.attributes.position;
+  const yaw = (b.facing || 0) - s.faceAz;
+  const c = Math.cos(yaw) * s.scale * ppm;
+  const n = Math.sin(yaw) * s.scale * ppm;
+  const here = cameraAt(cam, b.x, b.y);
+  const pts = [];
+  for (let i = 0; i < at.count; i += 5) {
+    const X = at.getX(i);
+    const Z = at.getZ(i);
+    const z = (at.getY(i) * s.scale - s.draft) * ppm;
+    if (z < 0) continue;
+    const p = projectHeight(here, b.x + c * X - n * Z, b.y + n * X + c * Z, z);
+    if (!p) return [];
+    pts.push(p);
+  }
+  return outline(pts);
+}
+
+/** The corners of the smallest shape without dents round some points, in order. */
+export function outline(pts) {
+  const p = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (p.length < 3) return [];
+  const side = list => {
+    const out = [];
+    for (const q of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x) > 0) break;
+        out.pop();
+      }
+      out.push(q);
+    }
+    return out.slice(0, -1);
+  };
+  return [...side(p), ...side(p.reverse())];
 }
 
 function setCamera(cam, x0, y0, bw, bh, near, far) {

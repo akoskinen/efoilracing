@@ -445,6 +445,8 @@ Branch `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under
 
 - On a computer two fingers on the trackpad swipe round the board and a pinch zooms, as on a touch screen. A mouse drags, and its wheel zooms. `mouseView.js` feeds the same camera as the fingers (`touchView.js`), so change how it moves there, not twice.
 - A double tap, a double click or a right-stick click goes to the usual view, and the next one in close behind the board, all of it still in the picture (`viewPreset.js`). Moving the camera by hand starts over at the usual view.
+- A buoy hides the board behind it. The boards are painted after the buoys, so the buoys stand unseen in each board's picture as well (`buoysBefore` in `chaseBoard3d.js`). Anything new that lies on the water is drawn before the buoys.
+- **M** silences music and commentary in Safari too. Safari plays a muted player at full level through the mixer, so use `setStreamMuted` in `waterSound.js`, never `.muted`.
 
 ## Next: commentary
 

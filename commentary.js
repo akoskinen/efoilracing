@@ -4,6 +4,7 @@
 // the audio graph whenever several buoys "apexed" in the same frames.
 
 import { claimPlayer } from './soundCheck.js';
+import { setStreamMuted } from './waterSound.js';
 
 const KEY_ALIASES = {
   turn_optimalspeed_tightline_good: "turn_optimalspeed_tightline_goodthrottle",
@@ -127,7 +128,7 @@ export function playCommentary(eventKey, options = {}) {
 }
 
 export function setCommentaryMuted(muted) {
-  voice.muted = !!muted;
+  setStreamMuted(voice, muted);
 }
 
 export function resetCommentaryQueue() {
