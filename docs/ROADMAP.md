@@ -730,6 +730,16 @@ Same branch, `cursor/mouse-camera`. Both reported by Antti.
 - A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
 - **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
 
+## The course list without a queue (29 December 2026, branch `cursor/course-list`)
+
+On a poor line a course link on the live site took 39 s: 5 s for the board's list, then 17 s for the backup file, then 12 s for `surf-spots.json`, one after the other. The board's list had come 8 s before the backup, but was no longer looked at.
+
+- `surf-spots.json` is asked for together with the course list.
+- `pickLibrary` in `trackSchema.js` (tested in `courseList.test.js`): the backup file is asked for after 3 s, or at once when the board fails, and used from 5 s on if it is there. Until then the board's list wins, also when it is late.
+- Seconds until the linked course is on, before and after, against a local stand-in for the board: 3.8 and 2.4 at 10 Mbit/s, 6.2 and 5.0 at 4, 10.0 and 8.3 at 4 with a board that takes 3.5 s per answer.
+- Tried and left out: holding the sounds back until the course is in. The course came no sooner, and the "Enable sound" prompt stayed 3 s longer, since the sounds then share the line with the scenery.
+- Past 5 s the backup can still win, and it holds five courses that were taken off the board.
+
 ## The code before the sounds (29 December 2026, branch `cursor/code-first`)
 
 A first visit on a slow line took about 20 s. The music and the wind (15 MB) began to load before the code, and the code came in steps: `engine.js`, then what it imports, then three.js.
