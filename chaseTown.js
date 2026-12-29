@@ -14,6 +14,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { airUniforms, CITY_AIR_FRAG, SUN_DIR } from './chaseAir.js';
 import { FAR_GRID, NEAR_GRID, FLAT, FORT, LIGHTHOUSE, TOWER, WHITEWASH, readTown, spanOf } from './townFile.js';
 import { latLngToMeters } from './trackSchema.js';
+import { TREE_FRAG, TREE_VERT, readTrees, treeMesh } from './townTrees.js';
 import { CRAG_GLSL, cellsUnder, readRock } from './chaseRock.js';
 
 const RETRY_MS = 60000;
@@ -438,6 +439,7 @@ let town = null;
 let retryAt = 0;
 let state = 'none';
 const eye = { value: new THREE.Vector2() };
+const eyeAt = { value: new THREE.Vector3() };
 let centre = null;
 
 async function file(name, as) {
@@ -496,7 +498,27 @@ export async function loadTown(id, rocks = 0) {
   return { ground, walls, near, far, rock, nearGrid: data.nearGrid, count: data.buildings.length };
 }
 
-async function load(id) {
+/** A venue's trees as one mesh, or null. */
+async function loadTrees(id) {
+  try {
+    const trees = readTrees(new Int16Array(await file(`${id}-trees.bin`)));
+    const t = treeMesh(trees, ({ x, y }) => Math.hypot(x - 150, y - 60));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(t.pos, 3));
+    g.setAttribute('a_way', new THREE.BufferAttribute(t.way, 4, true));
+    g.setAttribute('a_paint', new THREE.BufferAttribute(t.paint, 4, true));
+    g.setAttribute('a_leaf', new THREE.BufferAttribute(t.leaf, 2, true));
+    g.setIndex(new THREE.BufferAttribute(t.index, 1));
+    console.info(`Chase trees: ${trees.length}, ${Math.round(t.index.length / 3000)}k triangles`);
+    return new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...airUniforms, u_eyeAt: eyeAt }, vertexShader: TREE_VERT, fragmentShader: TREE_FRAG, side: THREE.DoubleSide }));
+  } catch (err) {
+    console.warn('Trees unavailable', err);
+    return null;
+  }
+}
+
+async function load(id, trees) {
+  const wood = trees ? loadTrees(id) : null;
   const { ground, walls, count, nearGrid, ...img } = await loadTown(id);
   const near = texture(img.near);
   const far = texture(img.far);
@@ -516,6 +538,8 @@ async function load(id) {
       vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG, side: THREE.DoubleSide
     }))
   ];
+  const grown = await wood;
+  if (grown) meshes.push(grown);
   for (const m of meshes) {
     m.matrixAutoUpdate = false;
     m.frustumCulled = false;
@@ -537,7 +561,7 @@ export function noteTown(scape) {
   }
   state = id ? 'loading' : 'none';
   if (!id) return;
-  load(id).then(t => {
+  load(id, scape.trees).then(t => {
     if (wanted !== id) return drop(t);
     if (town) drop(town);
     town = t;
@@ -604,4 +628,5 @@ export function setTownEye(cam) {
   const x = cam.eyeX - t.x;
   const y = -cam.eyeY - t.y;
   eye.value.set((x * t.ny - y * t.nx) / t.det, (y * t.ex - x * t.ey) / t.det);
+  eyeAt.value.set(eye.value.x, eye.value.y, cam.eyeZ / Math.sqrt(Math.abs(t.det)));
 }
