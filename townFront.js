@@ -119,6 +119,9 @@ void main() {
   }
   c *= c;
   // Filmed in soft evening light. The sim's sun goes on top.
+  // Its trees are nearly black. Open the shadows, the green ones most.
+  float dark = 1.0 - smoothstep(0.0, 0.16, dot(c, vec3(0.3, 0.6, 0.1)));
+  c *= 1.0 + dark * (0.45 + 1.1 * smoothstep(-0.004, 0.006, c.g - c.r));
   c *= vec3(1.10, 1.08, 1.10) * (0.72 + 0.40 * vLit.z) + vec3(0.62, 0.56, 0.44) * vLit.y;
   c = sqrt(c);
   c = c / (0.90 + 0.16 * c);

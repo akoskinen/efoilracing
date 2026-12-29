@@ -448,6 +448,15 @@ Branch `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under
 - A buoy hides the board behind it. The boards are painted after the buoys, so the buoys stand unseen in each board's picture as well (`buoysBefore` in `chaseBoard3d.js`). Anything new that lies on the water is drawn before the buoys.
 - **M** silences music and commentary in Safari too. Safari plays a muted player at full level through the mixer, so use `setStreamMuted` in `waterSound.js`, never `.muted`.
 
+## Just landed: Menton's old town from a drone film, and real trees (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/menton-film`, on top of `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under "Milestone: Menton from the film".
+
+- The seafront with the arches, the basilica and the terraces to the north are 3D models from a free film on Wikimedia Commons, fitted to the laser scan (`townFront.js`, `tools/rock/README.md`). Never edit `-front.bin` by hand. Keep the film's credit in `updateGeoAttribution`: the licence asks for it.
+- **Before it goes live**, the film's page on YouTube has to be checked for its Creative Commons licence.
+- The painted houses and trees are left out where the film stands (`frontCover`).
+- 6,139 trees stand where the laser scan sees them (`townTrees.js`, `node tools/bakeTrees.mjs <venue id> <cache folder>`).
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

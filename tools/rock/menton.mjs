@@ -3,7 +3,12 @@
 export const venue = '43.778_7.508';
 
 // The sea wall with the arches, north to south.
-const WALL = [[-85, 150], [-75, 104], [-67, 54], [-55, 14], [-45, -11], [-35, -41], [-22, -76], [5, -120], [40, -190]];
+const WALL = [
+  [110, 405], [78, 358], [52, 320], [18, 278], [-7, 244], [-36, 198], [-64, 160], [-75, 139], [-75, 104], [-67, 54],
+  [-55, 14], [-45, -11], [-35, -41], [-22, -76], [5, -120], [40, -190]
+];
+/** Where the two models meet: a line of roofs both saw well. */
+const SEAM = 62;
 /** Metres of beach in front of the wall (negative behind it). */
 export function beach(x, y) {
   for (let i = 1; i < WALL.length; i++) {
@@ -20,5 +25,8 @@ export function beach(x, y) {
 // `dir`: the model's folder. `where`: what this model covers. `tol`: metres off
 // the scan a triangle may lie, `free`: more round these (x, y, radius).
 export const parts = [
-  { dir: 'oA', where: (x, y) => beach(x, y) < 11 && x > -195 && y > -200 && y < 74, tol: 2.6, free: [[-120, -56, 9]] }
+  // 663 to 677 s of the film: along the arches and the basilica.
+  { dir: 'oA', where: (x, y) => beach(x, y) < 11 && x > -195 && y > -200 && y < SEAM, tol: 2.6, free: [[-120, -56, 9]] },
+  // The same with 641 to 663 s: the northern half and the terraces above it.
+  { dir: 'oAM', where: (x, y) => beach(x, y) < 5 && x > -270 && y > SEAM - 3 && y < 402, tol: 3.4, skirt: 5 }
 ];

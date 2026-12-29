@@ -4,7 +4,7 @@ import simd
 // recon <images> <out dir> <detail>
 let a=CommandLine.arguments
 let out=URL(fileURLWithPath:a[2]); try? FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
-var c=PhotogrammetrySession.Configuration(); c.sampleOrdering = .sequential; c.featureSensitivity = .high; c.isObjectMaskingEnabled=false
+var c=PhotogrammetrySession.Configuration(); c.sampleOrdering = a.last == "unordered" ? .unordered : .sequential; c.featureSensitivity = .high; c.isObjectMaskingEnabled=false
 let d:PhotogrammetrySession.Request.Detail = ["preview":.preview,"reduced":.reduced,"medium":.medium,"full":.full,"raw":.raw][a[3]]!
 let s=try PhotogrammetrySession(input:URL(fileURLWithPath:a[1]),configuration:c)
 let t=Date()

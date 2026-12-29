@@ -252,7 +252,7 @@ Antti, 23 December 2026: "Build the town". A venue with `town: true` in `data/ve
 - **Drawing.** `chaseTown.js` builds two meshes once, in metres round the venue (503k triangles, two draw calls); a zoom or a turned course only changes their matrix. The ground stops at the waterline in the shader. Roofs use the ground's photo. Walls get a palette colour per house and shuttered windows, which average out with distance instead of shimmering.
 - **Canvas.** `setup()` in `chaseShore.js` makes the city canvas with antialiasing for a town and without it elsewhere, so it is made anew when the ride changes between them.
 - **Fallback.** If the files fail, the OSM extract and its boxes come back.
-- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No trees, boats or rocks yet.
+- **Limits.** BD TOPO stops at the Italian border. Fronts are invented. No boats or rocks yet. Trees and the filmed old town came on 29 December 2026, see "Milestone: Menton from the film".
 
 ## Milestone: no gaps, a clean crest, still wind
 
@@ -729,6 +729,20 @@ Same branch, `cursor/mouse-camera`. Both reported by Antti.
 
 - A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
 - **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
+
+## Milestone: Menton from the film (29 December 2026, waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/menton-film`, on top of `cursor/mouse-camera`. Antti asked for better scenery at Menton from free pictures or drone film.
+
+- **The old town and the seafront are filmed.** `townFront.js` draws two 3D models made from a drone film on Wikimedia Commons ("Aerial footage of Menton", the Dronalist, CC BY 3.0) with Apple's photogrammetry and fitted to IGN's laser scan: the arches, the coloured fronts, the basilica and its tower, and the school, villas and terraces to the north. About 82,000 triangles. Off the scan by 0.7 and 0.95 m in the middle case. `tools/rock/README.md` says how to make them again.
+- `frontCover` says where the film stands. The painted houses, the grown trees and the ground under it are left out there, or they stand through it. A tower is left out sooner than a house.
+- What lies below the sea's level is thrown away in the shader, because the town is a layer over the water and would show on top of it.
+- From 60 to 140 m up the filmed roofs fade to the aerial photo: the film saw them at a slant.
+- Touch screens load the 2048 px pictures (2.3 MB for both), others the 4096 px ones (6.1 MB). `-front.bin` is 1.3 MB.
+- **Trees.** `tools/bakeTrees.mjs` finds 6,139 trees in the laser scan, with their height and width, and tells palms, cypresses and others apart by shape. `townTrees.js` draws them. The kind is a guess from the shape.
+- **The licence.** CC BY 3.0 asks for the credit in `updateGeoAttribution`; keep it. Commons marks the file "License review needed". Before this goes live someone has to see that the film's own page on YouTube says Creative Commons.
+- **Speed.** Measured on the Mac at an iPhone's size: 0.1 to 0.3 ms more a frame. Not yet measured on an iPhone.
+- **Limits.** The filmed trees are lumps. The houses at the Garavan end and west of the basilica are still painted. No boats or beach life yet: ask Antti first.
 
 ## Milestone: one camera, board at real size
 
