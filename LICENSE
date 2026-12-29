@@ -1,0 +1,24 @@
+Copyright (c) 2025-2026 Antti Koskinen. All rights reserved.
+
+This repository holds the eFoil Racing simulator and track designer. The code is
+public so that people can read it and see how it works. It is not open source.
+
+You are welcome to:
+- ride in the simulator at https://sim.efoil.racing/ and design tracks there;
+- share links, replays, pictures and videos of your rides.
+
+Without written permission you may not copy, change, publish, sell or host this
+code, its 3D models or its artwork, in whole or in part, or use them in another
+product. To ask for permission, open an issue in this repository.
+
+Work by others
+--------------
+This notice does not cover work that belongs to other people. It stays under its
+own terms, which are given next to the files or credited in the simulator:
+
+- Libraries in lib/ (three.js is under the MIT License, see lib/three/LICENSE).
+- Satellite imagery, maps, terrain, building and laser scan data, and films used
+  for the scenery. The credits on the simulator's screen name the sources.
+- Sound recordings from others, listed in assets/audio/README.md.
+- Music and commentary, which belong to those who made them.
+- Names, logos and product designs of brands, which belong to their owners.

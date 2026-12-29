@@ -132,3 +132,7 @@ A browser can point at a different worker with `localStorage.setItem('efoil_clou
 ## License
 
 All rights reserved. Contact Antti Koskinen (anttikoskinen@mac.com) for inquiries.
+
+## Copyright
+
+Copyright © 2025-2026 Antti Koskinen. All rights reserved. The code is here to read, not to reuse: ask before you copy it or build on it. Riding, designing tracks and sharing your replays are free for everyone. See [LICENSE](LICENSE), which also lists the work by others.
