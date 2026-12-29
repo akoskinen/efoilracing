@@ -730,6 +730,12 @@ Same branch, `cursor/mouse-camera`. Both reported by Antti.
 - A board that passed behind a buoy was seen through it: the boards are a picture laid over the buoys. The buoys now stand in each board's own picture too, unseen (`makeBuoyMask`, `buoysBefore`), so they cut away exactly what is behind them, reflection and spray included. The board's shadow is cut along the buoy's outline (`clipBehindBuoys`), and the wake lines are drawn before the buoys. A board before a buoy is as it was. Not done under water.
 - **M** changed its label but silenced nothing in Safari, in the ride or in a replay. Safari sends a muted `<audio>` through the Web Audio mixer at full level, where Chrome doesn't. `setStreamMuted` in `waterSound.js` turns the mixer's own level to 0 instead. Never set `.muted` on a player that goes through the mixer. A check in Chrome does not show this. It was measured in Safari's engine: a small Swift program with a `WKWebView` and an analyser in place of the speakers.
 
+## Course links wait, and say what is wrong (29 December 2026, branch `cursor/course-links`)
+
+- A link to a course (`?track=<id>`) showed the World Map after 1.5 s if the course list was slow, then jumped to the course. It waits for the list now, like a shared replay (`LINK_HOLD_MS`), with "Loading the course…". Without a link the map still shows after 1.5 s.
+- A link to a course that was taken off the list opened the map, or the course ridden last, without a word. It says so now. So does one that couldn't be loaded.
+- Tests: use a course that is on the live list. `pmuohdfmbdmiw` (SFT - Menton Correct) was taken off it and only opens when the board takes over 5 s, from the old copy in `efoil-tracks-2026.json`. The shared ones at Menton are `pmtvei6fnk1gv` and `pmssr3st48s6d`.
+
 ## The board no longer jumps at the start and finish line (29 December 2026, waiting for Antti's check in Safari)
 
 On `cursor/menton-film`. Antti saw the board jump at the line and guessed the swell.
