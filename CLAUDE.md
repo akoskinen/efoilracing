@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list` and `cursor/piet-points`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -404,7 +404,7 @@ Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap unde
 - Buoy sits on the buoy the rider comes to next, and cuts hard to the following one halfway along the water. Changing the rider there is a smooth swing or flight, never a cut (Antti, 27 December 2026; `createBuoyCamera`). Its lens is long far off and wide close by. The buoy it sits on is not drawn.
 - The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
 - A pause is a freeze (branch `cursor/replay-freeze`, 28 December 2026): the spray hangs in the air, streaks and all, and the camera keeps the distance and angle it had. A board or a moment first come to while paused gets the spray that led up to it.
-- Steering the camera under water during the tour along the racing line now ends the tour and dives at the board. Before, nothing went under for those 20 seconds.
+- Steering the camera, under water too, ends the flight along the path and goes to the board.
 
 ## Just landed: sharing a replay (waiting for Antti's check in Safari, on the iPhone and with a real phone scanning the code)
 
@@ -458,6 +458,16 @@ Branch `cursor/menton-film`, on top of `cursor/mouse-camera`, 29 December 2026. 
 - Antti checked the film's licence on 29 December 2026: it is good.
 - The painted houses and trees are left out where the film stands (`frontCover`).
 - 6,139 trees stand where the laser scan sees them (`townTrees.js`, `node tools/bakeTrees.mjs <venue id> <cache folder>`).
+
+## Just landed: the short flight along a new course (waiting for Antti's check in Safari, on the iPhone and with the pad)
+
+Branch `cursor/path-tour`, 29 December 2026. Piet found no throttle or lean control for some 20 seconds, until the blue line had gone round. Details are in the roadmap under "Milestone: the short flight along the path".
+
+- A course not ridden before on this device is shown in a flight of 8 to 10 seconds that always follows the path, higher the longer the course is. `pathTour.js` plans it, tested. A course whose buoys move counts as new.
+- The controls are there from the start. Riding, moving the camera, **Skip** or Escape ends the flight. Never hide the controls during it again.
+- **Show me the course** in the menu plays it again. It is off during a timed lap.
+- The path stays on the water until **Hide path**, and each course remembers that on the device. A shared replay shows it as it was sent and doesn't change the rider's own choice.
+- A course without a path borrows that of the same layout elsewhere (`pathLines`), so Valkenburgse meer and Empuria Brava show the Speedtrack's. It is only for showing: `lapCheck.js` never reads a borrowed line. Cascais and Miami still have none, so no flight.
 
 ## Next: commentary
 

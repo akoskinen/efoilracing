@@ -305,7 +305,7 @@ Antti: on the iPhone and the iPad the ride seems really slow. Four reasons, all 
 
 How fast the water crosses the lower part of the picture at 48 km/h, as screen heights a second times a constant: iPad 1.03 to 1.99, iPhone upright 1.51 to 2.07 (0.76 to 1.79 after a swipe at rest), sideways 1.48 to 2.03. At 10 km/h it is a little more than twice as fast on all of them. The desktop's camera and lens are as they were.
 
-A camera saved in the V panel but never moved off the old start follows the new one (`ownChase`). The tour keeps its old height (`CHASE_TOUR_PHONE`). Touch screens skip `CHASE_SURF`: they are low already.
+A camera saved in the V panel but never moved off the old start follows the new one (`ownChase`). The flight along the path has its own height (`tourPose` in `pathTour.js`). Touch screens skip `CHASE_SURF`: they are low already.
 
 ## Milestone: the speed lens (24 December 2026, waiting for Antti's check)
 
@@ -314,7 +314,7 @@ A camera saved in the V panel but never moved off the old start follows the new 
 - `CHASE_LENS`: 0.72 of the usual lens in chase, at every speed. `wantLens` in `engine.js` closes it only for race zoom, the overviews and the way up to the globe.
 - The start on a desktop was seen from 80 m up and 90 m behind, closing in until 45 km/h, which was the other half of the slow start. `CHASE_DEFAULTS` starts at 10 m and 19 m now, and stands closer still with the wide lens (about 6 and 12). A V camera saved with the old far view follows (`CHASE_FAR`). The phone and the surf spots had their own low start already.
 - At 25 km/h the water crosses the lower part of the picture more than five times as fast as before.
-- The flight along the racing line before a ride stays higher (`CHASE_TOUR`), or the course would rush by.
+- The flight along the path before a ride is higher (`tourPose` in `pathTour.js`), or the course would rush by.
 
 What follows is how it was for the two days before.
 
@@ -881,3 +881,14 @@ These came up and were settled. Do not reopen them as part of the milestones abo
 - Mast spray climbs halfway from the water to the underside of the board at full speed, not halfway along the 85 cm strut, and not up to the board. It leans with the mast and leaves from the trailing edge. Droplets stay visible until they hit the water, then a small ring fades in about a second. Droplets that would hit the board in a steep lean do **not** bounce. Rail spray and the wing tip are unchanged.
 - One marker that is a single course flies straight in, and the mesh loads when the flight lands. Several layouts on one spot that still share a marker open the list. Imagery stays Esri satellite.
 - A rail turn can be committed before the lean crosses upright. Shift or a stick click held through the middle still counts.
+
+## Milestone: the short flight along the path (29 December 2026, waiting for Antti's check)
+
+Branch `cursor/path-tour`. The flight took 20 s whatever the course, hid the thumb control all that time (about 22 s in all on an iPhone), played on every start, and on a small course like the Speedtrack the camera stayed at the board, where the line is too flat to read.
+
+- **The plan** (`planTour` in `pathTour.js`): 8 s up to 400 m of line, 10 s from 1200 m, easing in and out. The height goes by the pace, 34 to 110 m asked for, looking down 40°. The way it looks is the line's direction averaged until it turns no faster than 60°/s; on a course that goes round and round it turns only part of the way.
+- **In the ride** (`engine.js`): `startRideReveal` decides whether there is one (`tourWanted`), `beginTour` starts it once the buoys have faded in, `getRideIntro` moves it on, `endRideTour` ends it. The line is traced over the rest of itself drawn at 30%, so the whole course shows at once. It waits while the board setup or the sign-in is open.
+- **What ends it**: thumb, trigger, stick, arrow keys, a swipe or drag, the right stick, Skip, Escape, P, a replay. The camera is back at the board in about 2 s.
+- **Remembered on the device**: `efoil_seen_courses` and `efoil_hidden_paths`, by course and layout (`courseMark`). A flight broken off by going to the World Map is not counted as seen.
+- **A borrowed path** (`pathLines`): same `layoutKey`, moved by `layoutOrigin`. Points only, never the lap behind it, so it is no ghost and no lane for the lap check.
+- Checked in headless Chrome at iPhone (both ways), iPad and desktop sizes. The ground can still be white for the first seconds after a course link in an empty browser, while the satellite pictures load. That is older than this.
