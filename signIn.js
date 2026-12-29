@@ -2,8 +2,9 @@
 // signIn.js — the window for signing in with the eFoil Racing app.
 //
 // Opening it asks for a code at once. On a computer it is a QR code to scan, on a
-// phone a button that opens the app. The rider checks that the app shows the same
-// code and says yes there, and the window finds out by asking every few seconds.
+// phone a button that opens the app. The rider says yes there, and the window finds
+// out by asking every few seconds. Only on a computer are the two codes to be compared:
+// on a phone the app covers this window.
 // Signed in, it shows who, and their best on each Simulator board. Behind it is the
 // ride, blurred, as in the board setup. simBoard.js talks to the server.
 ////////////////////////////////////////////////////////////
@@ -97,7 +98,9 @@ export function createSignIn({ root, bindTap, phone, touch, onOpen, onClose, onS
     const ends = Date.now() + start.expiresIn * 1000;
     show({
       head: 'Sign in with eFoil Racing',
-      text: `${phone ? 'Open the app' : 'Scan this with your phone'} and say yes if it shows the same code.`,
+      text: phone ? 'Say yes in the eFoil Racing app.'
+        : touch ? 'Open the app here or scan this with your phone, and say yes in the app.'
+          : 'Scan this with your phone and say yes if it shows the same code.',
       start
     });
     while (ours()) {

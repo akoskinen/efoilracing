@@ -273,7 +273,14 @@ function refreshOnly() {
 }
 
 // --- Canvas sizing ---
+// The map runs under a phone's camera island and home bar. The figures on it don't.
+const edge = { left: 0, bottom: 0 };
+const safeInset = side => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--safe-${side}`)) || 0;
+
 function resizeCanvas() {
+  const at = wrap.getBoundingClientRect();
+  edge.left = Math.max(0, safeInset('left') - at.left);
+  edge.bottom = Math.max(0, safeInset('bottom') - (window.innerHeight - at.bottom));
   const dpr = window.devicePixelRatio || 1;
   canvas.width = Math.max(1, Math.round(wrap.clientWidth * dpr));
   canvas.height = Math.max(1, Math.round(wrap.clientHeight * dpr));
@@ -446,7 +453,7 @@ function drawGridLines(topLeft, botRight, step, color, labels = false) {
     ctx.moveTo(p.x, 0);
     ctx.lineTo(p.x, cssSize().h);
     ctx.stroke();
-    if (labels) ctx.fillText(`${x}m`, p.x + 3, cssSize().h - 6);
+    if (labels) ctx.fillText(`${x}m`, p.x + 3, cssSize().h - 6 - edge.bottom);
   }
   const y0 = Math.floor(botRight.y / step) * step;
   for (let y = y0; y <= topLeft.y; y += step) {
@@ -455,7 +462,7 @@ function drawGridLines(topLeft, botRight, step, color, labels = false) {
     ctx.moveTo(0, p.y);
     ctx.lineTo(cssSize().w, p.y);
     ctx.stroke();
-    if (labels) ctx.fillText(`${y}m`, 4, p.y - 3);
+    if (labels) ctx.fillText(`${y}m`, 4 + edge.left, p.y - 3);
   }
 }
 
@@ -846,7 +853,7 @@ function drawStartPos() {
 }
 
 function drawScaleBar(w, h) {
-  const x0 = 16, y0 = h - 22;
+  const x0 = 16 + (poster ? 0 : edge.left), y0 = h - 22 - (poster ? 0 : edge.bottom);
   let barLenPx, labelM;
 
   if (geoActive()) {
@@ -2659,10 +2666,10 @@ function openPresetsMenu() {
   presetsMenuWrap.classList.add('open');
   presetsMenu.classList.add('open');
   const at = btnPresets.getBoundingClientRect();
-  const left = Math.min(at.left, window.innerWidth - presetsMenu.offsetWidth - 8);
-  presetsMenu.style.left = `${Math.max(8, left)}px`;
+  const left = Math.min(at.left, window.innerWidth - presetsMenu.offsetWidth - 8 - safeInset('right'));
+  presetsMenu.style.left = `${Math.max(8 + safeInset('left'), left)}px`;
   presetsMenu.style.top = `${at.bottom + 4}px`;
-  presetsMenu.style.maxHeight = `${Math.max(200, window.innerHeight - at.bottom - 16)}px`;
+  presetsMenu.style.maxHeight = `${Math.max(200, window.innerHeight - at.bottom - 16 - safeInset('bottom'))}px`;
 }
 window.addEventListener('resize', closePresetsMenu);
 

@@ -20,6 +20,7 @@ const FRAME_S = 0.05;
 const MOST_FRAMES = 5500;
 const SEND_TRIES = 3;
 const RETRY_MS = 1500;
+const later = ms => new Promise(r => setTimeout(r, ms));
 
 // ── The key ──
 
@@ -76,8 +77,20 @@ export async function newSecret() {
 /** Whether this page may sign in at all: the server knows only the sim's own addresses. */
 export const canSignIn = () => !!globalThis.crypto?.subtle;
 
-/** A new code to say yes to: { code, link, expiresIn, verifier }. */
-export async function startSignIn() {
+/**
+ * A new code to say yes to: { code, link, expiresIn, verifier }. Asked for twice before
+ * giving up, so a short hiccup on the network doesn't show.
+ */
+export async function startSignIn({ wait = later } = {}) {
+  try {
+    return await askForCode();
+  } catch {
+    await wait(RETRY_MS);
+    return askForCode();
+  }
+}
+
+async function askForCode() {
   const { verifier, challenge } = await newSecret();
   const { status, body } = await call('/auth/start', { method: 'POST', body: { challenge } });
   const { code, link, expiresIn } = body?.data || {};
@@ -179,7 +192,7 @@ export const lapWaits = () => !!unsent;
  * Null when there is nothing to do: signed out, or a course without such a board.
  * Otherwise { ok, text, signIn }.
  */
-export async function sendLap(track, lap, { wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export async function sendLap(track, lap, { wait = later } = {}) {
   unsent = null;
   if (!keptKey()) return null;
   const run = crypto.randomUUID ? crypto.randomUUID() : `run-${Date.now()}-${Math.random()}`;
@@ -189,7 +202,7 @@ export async function sendLap(track, lap, { wait = ms => new Promise(r => setTim
 }
 
 /** The lap that waited, once the rider is signed in again. */
-export async function sendWaiting({ wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+export async function sendWaiting({ wait = later } = {}) {
   const job = unsent;
   unsent = null;
   return job && keptKey() ? send(job, wait) : null;
