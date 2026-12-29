@@ -11,6 +11,7 @@ import { createReplayTalk, freshApex, lapLines, startLine, stepApex, throttleSha
 import { readReplayLink, replayLink, SIM_ADDRESS, withoutReplay } from './replayLink.js';
 import { cardSize, createShareReplay } from './shareReplay.js';
 import { createSignIn } from './signIn.js';
+import { keepCloseClear } from './appClose.js';
 import { fetchMe, keptKey, sendLap, sendWaiting } from './simBoard.js';
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
@@ -12002,3 +12003,26 @@ function debugDirectionalCrossing() {
 // Create fullscreen button
 createFullscreenButton();
 updatePathButtonState();
+
+// Inside the app its Close button keeps clear of what is open, topmost first.
+{
+  const byId = id => document.getElementById(id);
+  const menuRoots = ['viewChrome', 'rideMeter', 'rideChrome', 'brandMark'].map(byId);
+  const mapRoots = ['atlasHud', 'atlasRace', 'atlasConfirm', 'viewChrome'].map(byId);
+  const inApp = keepCloseClear({
+    openPanel: () => soundDialog.open ? [soundDialog]
+      : signIn.open ? [byId('signIn')]
+      : shareReplay.open ? [byId('shareReplay')]
+      : highScoreManager.overlay.style.display === 'flex' ? [highScoreManager.overlay]
+      : boardSetup.open ? [byId('boardSetup')]
+      : atlas.open ? mapRoots
+      : chromeMenuOpen() ? menuRoots
+      : null
+  });
+  // Next to the app's Close, which leaves the simulator, ours only goes back to the ride.
+  if (inApp) {
+    for (const b of [highScoreManager.board.querySelector('.lb-close'), ...document.querySelectorAll('.signDone, .shareDone')]) {
+      b.textContent = 'Back';
+    }
+  }
+}

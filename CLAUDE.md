@@ -439,6 +439,7 @@ Branch `cursor/app-sign-in`, 29 December 2026. Details are in the roadmap under 
 - "eFoil Racing board" on the leaderboard is the app's own board. Never store it, and never copy it to ours.
 - Tests never post to the real server: they use a stand-in.
 - The app shows the sim as a page inside itself (branch `cursor/piet-points`, 29 December 2026). Signed in, the save dialog offers the signed-in name (`offeredName` in `highscores.js`). On a phone the sign-in window doesn't ask to compare codes, since the app covers it. Asking for a code is tried twice before it says it can't reach the server.
+- The app's Close button lies on the top edge with the phone sideways. `appClose.js` finds it a free place while a panel is open (branch `cursor/app-close`, 30 December 2026). Add any new full-screen panel to `openPanel` at the end of `engine.js`. In the app our own Close says Back.
 - Every page needs `viewport-fit=cover` and has to keep its buttons clear of the camera island and the home bar (`--safe-*` in `designer.html`), or it gets black strips on a phone held sideways.
 
 ## Just landed: the camera by trackpad and mouse, and a close view (waiting for Antti's check in Safari, on the iPhone and with the pad)

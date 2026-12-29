@@ -333,6 +333,11 @@
       #topbar > * { flex-shrink: 0; }
       #topbar .brand { display: none; }
     }
+    /* In the app with the phone sideways: the row ends before the app's Close button. */
+    @media (max-height: 500px) and (orientation: landscape) {
+      body.in-app #app { background: var(--panel); }
+      body.in-app #topbar { margin-right: calc(var(--safe-right) + 64px); padding-right: 8px; }
+    }
     @media (max-width: 760px) {
       #trackName { width: 150px; }
       #main { flex-direction: column; }
