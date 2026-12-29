@@ -967,7 +967,7 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
-	#replayBadge[hidden], #replayCamBtn[hidden], #replayShareBtn[hidden] { display: none; }
+	#replayBadge[hidden], #replayCamBtn[hidden], #replayShareBtn[hidden], #tourSkip[hidden] { display: none; }
 	/* Who and what the replay's camera is on. A tap goes to the next. */
 	#replayCamBtn, #replayShareBtn {
 	  position: absolute;
@@ -987,6 +987,26 @@
 	  touch-action: manipulation;
 	  -webkit-tap-highlight-color: transparent;
 	}
+	/* During the short flight along the path of a new course. */
+	#tourSkip {
+	  position: absolute;
+	  left: 50%;
+	  /* Clear of the lap time and the speed. */
+	  bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 172px);
+	  transform: translateX(-50%);
+	  z-index: 7;
+	  min-width: 88px;
+	  min-height: 46px;
+	  border: none;
+	  background: transparent;
+	  color: #7fd4ff;
+	  font: 600 18px/1.2 system-ui, -apple-system, Helvetica, sans-serif;
+	  text-shadow: 0 1px 2px #000, 0 0 2px #000;
+	  cursor: pointer;
+	  touch-action: manipulation;
+	  -webkit-tap-highlight-color: transparent;
+	}
+	#viewChrome button:disabled { opacity: .45; cursor: default; }
 	#replayShareBtn { bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 70px); }
 	#replayBadge i {
 	  width: 7px;
@@ -1525,6 +1545,7 @@
 	}
 	body.phone #viewChrome.menu-open > #boardRow { display: flex; }
 	body.phone #viewChrome.menu-open .viewChromeSep { display: none; }
+	body.phone #viewChrome.menu-open #pathChromeRow:not([hidden]) { display: flex; flex-direction: column; align-items: stretch; gap: 0; }
 	body.phone #viewChrome.menu-open .viewChromeRow a,
 	body.phone #viewChrome.menu-open .viewChromeRow button {
 	  width: 100%;
@@ -1539,6 +1560,7 @@
 	body.phone #replayBadge { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: var(--left); min-height: 44px; }
 	body.phone #replayCamBtn { bottom: calc(max(44px, env(safe-area-inset-bottom, 0px) + 28px) + 44px); left: var(--left); min-height: 44px; }
 	/* In the other corner, or it would lie on the list of riders with the phone held sideways. */
+	body.phone #tourSkip { bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 64px); }
 	body.phone #replayShareBtn { bottom: max(44px, env(safe-area-inset-bottom, 0px) + 28px); left: auto; right: var(--right); min-height: 44px; padding: 0 8px; }
 	body.phone #geoAttribution {
 	  left: var(--left);
@@ -1674,6 +1696,7 @@
   <button type="button" id="replayBadge" hidden aria-label="Leave the replay and ride (R)"><i aria-hidden="true"></i><b>Replay</b><span id="replayBadgeWho"></span><span class="dim">R to ride</span></button>
   <button type="button" id="replayCamBtn" hidden aria-label="Next camera (Tab)"></button>
   <button type="button" id="replayShareBtn" hidden aria-label="Share this replay (H)">H Share</button>
+  <button type="button" id="tourSkip" hidden aria-label="Skip the flight along the course">Skip</button>
   <div id="touchControls" aria-hidden="true">
 	<svg class="ll" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
 	<svg class="l" viewBox="0 0 16 28"><path d="M15 1 2 14l13 13"/></svg>
@@ -1716,6 +1739,8 @@
 	</div>
 	<div class="viewChromeRow" id="viewRow">
 	  <span class="chromeGroup" id="pathChromeRow" hidden>
+	    <button type="button" id="showCourseBtn">Show me the course</button>
+	    <span class="viewChromeSep" aria-hidden="true">&bull;</span>
 	    <button type="button" id="pathBtn">P Show Path</button>
 	    <span class="viewChromeSep" aria-hidden="true">&bull;</span>
 	  </span>

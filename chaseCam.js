@@ -91,11 +91,6 @@ export function ownChase(saved, start = CHASE_DEFAULTS) {
  */
 export const CHASE_SURF = Object.freeze({ slowHeightM: 7, slowBehindM: 19, slowLookDownDeg: 9 });
 
-/** Along the racing line before a ride: high enough that the course doesn't rush by. */
-export const CHASE_TOUR = Object.freeze({ slowHeightM: 40, slowBehindM: 50, slowLookDownDeg: 32 });
-/** The same on a phone. */
-export const CHASE_TOUR_PHONE = Object.freeze({ slowHeightM: 11, slowBehindM: 21, slowLookDownDeg: 23 });
-
 /** The settings to use at a surf spot. A rider's own slow camera stays. */
 export function surfChase(settings, start = CHASE_DEFAULTS) {
   return Object.keys(CHASE_SURF).some(k => settings[k] !== start[k]) ? settings : { ...settings, ...CHASE_SURF };

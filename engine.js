@@ -28,7 +28,7 @@ import { FIXED_BLADES, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
-  CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_TOUR, CHASE_TOUR_PHONE, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
+  CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
 } from "./chaseCam.js";
 import { buoyOutline, buoyReachM, buoyViews, drawChaseBuoys, chaseBuoysAvailable, chaseBuoyOccupies, warmBuoysUnder } from "./chaseBuoys3d.js";
 import { createTouchDrive, driveLayout, LEAN_PX, RAIL_PX } from "./touchDrive.js";
@@ -69,6 +69,7 @@ import { createBubbles, mastAir, tipAir } from './bubbles.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
+import { courseMark, courseSeen, pathHidden, pathLines, planTour, rememberPath, rememberSeen, tourPose } from './pathTour.js';
 import { HighScoreManager, offeredName } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
 import {
@@ -1118,7 +1119,7 @@ function stepDive(dt) {
   const ppm = pixelsPerMeter();
   const venue = isChaseZoom() && !atlas.open && !camFlight ? venueWater() : null;
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
-  if (!venue || venue.amount < 1 || introLineCameraFocus(rideIntroFrame)) {
+  if (!venue || venue.amount < 1 || courseTour) {
     Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null });
     stepGaze(dt, viewCamera(), 0, r);
     return;
@@ -2150,8 +2151,8 @@ const ATLAS_LAYER_TILE_MAX = 96;
 const ATLAS_ZOOM_ARRIVE = 0.62;
 const RIDE_REVEAL_MS = 500;
 const INTRO_STAGGER_MS = 100;
-const INTRO_LINE_MS = 20000;
 const INTRO_LINE_CAM_TAU = 0.62;
+const TOUR_REST_ALPHA = 0.3;
 let rideOverlay = 1;
 let rideOverlayFrom = 1;
 let rideOverlayTo = 1;
@@ -2170,6 +2171,8 @@ const INTRO_BACK_S = 2.5;
 let camFlight = null;
 // A flight lands on the board, so the board stays drawn while the course fades in.
 let rideIntroRiderOn = false;
+const tourSkipBtn = document.getElementById('tourSkip');
+const showCourseBtn = document.getElementById('showCourseBtn');
 const rideHudEls = [
   document.getElementById('rideMeter'),
   document.getElementById('lapHistory'),
@@ -2590,14 +2593,18 @@ function startRideReveal() {
   rideIntroT0 = 0;
   rideIntroFrame = null;
   introCamBack = 0;
-  if (trackHasPath(currentTrack)) {
-    revealHiddenPath(currentTrack);
-    setShowRacingLines(true);
-  }
+  courseTour = null;
+  const mark = courseMark(currentTrackKey, currentTrack);
+  const hasPath = trackHasPath(currentTrack);
+  if (hasPath) showOwnPath();
+  // Whoever is drawing the course knows it.
+  tourWanted = hasPath && currentTrackKey !== 'draft' && !recordLineId && !courseSeen(localStorage, mark);
   setRideHudOpacity(0);
 }
 
 function startRideConceal(onDone) {
+  courseTour = null;
+  tourWanted = false;
   rideIntroActive = false;
   rideIntroPending = false;
   rideIntroT0 = 0;
@@ -2663,8 +2670,11 @@ function stepRideIntro(now) {
   }
 }
 
-/** Leave the tour along the racing line: the course is all there, and the camera goes to the board. */
+/** Leave the flight along the path: the course is all there, and the camera goes to the board. */
 function endRideTour() {
+  if (courseTour || tourWanted) rememberSeen(localStorage, courseMark(currentTrackKey, currentTrack));
+  courseTour = null;
+  tourWanted = false;
   rideIntroActive = false;
   rideIntroFrame = null;
   setRideHudOpacity(1);
@@ -2681,16 +2691,66 @@ function turnBuoysInOrder() {
     .sort((a, b) => a.turnIndex - b.turnIndex);
 }
 
-function introFocusRacingLine() {
-  if (!showRacingLines) return null;
-  const vis = (currentTrack?.racingLines || []).filter(
-    l => l.visible !== false && l.points?.length >= 2
-  );
-  if (!vis.length) return null;
-  return vis.find(l => l.chase) || vis[0];
+/** The path of the course being ridden, its own or that of the same layout elsewhere. */
+let coursePathOf = { track: null, shared: -1, lines: [] };
+function coursePath(track) {
+  const shared = globalTrackPresets();
+  if (coursePathOf.track !== track || coursePathOf.shared !== shared.length || track?.racingLines?.length) {
+    coursePathOf = { track, shared: shared.length, lines: pathLines(track, shared.map(p => p.track)) };
+  }
+  return coursePathOf.lines;
 }
 
-function getRideIntro(now) {
+// The short flight along the path (pathTour.js): { line, plan, s }, seconds into it.
+let courseTour = null;
+let tourWanted = false;
+
+function beginTour() {
+  tourWanted = false;
+  const all = coursePath(currentTrack).filter(l => l.points?.length >= 2);
+  const shown = all.filter(l => l.visible !== false);
+  const line = shown.find(l => l.chase) || shown[0] || all[0];
+  const k = pixelsPerMeter();
+  const plan = line && planTour(racingLinePixelPath(line.points).map(p => ({ x: p.x / k, y: p.y / k })));
+  if (!plan) return;
+  courseTour = { line, plan, s: 0 };
+  zoomStopIndex = 0;
+  // What is left of a swipe on the map or round the board would end it at once.
+  touchView.stop();
+  padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
+}
+
+/** Riding ends the flight: a thumb on the control, a trigger, the stick or a key. */
+function riderTakesOver() {
+  const pad = racingPad();
+  return lapActive || !!touchDrive.at || pad.throttle > 0.05 || pad.steerOn || pad.rail ||
+    ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].some(k => keys[k]);
+}
+
+/** Where the camera is over and looks on the flight, or null when there is none. */
+function tourFocus() {
+  if (!courseTour) return null;
+  const k = pixelsPerMeter();
+  // It follows by that much later, so it is asked for that much ahead.
+  const at = courseTour.plan.camera(courseTour.s + INTRO_LINE_CAM_TAU);
+  return { x: at.x * k, y: at.y * k, heading: at.heading };
+}
+
+/** "Show me the course": the same flight again, from wherever the board is. */
+function showCourse() {
+  if (atlas.open || camFlight || lapActive || boardSetup.open || !trackHasPath(currentTrack)) return;
+  if (ghostReplay) setGhostReplay(false);
+  rideIntroRiderOn = true;
+  rideIntroActive = true;
+  rideIntroPending = false;
+  courseTour = null;
+  introCamBack = 0;
+  beginTour();
+  // All of the course is there already, so nothing has to fade in.
+  rideIntroT0 = -1e6;
+}
+
+function getRideIntro(now, dt) {
   if (!rideIntroActive) return null;
   if (!rideIntroT0) {
     return {
@@ -2699,8 +2759,6 @@ function getRideIntro(now) {
       turns: [],
       markers: 0,
       rider: rideIntroRiderOn ? 1 : 0,
-      lineProg: 0,
-      line: null,
       hud: 0
     };
   }
@@ -2715,18 +2773,15 @@ function getRideIntro(now) {
   const markersStart = turns.length ? lastTurnStart + RIDE_REVEAL_MS : turnStart;
   const markers = introFadeAt(age, markersStart);
   const rider = rideIntroRiderOn ? 1 : markers;
-  const hud = markers;
-  const line = introFocusRacingLine();
-  const lineStart = markersStart + RIDE_REVEAL_MS;
-  const lineProg = line
-    ? Math.max(0, Math.min(1, (age - lineStart) / INTRO_LINE_MS))
-    : 1;
-  if (gates >= 1 && markers >= 1 && lineProg >= 1) {
-    rideIntroActive = false;
-    setRideHudOpacity(1);
-    return null;
+  if (gates >= 1 && markers >= 1) {
+    if (tourWanted && !riderTakesOver()) beginTour();
+    else if (courseTour && !boardSetup.open && !signIn.open) courseTour.s += dt;
+    if (!courseTour || courseTour.s >= courseTour.plan.seconds || riderTakesOver()) {
+      endRideTour();
+      return null;
+    }
   }
-  return { gates, turnFade, turns, markers, rider, hud, line, lineProg };
+  return { gates, turnFade, turns, markers, rider, hud: markers };
 }
 
 function setAtlasOpen(on) {
@@ -3712,6 +3767,8 @@ bindChromeTap(document.getElementById('soundBtn'), stepSound);
 bindChromeTap(document.getElementById('pathBtn'), () => {
   toggleRacingPath();
 });
+bindChromeTap(document.getElementById('showCourseBtn'), showCourse);
+bindChromeTap(tourSkipBtn, endRideTour);
 bindChromeTap(document.getElementById('customizeGhostBtn'), () => {
   const panel = document.getElementById('ghostCustomize');
   setGhostCustomizeOpen(!panel?.classList.contains('open'));
@@ -4110,11 +4167,11 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 function trackHasRacingLines(track) {
-  return (track?.racingLines || []).some(l => l.visible !== false && l.points?.length >= 2);
+  return coursePath(track).some(l => l.visible !== false && l.points?.length >= 2);
 }
 
 function trackHasPath(track) {
-  return (track?.racingLines || []).some(l => l.points?.length >= 2);
+  return coursePath(track).some(l => l.points?.length >= 2);
 }
 
 function pathIsShown(track) {
@@ -4122,27 +4179,35 @@ function pathIsShown(track) {
 }
 
 function revealHiddenPath(track) {
-  const lines = track?.racingLines || [];
+  const lines = coursePath(track);
   if (!lines.length || trackHasRacingLines(track)) return;
   lines.forEach(l => {
     if (l.points?.length >= 2) l.visible = true;
   });
 }
 
+/** Show or hide the path. The choice is kept for this course. */
 function toggleRacingPath() {
   if (!trackHasPath(currentTrack)) return;
-  if (pathIsShown(currentTrack)) {
-    setShowRacingLines(false);
-    return;
-  }
-  revealHiddenPath(currentTrack);
-  setShowRacingLines(true);
+  if (courseTour) endRideTour();
+  const on = !pathIsShown(currentTrack);
+  if (on) revealHiddenPath(currentTrack);
+  setShowRacingLines(on);
+  rememberPath(localStorage, courseMark(currentTrackKey, currentTrack), on);
+}
+
+/** The path as this rider left it here: on the water until they hid it. */
+function showOwnPath() {
+  const on = !pathHidden(localStorage, courseMark(currentTrackKey, currentTrack));
+  if (on) revealHiddenPath(currentTrack);
+  setShowRacingLines(on);
 }
 
 // A shared replay shows the path as it was for whoever shared it. After that it is
 // the viewer's own again, unless they press P meanwhile.
 let linkPath = null;
 function showLinkPath(on) {
+  if (trackHasPath(currentTrack)) showOwnPath();
   linkPath = { was: pathIsShown(currentTrack), on };
   if (on) revealHiddenPath(currentTrack);
   setShowRacingLines(on);
@@ -5217,6 +5282,8 @@ function stepPadCamera(dt, list) {
 
 /** Move the chase camera: radians round the board, e-folds of height and of distance. */
 function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
+  // The flight along the path has its own camera. Moving it means the board's is wanted.
+  if (courseTour) endRideTour();
   takeShotByHand();
   if (!padChase) padChase = padChaseFromBlend();
   padChase.preset = null;
@@ -5229,8 +5296,6 @@ function moveChase(orbit, climb, zoom, farM = PAD_CHASE_FAR_M) {
   const to = Math.max(deepest, Math.min(hHi, climbTo(was, climb, Math.hypot(padChase.behindM, padChase.heightM))));
   padChase.heightM = Math.max(hLo, to);
   padChase.sinkM = Math.max(0, hLo - to);
-  // There is nothing to see under water on the tour, so diving goes to the board.
-  if (padChase.sinkM > 0 && introLineCameraFocus(rideIntroFrame)) endRideTour();
   // A glide keeps the angle down to the board and changes the distance.
   const d = Math.hypot(padChase.behindM, padChase.heightM) || 1;
   const want = Math.max(PAD_CHASE_NEAR_M, Math.min(Math.max(farM, d), d * Math.exp(zoom)));
@@ -5259,8 +5324,8 @@ function presetAfter(preset) {
 
 /** Glide in close behind the board, and stay there at every speed. */
 function goClose() {
-  // The tour along the racing line looks away from the board.
-  if (introLineCameraFocus(rideIntroFrame)) endRideTour();
+  // The flight along the path looks away from the board.
+  if (courseTour) endRideTour();
   touchView.stop();
   padCamVel.orbit = padCamVel.climb = padCamVel.zoom = 0;
   if (surfHold.on) Object.assign(surfHold, { to: surfHold.wave ? alongWave(heading) : heading, orbit: 0, pad: true });
@@ -5912,7 +5977,7 @@ function currentChasePose(tour = false) {
   return chaseFraming(
     kmh,
     pixelsPerMeter(),
-    padChase ? padChaseSettings() : tour ? { ...chaseSettings, ...(ON_PHONE ? CHASE_TOUR_PHONE : CHASE_TOUR) } : chaseFor(atSurfSpot),
+    tour ? tourPose(courseTour.plan.heightM) : padChase ? padChaseSettings() : chaseFor(atSurfSpot),
     liftM,
     lensPx() / focalLength(canvas.height || 1, canvas.width)
   );
@@ -6154,7 +6219,7 @@ function updateFollowCamera(dt) {
   const scaleA = 1 - Math.exp(-dt / CAM_SCALE_TAU);
   const oldS = followCam.scale || 1;
   const newS = oldS + (targetScale - oldS) * scaleA;
-  const focus = introLineCameraFocus(rideIntroFrame);
+  const focus = tourFocus();
   const replayLive = refreshGhostReplaySample();
   const replay = focus ? null : replayLive;
   if (focus) ghostReplaySample = null;
@@ -7764,6 +7829,7 @@ document.addEventListener('keydown', function(e) {
   }
 
   if (e.key === 'Escape') {
+    if (courseTour) endRideTour();
     const menu = document.getElementById('ghostCustomize');
     if (menu?.classList.contains('open')) setGhostCustomizeOpen(false);
   }
@@ -9860,20 +9926,6 @@ function polylinePointAt(pts, dist) {
 
 // Whether the whole line is on screen in the camera as it is now, tilted
 // or not, with a margin round the edge.
-function racingLineFitsView(pts) {
-  if (!pts || pts.length < 2 || !canvas.width || !canvas.height) return true;
-  const cam = viewCamera();
-  const pad = Math.max(56, Math.min(canvas.width, canvas.height) * 0.14);
-  const step = Math.max(1, Math.floor(pts.length / 400));
-  for (let i = 0; i < pts.length; i += step) {
-    const p = project(cam, pts[i].x, pts[i].y);
-    if (!p || p.x < pad || p.y < pad || p.x > canvas.width - pad || p.y > canvas.height - pad) {
-      return false;
-    }
-  }
-  return true;
-}
-
 // The stored line is a thinned path. Draw and follow a curve through it
 // so a buoy lap stays round without saving extra points. The curve is kept
 // until the points or the track's scale change.
@@ -9886,37 +9938,6 @@ function racingLinePixelPath(points) {
   const pts = sampleCentripetalPolyline(points, 1).map(p => trackMetersToPixel(p.x, p.y));
   racingLinePathCache.set(points, { key, pts });
   return pts;
-}
-
-// The course intro traces the racing line, and the camera follows the
-// tracing when the line does not fit on screen. That is decided once, as
-// the tracing starts: asking every frame flipped the answer as the camera
-// moved, and on a course close to fitting (the Tuorinniemi speed track)
-// the camera jerked between the line and the board.
-let introLineTour = null;   // { t0, line, follow }
-// The camera aims along the line this far either side of the tracing
-// point, so a hairpin turns it smoothly instead of segment by segment.
-const INTRO_LINE_AIM_M = 12;
-
-function introLineCameraFocus(intro) {
-  if (!intro?.line || intro.lineProg <= 0) return null;
-  const pts = racingLinePixelPath(intro.line.points);
-  if (pts.length < 2) return null;
-  if (!introLineTour || introLineTour.t0 !== rideIntroT0 || introLineTour.line !== intro.line) {
-    introLineTour = { t0: rideIntroT0, line: intro.line, follow: !racingLineFitsView(pts) };
-  }
-  if (!introLineTour.follow) return null;
-  const total = polylineLength(pts);
-  if (!(total > 1)) return null;
-  const at = total * intro.lineProg;
-  const p = polylinePointAt(pts, at);
-  const reach = INTRO_LINE_AIM_M * pixelsPerMeter();
-  const back = polylinePointAt(pts, Math.max(0, at - reach));
-  const ahead = polylinePointAt(pts, Math.min(total, at + reach));
-  if (Math.hypot(ahead.x - back.x, ahead.y - back.y) > 1) {
-    p.heading = Math.atan2(ahead.y - back.y, ahead.x - back.x);
-  }
-  return p;
 }
 
 function strokePolylineUntil(pts, untilLen) {
@@ -10038,22 +10059,22 @@ function drawOneRacingLine(line, color, progress) {
 }
 
 function drawTrackRacingLines(intro) {
-  if (!showRacingLines) return;
-  const lines = currentTrack?.racingLines;
-  if (!lines?.length) return;
-
-  if (intro) {
-    if (!intro.line || intro.lineProg <= 0) return;
-    const color = intro.line.color || RACING_LINE_COLORS[0];
-    drawOneRacingLine(intro.line, color, intro.lineProg);
+  // On the flight the line is traced, over the rest of it drawn faintly.
+  if (courseTour) {
+    const { line, plan, s } = courseTour;
+    const color = line.color || RACING_LINE_COLORS[0];
+    withDrawAlpha(TOUR_REST_ALPHA, () => drawOneRacingLine(line, color, 1));
+    drawOneRacingLine(line, color, plan.progress(s));
     return;
   }
-
-  lines.forEach((line, i) => {
+  if (!showRacingLines) return;
+  const alpha = intro ? intro.markers * (tourWanted ? TOUR_REST_ALPHA : 1) : 1;
+  if (alpha <= 0.001) return;
+  withDrawAlpha(alpha, () => coursePath(currentTrack).forEach((line, i) => {
     if (line.visible === false || !line.points || line.points.length < 2) return;
     const color = line.color || RACING_LINE_COLORS[i % RACING_LINE_COLORS.length];
     drawOneRacingLine(line, color, 1);
-  });
+  }));
 }
 
 function drawIdealLine() {
@@ -10204,7 +10225,7 @@ function gameLoop(timestamp) {
     stepRideIntro(timestamp);
   }
 
-  rideIntroFrame = getRideIntro(timestamp);
+  rideIntroFrame = getRideIntro(timestamp, rideSimPaused ? 0 : dt);
   if (rideIntroFrame) setRideHudOpacity(rideIntroFrame.hud);
 
   if (!settleReveal && !rideSimPaused) {
@@ -10613,6 +10634,8 @@ function syncReplayUi() {
 // Beside the lap time: your best lap on the left, the ghost on the right
 // (its lap time, or how far you are behind or ahead during a lap).
 function updateMeterSides() {
+  tourSkipBtn.hidden = !courseTour || atlas.open;
+  showCourseBtn.disabled = !!lapActive || !!courseTour;
   const bestEl = document.getElementById('meterBest');
   const ghostEl = document.getElementById('meterGhost');
   const laps = lapsMap.get(currentTrackKey) || [];
@@ -11264,8 +11287,8 @@ let touchPlaced = '';
 // The arrows and the power line never move. The circle follows the thumb and
 // waits at no power without one, and the numbers show only under a thumb.
 function syncTouchControls() {
-    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !rideIntroFrame &&
-        !boardSetup.open;
+    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !boardSetup.open &&
+        (!rideIntroFrame || rideIntroFrame.hud > 0.5);
     if (show !== touchShown) {
         touchEls.host.classList.toggle('on', show);
         touchShown = show;
