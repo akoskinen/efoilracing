@@ -370,7 +370,7 @@ export class HighScoreManager {
         display: flex;
         flex-direction: column;
         padding:
-          max(24px, env(safe-area-inset-top))
+          max(24px, var(--safe-top))
           max(36px, env(safe-area-inset-right))
           0
           max(36px, env(safe-area-inset-left));
@@ -722,7 +722,7 @@ export class HighScoreManager {
       }
       /* A phone on its side: hardly any height. */
       @media (max-height: 560px) {
-        .lb { padding-top: max(12px, env(safe-area-inset-top)); }
+        .lb { padding-top: max(12px, var(--safe-top)); }
         /* Room for the app's Close button after the longest course name (appClose.js). */
         .in-app .lb-head { gap: 64px; }
         .lb-kicker, .lb-filter-label { display: none; }

@@ -12,6 +12,7 @@ import { readReplayLink, replayLink, SIM_ADDRESS, withoutReplay } from './replay
 import { cardSize, createShareReplay } from './shareReplay.js';
 import { createSignIn } from './signIn.js';
 import { keepCloseClear } from './appClose.js';
+import { keepTopClear } from './safeTop.js';
 import { fetchMe, keptKey, sendLap, sendWaiting } from './simBoard.js';
 import { installSoundCheck, claimPlayer, testingPlayer } from './soundCheck.js';
 import { firstVisit, munichTrack, rideGuideStage, startPlace } from './firstRide.js';
@@ -12074,6 +12075,7 @@ updatePathButtonState();
   const byId = id => document.getElementById(id);
   const menuRoots = ['viewChrome', 'rideMeter', 'rideChrome', 'brandMark'].map(byId);
   const mapRoots = ['atlasHud', 'atlasRace', 'atlasConfirm', 'viewChrome'].map(byId);
+  keepTopClear();
   const inApp = keepCloseClear({
     openPanel: () => soundDialog.open ? [soundDialog]
       : signIn.open ? [byId('signIn')]

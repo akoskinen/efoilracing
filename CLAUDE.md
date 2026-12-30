@@ -481,6 +481,14 @@ Branch `cursor/piet-video`, 30 December 2026. Details are in the roadmap under "
 - Up to 1360 px wide, the leaderboard shows Time and Race right after the rider (`order` in `highscores.js`). Wider, the columns are as Antti set them.
 - `:hover` styles on links go in `@media (hover: hover)`: a finger leaves its hover behind.
 
+## Just landed: the home-screen web app fills the display (waiting for Antti's check on the iPhone)
+
+Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap under "The sim on the home screen".
+
+- Saved on the home screen, the page runs under the clock and fills the whole display. `safeTop.js` keeps it right when the phone turns. The icon is the Pegasus and the name eFoil Racing.
+- Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
+- iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

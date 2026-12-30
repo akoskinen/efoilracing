@@ -3,19 +3,39 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <!-- On the home screen the page has the whole display, under the clock too.
+       Otherwise iOS leaves room for its bar and loses count of it when the
+       phone turns: the page sat too high, or under a grey strip. -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="eFoil Racing">
+  <link rel="apple-touch-icon" href="img/home-icon.png">
   <title>eFoil Racing Prototype</title>
   <style>
+	/* Room for the clock and the camera island. safeTop.js puts it right when
+	   iOS forgets it, so ask for this, never for env() itself. */
+	:root { --clock: env(safe-area-inset-top, 0px); --safe-top: var(--clock); --page: 100dvh; }
+	/* From the home screen iOS lays a page out some 60 px shorter than the
+	   display, until something in it is as tall as the display. */
+	:root.full-page { --page: 100lvh; }
+	/* From the home screen iOS also blurs what lies a little way below its clock. */
+	@media (orientation: portrait) {
+	  :root.web-app { --safe-top: calc(var(--clock) + 18px); }
+	}
 	html, body {
 	  margin: 0;
 	  padding: 0;
 	  height: 100%;
-	  height: 100dvh;
+	  height: var(--page);
 	  width: 100%;
 	  background: #333;
 	  font-family: sans-serif;
 	  color: #fff;
 	  overflow: hidden;
 	}
+	/* So what is placed in the body goes by --page, not by the window. */
+	body { position: relative; }
 	#groundCanvas, #gameCanvas {
 	  position: absolute;
 	  inset: 0;
@@ -235,7 +255,7 @@
 
 	#rideChrome {
 	  position: absolute;
-	  top: max(12px, env(safe-area-inset-top, 0px));
+	  top: max(12px, var(--safe-top));
 	  left: max(14px, env(safe-area-inset-left, 0px));
 	  z-index: 6;
 	  display: flex;
@@ -467,7 +487,7 @@
 	  justify-content: center;
 	  gap: 14px;
 	  box-sizing: border-box;
-	  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+	  padding: max(20px, var(--safe-top)) max(20px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
 	}
 	body:is(.share-open, .sign-in-open) :is(#viewChrome, #rideChrome, #atlasHud, #geoAttribution) { visibility: hidden; }
 	:is(#shareReplay, #signIn):focus { outline: none; }
@@ -560,8 +580,8 @@
 	}
 	.setupBoard:active { cursor: grabbing; }
 	.setupLift, .setupTeam { position: absolute; pointer-events: none; }
-	.setupLift { left: max(36px, env(safe-area-inset-left)); top: max(32px, env(safe-area-inset-top)); height: 72px; }
-	.setupTeam { right: max(36px, env(safe-area-inset-right)); top: max(24px, env(safe-area-inset-top)); height: 132px; }
+	.setupLift { left: max(36px, env(safe-area-inset-left)); top: max(32px, var(--safe-top)); height: 72px; }
+	.setupTeam { right: max(36px, env(safe-area-inset-right)); top: max(24px, var(--safe-top)); height: 132px; }
 	.setupFoot {
 	  position: absolute;
 	  left: max(36px, env(safe-area-inset-left));
@@ -628,8 +648,8 @@
 	}
 	#boardSetup button:focus-visible { outline: 2px solid #7fd4ff; outline-offset: 3px; }
 	@media (max-width: 960px), (max-height: 560px) {
-	  .setupLift { height: 44px; left: max(20px, env(safe-area-inset-left)); top: max(20px, env(safe-area-inset-top)); }
-	  .setupTeam { height: 78px; right: max(20px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); }
+	  .setupLift { height: 44px; left: max(20px, env(safe-area-inset-left)); top: max(20px, var(--safe-top)); }
+	  .setupTeam { height: 78px; right: max(20px, env(safe-area-inset-right)); top: max(14px, var(--safe-top)); }
 	  .setupFoot { left: max(20px, env(safe-area-inset-left)); right: max(20px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); gap: 18px; }
 	  .setupChoices { left: max(20px, env(safe-area-inset-left)); width: 190px; }
 	  .setupRide { right: max(20px, env(safe-area-inset-right)); width: 190px; }
@@ -1057,7 +1077,7 @@
 	}
 	#viewChrome {
 	  position: fixed;
-	  top: max(10px, env(safe-area-inset-top, 0px));
+	  top: max(10px, var(--safe-top));
 	  right: max(10px, env(safe-area-inset-right, 0px));
 	  z-index: 1000;
 	  display: flex;
@@ -1463,8 +1483,9 @@
 	body.phone {
 	  --left: max(14px, env(safe-area-inset-left, 0px));
 	  --right: max(14px, env(safe-area-inset-right, 0px));
-	  --top: max(10px, env(safe-area-inset-top, 0px));
+	  --top: max(10px, var(--safe-top));
 	}
+	.web-app body { background: #0c1a22; }
 	body.phone #rideMeter {
 	  inset: 0;
 	  transform: none;
