@@ -268,10 +268,9 @@
 	  user-select: none;
 	  pointer-events: auto;
 	}
-	#rideChrome .hudLink:hover { text-decoration: underline; }
+	@media (hover: hover) { #rideChrome .hudLink:hover { text-decoration: underline; } }
 	#boardSetupBtn,
 	#ghostLabelBtn { white-space: nowrap; }
-	#ghostLabelBtn.off,
 	#soundBtn.off { opacity: 0.45; }
 	#soundBtn { white-space: nowrap; }
 	#soundCheck, #rideGuide {
@@ -771,7 +770,7 @@
 	  position: absolute;
 	  inset: -4px -8px;
 	}
-	.ghostChoice:hover { text-decoration: underline; }
+	@media (hover: hover) { .ghostChoice:hover { text-decoration: underline; } }
 	.ghostChoice.on { color: #fff; font-weight: 600; }
 	.ghostChoice.on::before { content: '\2713\00a0'; }
 	.ghostChoice:disabled {
@@ -1118,6 +1117,7 @@
 	  align-items: baseline;
 	  gap: 2px;
 	}
+	#trackLinks.oneLink :is(.viewChromeSep, #editTrackLink),
 	#pathChromeRow[hidden],
 	#cameraChromeRow[hidden],
 	:is(#cameraPanel, #swellPanel)[hidden] { display: none; }
@@ -1192,8 +1192,11 @@
 	#swellPanel .camNote:empty { display: none; }
 	#swellPanel.noSwell .camSlider,
 	#swellPanel.noSwell .camActions { display: none; }
-	#viewChrome a:hover,
-	#viewChrome button:hover { text-decoration: underline; }
+	/* A finger leaves its hover behind, and the menu opened with Leaderboard underlined. */
+	@media (hover: hover) {
+	  #viewChrome a:hover,
+	  #viewChrome button:hover { text-decoration: underline; }
+	}
 	#viewChrome .viewChromeSep {
 	  color: rgba(255,255,255,0.45);
 	  padding: 0 2px;
@@ -1745,7 +1748,7 @@
 	<div class="viewChromeRow">
 	  <button type="button" id="boardSetupBtn" aria-controls="boardSetup">C Board setup</button>
 	  <span class="viewChromeSep" aria-hidden="true">•</span>
-	  <button type="button" id="ghostLabelBtn" aria-pressed="true">N Ghost name</button>
+	  <button type="button" id="ghostLabelBtn">N Hide ghost name</button>
 	  <span class="viewChromeSep" aria-hidden="true">•</span>
 	  <button type="button" id="signInBtn" aria-controls="signIn">Sign in</button>
 	</div>

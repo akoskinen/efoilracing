@@ -58,6 +58,14 @@
     button.secondary { background: var(--panel-2); border: 1px solid var(--border); }
     .spacer { flex: 1; }
 
+    /* Back to the simulator, white like the one on the leaderboard. */
+    #btnBack {
+      display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+      min-height: 34px; padding: 0 14px; border-radius: 8px; background: #fff; color: #08202e;
+      font-size: 13px; font-weight: 650; text-decoration: none; white-space: nowrap;
+    }
+    #btnBack:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
     /* Track presets dropdown */
     .menu-wrap { position: relative; }
     .menu-panel {
@@ -137,7 +145,8 @@
       background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
       border-radius: 6px; padding: 5px 8px; font-size: 13px; width: 130px;
     }
-    .section textarea { width: 100%; resize: vertical; min-height: 44px; font-family: inherit; }
+    /* As tall as what is in it, the grey example too: its last line was cut off. */
+    .section textarea { width: 100%; resize: vertical; min-height: 44px; font-family: inherit; field-sizing: content; }
     .section textarea.tall { min-height: 72px; }
     .fieldLabel {
       display: block; color: var(--muted); font-size: 11px;
@@ -319,12 +328,16 @@
     /* ---------- Fingers and small screens ---------- */
     @media (pointer: coarse) {
       button, .menu-panel button.menu-item, .row select, .row input[type="number"], .row input[type="text"] { min-height: 44px; }
+      #btnBack { min-height: 44px; min-width: 68px; font-size: 15px; }
       .menu-track-actions button { min-height: 44px; padding: 4px 12px; font-size: 13px; }
       .buoyItem .mini, .lineItem .mini, .menu-row .del { min-width: 40px; min-height: 44px; }
       .lineItem .swatch { width: 26px; height: 26px; }
       .row input[type="checkbox"] { width: 24px; height: 24px; }
       /* Safari zooms the page into any field with smaller text. */
       #trackName, .row input, .row select, .section textarea, .lineItem .lineName { font-size: 16px !important; }
+      /* Safari doesn't count the grey example when it sizes a field. */
+      .section textarea { min-height: 66px; }
+      .section textarea.tall { min-height: 122px; }
       #hint { display: none; }
     }
     /* A phone, either way up: one row of buttons that slides sideways. */
@@ -332,6 +345,11 @@
       #topbar { flex-wrap: nowrap; overflow-x: auto; padding: max(6px, var(--safe-top)) max(8px, var(--safe-right)) 6px max(8px, var(--safe-left)); }
       #topbar > * { flex-shrink: 0; }
       #topbar .brand { display: none; }
+      /* The row slides, Back stays. The shadow hides what slides out past it. */
+      #btnBack {
+        position: sticky; left: 0; z-index: 2;
+        box-shadow: 0 0 0 6px var(--panel), calc(-8px - var(--safe-left)) 0 0 6px var(--panel);
+      }
     }
     /* In the app with the phone sideways: the row ends before the app's Close button. */
     @media (max-height: 500px) and (orientation: landscape) {
@@ -350,6 +368,7 @@
 <body>
 <div id="app">
   <div id="topbar">
+    <a id="btnBack" href="index.html" title="Back to the simulator">Back</a>
     <div class="brand">efoil.racing <span>Track Designer</span></div>
     <input id="trackName" type="text" placeholder="Track name" spellcheck="false">
     <div class="toolgroup">

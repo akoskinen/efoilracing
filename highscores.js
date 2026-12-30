@@ -580,6 +580,17 @@ export class HighScoreManager {
       .lb-none { color: rgba(255,255,255,0.32); }
       .lb-places { margin: 4px 0 0; font-size: 13px; color: rgba(255,255,255,0.62); }
       .lb-places[hidden] { display: none; }
+      /* Where not all of it fits, the time and Race come right after the rider.
+         They were out of sight on a phone (Piet, 30 December 2026). */
+      @media (max-width: 1360px) {
+        .lb-table {
+          --lb-cols: minmax(170px, 170fr) 7.4rem 5.2rem minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
+            5.6rem 6.4rem 6.4rem;
+        }
+        :is(.lb-header, .lb-row) > * { order: 2; }
+        :is(.lb-header, .lb-row) > .lb-lead { order: 0; }
+        :is(.lb-header, .lb-row) > :is(:nth-child(8), :nth-child(9)) { order: 1; }
+      }
       .lb-timecell { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
       .lb-source {
         font-size: 10px;
@@ -700,8 +711,8 @@ export class HighScoreManager {
       .lb:is(.editing, .picking) .lb-row.is-selected .lb-lead { background: rgba(127,212,255,0.2); }
       @media (max-width: 720px) {
         .lb-table {
-          --lb-cols: minmax(150px, 150fr) minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
-            5.2rem 6rem 6rem 6.6rem 4.8rem;
+          --lb-cols: minmax(150px, 150fr) 6.6rem 4.8rem minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
+            5.2rem 6rem 6rem;
         }
         .lb-header, .lb-row { column-gap: 12px; }
         .lb-time { font-size: 18px; }

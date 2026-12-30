@@ -900,3 +900,21 @@ Branch `cursor/path-tour`. The flight took 20 s whatever the course, hid the thu
 - **Remembered on the device**: `efoil_seen_courses` and `efoil_hidden_paths`, by course and layout (`courseMark`). A flight broken off by going to the World Map is not counted as seen.
 - **A borrowed path** (`pathLines`): same `layoutKey`, moved by `layoutOrigin`. Points only, never the lap behind it, so it is no ghost and no lane for the lap check.
 - Checked in headless Chrome at iPhone (both ways), iPad and desktop sizes. The ground can still be white for the first seconds after a course link in an empty browser, while the satellite pictures load. That is older than this.
+
+## Milestone: Piet's film (30 December 2026, waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/piet-video`. Piet asked for a white Back button in the designer and sent a screen recording from his phone in the app, to be searched for oddities. Found and fixed:
+
+- **No way back from the designer.** Back is the first button in the top row and stays put while the row slides on a phone. It opens the simulator at the last place ridden. The draft is saved on the device as always; it only asks when the browser had no room for it.
+- **A test ride of a sketch was a black void.** Without a place on the map there were no tiles, no sky and no water. `openWater.js` gives such a course the same water as the others, open to a level horizon: a map of one byte that says "far from shore", flat hills, and one plain tile to paint the water on. The wake, the reflections and the view from under water work there too. There is no swell, since there is no coast to work it out from. `?water=0` still shows the old look.
+- **The map as a patch in the sky from 5 km back to chase.** The tiles were chosen for the ride's zoom, 520 m round the board, while the eye was still kilometres up. Above 150 m of eye height `highChaseTiles` asks for what the camera really sees. Above 1200 m a plain dark tile lies under them all, so one still on its way is no hole to the sky.
+- **Camera did nothing.** In a phone's menu its panel opened under the list, out of sight. It scrolls into view now, as Swell did.
+- **No times on the leaderboard.** On a phone they were off to the right. Up to 1360 px Time and Race come right after the rider. The order in the page is unchanged, only the drawing (`order` in CSS).
+- **Leaderboard underlined when the menu opened**, from the finger's hover. Hover styles are only for a pointer that can hover.
+- **The thumb control's arrow stuck out beside the menu.** The control is hidden while the menu is open.
+- **Ghost name gave no answer.** The link says Hide or Show ghost name.
+- **Edit track and Back to Designer** were both there in a test ride and went to the same place. Only the second is left.
+- **The camera's name over a white beach** has a dark shadow.
+- **The designer's example texts were cut off.** The fields grow with their text, and are taller on touch, since Safari doesn't count the example.
+
+Looked at and left: Close covers the name field for about half a second while the designer loads, and trees and houses come in a moment after the map.
