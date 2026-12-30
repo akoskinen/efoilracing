@@ -30,6 +30,7 @@ import {
 import { addTurn, createHistory, deleteSelection, setBuoyType } from './trackEdit.js';
 import { keyIsForField } from './keyFocus.js';
 import { keepCloseClear } from './appClose.js';
+import { keepTopClear } from './safeTop.js';
 import { checkWriteToken, keepWriteToken, putCatalogueTrack, removeCatalogueTrack, writeToken } from './cloud.js';
 
 // --- DOM ---
@@ -3591,6 +3592,7 @@ refreshOnly();
 // Inside the app its Close button has the right end of the top edge to itself.
 {
   const windows = [...document.querySelectorAll('#shareModal, #exportModal, #briefingModal, .dialog')];
+  keepTopClear();
   keepCloseClear({ end: true, openPanel: () => {
     const open = windows.filter(w => w.classList.contains('open'));
     return open.length ? open : null;

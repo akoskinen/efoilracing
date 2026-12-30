@@ -918,3 +918,15 @@ Branch `cursor/piet-video`. Piet asked for a white Back button in the designer a
 - **The designer's example texts were cut off.** The fields grow with their text, and are taller on touch, since Safari doesn't count the example.
 
 Looked at and left: Close covers the name field for about half a second while the designer loads, and trees and houses come in a moment after the map.
+
+## The sim on the home screen (30 December 2026, waiting for Antti's check on the iPhone)
+
+Branch `cursor/web-app-rotate`. Antti saved the sim on the iPhone's home screen. After a turn to sideways and back, the page sat 62 px too high: the lap time and the speed under the blurred bar, a grey strip at the bottom.
+
+- **What iOS does.** By default a saved page starts below the clock, and iOS keeps count of that room itself. It loses count: on iOS 27 a start sideways leaves a 62 px strip on top. Antti's own shift did not show itself in the simulator (iOS 26.1, 27.0 and 27.2), but it is the same 62 px.
+- **The page now has the whole display** (`apple-mobile-web-app-status-bar-style` is `black-translucent`), so there is no such room to lose count of.
+- **iOS then lays the page out 62 px short**, on every page opened inside the app, until something in it is `100lvh` tall. `safeTop.js` sets `full-page` on the root for that, which `--page` follows. It must never do so on a page iOS keeps below the clock: that one would be pushed up under it.
+- **`--clock` and `--safe-top`.** `--clock` is what iOS says it takes, or what `safeTop.js` puts there when iOS gives the whole display and says 0. `--safe-top` adds 18 px upright in the web app, because iOS 27 blurs that much more below its clock.
+- **Icons keep their settings from the day they were added.** One added before this still starts below the clock. It works, but has to be removed and added again to get the new way, the Pegasus (`img/home-icon.png`) and the name eFoil Racing.
+- **Checked** in the simulator on iOS 27.2: started upright and sideways, turned both ways, the menu, the leaderboard, the board setup, the designer and back; an old icon turned; and iOS 26.1, where the page stays below the clock. Not checked on a real phone.
+- **When measuring this, mind the read-out.** Any element `100lvh` tall in the page makes iOS give the full height, so a test that measures with one hides the fault.
