@@ -133,6 +133,8 @@ The water round the board is simulated on the GPU now (`chaseWaves.js`): the hul
 
 The sim opens on the World Map until the player has ridden somewhere, then at the course or surf spot ridden last (Antti, 24 December 2026). A course link wins over both. `startPlace` in `firstRide.js` is the one rule, `openStartPlace` in `engine.js` runs it, and the last place is `efoil_last_ride_id` in localStorage. Shared courses load a moment after the start, so nothing is drawn until then (`startHold`), for at most 1.5 s before the map shows. A course link waits up to 40 s, with "Loading the course…", and says so when the course is not shared any more or couldn't be loaded (branch `cursor/course-links`, 29 December 2026). The board's list wins over the backup file unless it is later than 5 s and the file is there (`pickLibrary` in `trackSchema.js`, branch `cursor/course-list`). The player's own saved tracks never open by themselves.
 
+While the page loads, only the Pegasus shows. The links, the menu and the meter fade in with the first picture, when they work (`body.starting`, `showControls` in `engine.js`; branch `cursor/quiet-start`, 30 December 2026).
+
 On a first visit the map also shows the controls guide. Its **Let's GO!** button flies to SFT Munich; using the map dismisses it. The browser remembers the visit in `efoil_sim_visited`.
 
 `soundCheck.js` silently checks the players at startup. The sound dialog appears when playback needs a gesture. A saved mute skips the checks until unmute.
