@@ -121,7 +121,11 @@ export function mountCameraPanel({ button, row, panel, get, set, defaults, first
     if (open && visible && panel.hidden) onOpen?.();
     panel.hidden = !(open && visible);
     button.setAttribute('aria-expanded', open && visible ? 'true' : 'false');
-    if (!panel.hidden) refresh();
+    if (!panel.hidden) {
+      refresh();
+      // In a phone's menu it opens under the list, out of sight.
+      panel.scrollIntoView({ block: 'nearest' });
+    }
   };
   button.addEventListener('click', () => { open = !open; apply(); button.blur(); });
 

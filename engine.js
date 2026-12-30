@@ -58,6 +58,7 @@ import { mountCameraPanel } from "./cameraPanel.js";
 import { SWELL_RANGE_M, mountSwellPanel } from "./swellPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
+import { openTile, openWater } from "./openWater.js";
 import { coastField, scapeSwell, shoreDistance, venueScape } from "./venueScape.js";
 import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell } from "./swell.js";
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
@@ -584,6 +585,8 @@ function currentGeoTilePlan(forPrefetch) {
     tx = rsx - pos.x * target;
     ty = rsy - pos.y * target;
   }
+  const high = forPrefetch ? null : highChaseTiles();
+  if (high) return high;
   const look = forPrefetch ? geoLookaheadWorld() : 0;
   const world = cameraWorldBounds(forPrefetch ? 0.15 : 0.06, look, s, tx, ty);
   const merc = worldBoundsToMercator(world);
@@ -599,6 +602,33 @@ function currentGeoTilePlan(forPrefetch) {
     range.ty1 += GEO_PREFETCH_PAD_TILES + (hy > 0.3 ? extra : 0);
   }
   return expandChaseTileRange(range, forPrefetch);
+}
+
+// Coming down from an overview into chase the camera is still high, while the
+// zoom is already the ride's. Its tiles are few and small, and the course hung
+// in the empty sky as a patch (Piet's film, 30 December 2026). Until the eye is
+// down here, the tiles are those of what it sees.
+const CHASE_HIGH_EYE_M = 150;
+
+function highChaseTiles() {
+  if (!isChaseZoom() || camFlight) return null;
+  const cam = viewCamera();
+  const eyeM = cam.eyeZ / pixelsPerMeter();
+  if (!(eyeM > CHASE_HIGH_EYE_M)) return null;
+  const w = canvas.width;
+  const h = canvas.height;
+  const reach = Math.max(CHASE_TILE_REACH_M * pixelsPerMeter(), cam.eyeZ * 2.5);
+  const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (let iy = 0; iy <= 5; iy++) {
+    for (let ix = 0; ix <= 5; ix++) {
+      const p = unproject(cam, w * ix / 5, h * iy / 5, reach);
+      b.minX = Math.min(b.minX, p.x);
+      b.maxX = Math.max(b.maxX, p.x);
+      b.minY = Math.min(b.minY, p.y);
+      b.maxY = Math.max(b.maxY, p.y);
+    }
+  }
+  return chooseDrawZoom(worldBoundsToMercator(b), geoCanvasTransform.zoom);
 }
 
 // A straight-down view already covers the screen with the plain tile range.
@@ -801,7 +831,7 @@ let liftCache = null;
 function drawChaseGround(dim) {
   syncGroundSize();
   const cam = viewCamera();
-  const clear = geoCanvasTransform ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
+  const clear = seaShown() ? [12 / 255, 26 / 255, 34 / 255] : [0.133, 0.133, 0.133];
   let quads = [];
   chaseTileBlits = [];
   // With the whole lens under water nothing of the ground shows.
@@ -868,8 +898,14 @@ function drawChaseGround(dim) {
       }, liftCache);
       perfMark('lift');
     }
+    // From high up a tile still on its way left a hole down to the pale sky.
+    // Lower down the far hills' mesh lies under the tiles.
+    if (!camFlight && cam.eyeZ > SHORE_FADE_FROM_M * pixelsPerMeter()) {
+      quads = groundQuads(cam, [openTile(cam, pixelsPerMeter())]).concat(quads);
+    }
   } else if (!geoCanvasTransform) {
     updateGeoAttribution(false);
+    if (seaShown()) quads = groundQuads(cam, [openTile(cam, pixelsPerMeter())]);
   }
   if (!groundCanvas) return null;
   if (groundRenderer == null) {
@@ -884,12 +920,12 @@ function drawChaseGround(dim) {
   }
   if (!groundRenderer) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = geoCanvasTransform ? '#0c1a22' : '#222';
+    ctx.fillStyle = seaShown() ? '#0c1a22' : '#222';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     return null;
   }
   const air = dim != null ? chaseAirFor(cam, dim) : null;
-  const wave = geoCanvasTransform ? waveInput() : null;
+  const wave = seaShown() ? waveInput() : null;
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
     air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
@@ -911,8 +947,20 @@ function rideSceneAmount() {
   return 1 - smoothUnit((eyeM - SHORE_FADE_FROM_M) / (SHORE_FADE_TO_M - SHORE_FADE_FROM_M));
 }
 
+/** Is there water to ride on? A course without a place on the map lies on open sea (openWater.js). */
+function seaShown() {
+  return !!geoCanvasTransform || !SKIP_WATER;
+}
+
+const OPEN_MID = { x: 0, y: 0 };
+
 function venueWater() {
-  if (SKIP_WATER || !geoCanvasTransform) return null;
+  if (SKIP_WATER) return null;
+  if (!geoCanvasTransform) {
+    lastScape = null;
+    const amount = rideSceneAmount();
+    return amount > 0 ? openWater(OPEN_MID, pixelsPerMeter(), amount) : null;
+  }
   const scape = venueScape(currentTrack.geo.origin);
   if (!scape) return null;
   if (scape !== lastScape) {
@@ -998,7 +1046,8 @@ const SEA_EYE_CLEAR_M = 0.8;
 
 function stepSea(dt) {
   sea.time = rideNowMs() / 1000;
-  let venue = venueWater();
+  // No swell where there is no coast to work it out from.
+  let venue = geoCanvasTransform ? venueWater() : null;
   const asked = venue ? askedSwell(swellPlace(venue.scape)) : 0;
   if (asked === 0) venue = null;
   const scape = venue ? venue.scape : null;
@@ -1560,7 +1609,7 @@ function seaSlope(x, y, worldHeading) {
 
 // --- The board's waves (chaseWaves.js) ---
 function wavesSimulated() {
-  return !!(groundRenderer && groundRenderer.hasWaves && geoCanvasTransform && !SKIP_WAKE);
+  return !!(groundRenderer && groundRenderer.hasWaves && seaShown() && !SKIP_WAKE);
 }
 
 // Pressure is the push on the water at the middle of a source, in m/s². The
@@ -4525,6 +4574,8 @@ function parseURLParams() {
         }
         registerCustomTrack('draft', track);
         addDesignerLink('\u2190 Back to Designer', 'designer.html');
+        // It would go to the same place.
+        document.getElementById('trackLinks').classList.add('oneLink');
         selectTrack('draft');
       } catch (e) {
         console.warn('Could not load draft track:', e);
@@ -6537,6 +6588,9 @@ function drawZoomHint() {
   if (now < zoomHintUntil) {
     ctx.globalAlpha *= Math.min(1, (zoomHintUntil - now) / 400);
     ctx.fillStyle = '#fff';
+    // Over a white beach it is white on white.
+    ctx.shadowColor = 'rgba(0,0,0,0.85)';
+    ctx.shadowBlur = 5 * (canvas.width / (canvas.clientWidth || canvas.width));
     ctx.fillText(zoomStopTitle(zoomStopIndex) + (ON_PHONE ? '' : '  (Z)'), canvas.width / 2, 196);
   }
   ctx.restore();
@@ -10292,17 +10346,17 @@ function gameLoop(timestamp) {
   const reveal = rideOverlay;
   // The wash is light in the ride, and the globe's own from high up.
   const wash = intro ? intro.gates : reveal;
-  const near = geoCanvasTransform ? rideSceneAmount() : 0;
+  const near = seaShown() ? rideSceneAmount() : 0;
   const overlay = (0.32 + 0.10 * wash) * (1 - near) + (0.06 + 0.06 * wash) * near;
-  // On a real-world track the tilted view gets a sky, and the ground
-  // shader lays the wash itself, under the haze.
+  // The tilted view gets a sky, and the ground shader lays the wash itself,
+  // under the haze.
   // One camera for every view: chase, race zoom and the overviews are only
   // different poses of it, so the ground is always the same renderer.
   setGroundVisible(true);
-  const air = drawChaseGround(geoCanvasTransform ? overlay : null);
+  const air = drawChaseGround(seaShown() ? overlay : null);
   perfMark('ground');
   syncTouchControls();
-  if (geoCanvasTransform) {
+  if (seaShown()) {
     if (!air) {
       ctx.fillStyle = `rgba(6,14,20,${overlay})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -10340,8 +10394,8 @@ function gameLoop(timestamp) {
       ctx.restore();
     }
     if (!air) drawChaseHorizonFade();
-    if (air) drawSkyScrim();
   }
+  if (air && !under) drawSkyScrim();
   if (!shoreLayerShown) hideChaseShoreLayer();
   perfMark('city');
 
@@ -11299,7 +11353,8 @@ let touchPlaced = '';
 // The arrows and the power line never move. The circle follows the thumb and
 // waits at no power without one, and the numbers show only under a thumb.
 function syncTouchControls() {
-    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !boardSetup.open &&
+    // Behind the menu it can't be used, and its arrows stuck out at the sides.
+    const show = ridingByTouch() && !atlas.open && !ghostReplay && !camFlight && !boardSetup.open && !chromeMenuOpen() &&
         (!rideIntroFrame || rideIntroFrame.hud > 0.5);
     if (show !== touchShown) {
         touchEls.host.classList.toggle('on', show);
@@ -11910,8 +11965,7 @@ function toggleGhostLabel() {
 
 function syncGhostLabelBtn() {
   const btn = document.getElementById('ghostLabelBtn');
-  btn.setAttribute('aria-pressed', boardState.showLabel ? 'true' : 'false');
-  btn.classList.toggle('off', !boardState.showLabel);
+  btn.textContent = keyLabel(boardState.showLabel ? 'N Hide ghost name' : 'N Show ghost name');
 }
 
 boardSetup = createBoardSetup({

@@ -57,7 +57,7 @@ Chase, race zoom, 1 km and 5 km are now poses of one camera. Every view draws th
 - Stance, mast, spray and wake lengths are real metres. Gravity on the spray is real.
 - Buoy discs and racing-line arrows are real size and only grow to a few pixels once they would vanish (`groundFloorPx`). No ring round the board from high up (Antti, 23 December 2026): the wake shows where the rider is, and once that is under a pixel `drawFarWake` draws its last stretch as a fine white line. The pink ghost keeps its ring.
 - The **Z** cycle stays chase → race zoom → **1 km** → 5 km → chase. Keep `ZOOM_STOPS` as it is.
-- Known, older than this change: going from 5 km back to chase, the map shows as a floating patch against the sky for a moment while the camera tilts. The tilted tile range does not reach the horizon from that height.
+- While the eye is still high on the way from 5 km back to chase, the tiles are those of what the camera sees (`highChaseTiles`), with plain ground under any that are missing. Before, the map hung in the sky as a patch.
 
 ## Just landed: gamepad camera (waiting for Antti's Safari check with a pad)
 
@@ -471,6 +471,15 @@ Branch `cursor/path-tour`, 29 December 2026. Piet found no throttle or lean cont
 - **Show me the course** in the menu plays it again. It is off during a timed lap.
 - The path stays on the water until **Hide path**, and each course remembers that on the device. A shared replay shows it as it was sent and doesn't change the rider's own choice.
 - A course without a path borrows that of the same layout elsewhere (`pathLines`), so Valkenburgse meer and Empuria Brava show the Speedtrack's. It is only for showing: `lapCheck.js` never reads a borrowed line. Cascais and Miami still have none, so no flight.
+
+## Just landed: what Piet's film showed (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/piet-video`, 30 December 2026. Details are in the roadmap under "Milestone: Piet's film".
+
+- The designer has a white **Back** button, first in the top row. The draft is kept, so it asks nothing unless the browser had no room for it.
+- A course with no place on the map lies on open sea (`openWater.js`). Ask `seaShown()` whether there is water, and `geoCanvasTransform` only for what needs a real place.
+- Up to 1360 px wide, the leaderboard shows Time and Race right after the rider (`order` in `highscores.js`). Wider, the columns are as Antti set them.
+- `:hover` styles on links go in `@media (hover: hover)`: a finger leaves its hover behind.
 
 ## Next: commentary
 

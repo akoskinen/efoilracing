@@ -3175,6 +3175,10 @@ async function changeCatalogue(work, progress) {
     showState();
   }
 }
+// The draft is kept on this device, so nothing is lost by leaving, unless there was no room for it.
+document.getElementById('btnBack').addEventListener('click', e => {
+  if (!draftKept && hasUnsavedWork() && !confirm(`Go back to the simulator? Your changes to “${track.name || 'this track'}” could not be kept in this browser and will be lost.`)) e.preventDefault();
+});
 window.addEventListener('beforeunload', e => { if (busyNote) e.preventDefault(); });
 
 // Puts the draft in the catalogue: over the shared course `id`, or as a new one.
