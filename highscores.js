@@ -712,6 +712,8 @@ export class HighScoreManager {
       /* A phone on its side: hardly any height. */
       @media (max-height: 560px) {
         .lb { padding-top: max(12px, env(safe-area-inset-top)); }
+        /* Room for the app's Close button after the longest course name (appClose.js). */
+        .in-app .lb-head { gap: 64px; }
         .lb-kicker, .lb-filter-label { display: none; }
         .lb-filters { margin: 4px 0; gap: 0 36px; }
         .lb-status { margin: 0 0 4px; }
