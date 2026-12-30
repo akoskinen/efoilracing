@@ -758,6 +758,13 @@ A first visit on a slow line took about 20 s. The music and the wind (15 MB) beg
 - A link to a course that was taken off the list opened the map, or the course ridden last, without a word. It says so now. So does one that couldn't be loaded.
 - Tests: use a course that is on the live list. `pmuohdfmbdmiw` (SFT - Menton Correct) was taken off it and only opens when the board takes over 5 s, from the old copy in `efoil-tracks-2026.json`. The shared ones at Menton are `pmtvei6fnk1gv` and `pmssr3st48s6d`.
 
+## Nothing to press before it works (30 December 2026, branch `cursor/quiet-start`, waiting for Antti's check)
+
+Piet saw the desktop's links ("G Next lap", "R Replay", "C Board setup") on the phone for a moment while the page loaded. They are in `index.html`, so they showed before `engine.js` had made them work or taken the keys off for a phone.
+
+- `body.starting` is in the page from the start and hides the meter and both groups of links. `showControls` takes it off with the first frame of the ride or the map, and they fade in over 0.8 s (`body.arriving`).
+- The Pegasus stays on alone until then, also under "Loading the course…". A small script at the top of the body puts the phone's layout on at once, or the Pegasus would jump. It has the same rule as `ON_PHONE`: change both.
+
 ## The board no longer jumps at the start and finish line (29 December 2026, waiting for Antti's check in Safari)
 
 On `cursor/menton-film`. Antti saw the board jump at the line and guessed the swell.

@@ -96,7 +96,8 @@ const ctx = canvas.getContext('2d');
 const followCam = { tx: 0, ty: 0, scale: 1 };
 
 // A phone, held either way: a finger for a pointer and a short side under
-// 600 px. index.html lays the HUD out in the corners for it (body.phone).
+// 600 px. index.html lays the HUD out in the corners for it (body.phone), and
+// has the same rule at the top of its body, for the time before this file runs.
 const fingerPointer = matchMedia('(pointer: coarse)');
 const ON_PHONE = fingerPointer.matches && Math.min(screen.width, screen.height) < 600;
 if (fingerPointer.matches) setSprayDensity(0.5);
@@ -10159,6 +10160,15 @@ function perfShow() {
   perf.since = now;
 }
 
+// The links and the meter are hidden while the page loads (body.starting).
+// They come in with the first picture of the ride or the map, when they work.
+function showControls() {
+  const { classList } = document.body;
+  if (!classList.contains('starting')) return;
+  classList.replace('starting', 'arriving');
+  setTimeout(() => classList.remove('arriving'), 900);
+}
+
 function gameLoop(timestamp) {
   frameClockMs = timestamp;
   perfFrameStart();
@@ -10173,7 +10183,8 @@ function gameLoop(timestamp) {
     requestAnimationFrame(gameLoop);
     return;
   }
-  
+  showControls();
+
   if (!lastTimestamp) lastTimestamp = timestamp;
   let dt = (timestamp - lastTimestamp) / 1000;
   lastTimestamp = timestamp;

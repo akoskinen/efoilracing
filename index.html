@@ -1029,6 +1029,20 @@
 	#ghostTimeline {
 	  transition: opacity 0.3s ease, visibility 0s linear 0s;
 	}
+	/* Until the game runs, only the Pegasus: the links would do nothing yet.
+	   showControls() in engine.js lets them in. */
+	body.starting #rideMeter,
+	body.starting #rideChrome,
+	body.starting #viewChrome {
+	  opacity: 0 !important;
+	  visibility: hidden;
+	  transition: none;
+	}
+	body.starting #brandMark { opacity: 1 !important; }
+	body.arriving #brandMark,
+	body.arriving #rideMeter,
+	body.arriving #rideChrome,
+	body.arriving #viewChrome { transition: opacity 0.8s ease; }
 	/* The Pegasus shrinks to 65% while riding, its top edge fixed. */
 	body.hud-riding #brandMark {
 	  transform: translateX(-50%) scale(0.65);
@@ -1584,7 +1598,12 @@
 	}
   </style>
 </head>
-<body>
+<body class="starting">
+  <script>
+  // The phone's layout from the first picture on, or the Pegasus jumps when
+  // engine.js arrives. The rule is ON_PHONE there.
+  if (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600) document.body.classList.add('phone');
+  </script>
   <!-- Audio elements. 15 MB of sound would hold up the code, so none of it
        loads by itself: engine.js asks for it once it runs. -->
   <audio id="windAudio" src="wind.mp3" loop preload="none"></audio>
