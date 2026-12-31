@@ -5,13 +5,14 @@ import { checkPlayer, claimPlayer, testingPlayer } from './soundCheck.js';
 function player() {
   const { promise, resolve, reject } = Promise.withResolvers();
   return {
-    paused: true, calls: 0, currentTime: 0, resolve, reject,
+    paused: true, calls: 0, loads: 0, currentTime: 0, resolve, reject,
     play() {
       this.calls++;
       this.paused = false;
       return promise;
     },
-    pause() { this.paused = true; }
+    pause() { this.paused = true; },
+    load() { this.loads++; }
   };
 }
 
@@ -27,6 +28,8 @@ test('the permission check calls every player synchronously and waits for playba
   await Promise.resolve();
   assert.deepEqual(results, ['ready', 'blocked', 'error']);
   assert.ok(players.every(p => p.paused && !testingPlayer(p)));
+  // What Safari has read ahead would sound at the first real start.
+  assert.deepEqual(players.map(p => p.loads), [1, 0, 0]);
 });
 
 test('a late permission check cannot silence or rewind a race sound', async () => {
@@ -41,5 +44,6 @@ test('a late permission check cannot silence or rewind a race sound', async () =
   await Promise.resolve();
   assert.equal(p.paused, false);
   assert.equal(p.currentTime, 3);
+  assert.equal(p.loads, 0);
   assert.equal(p.volume, 0.6);
 });

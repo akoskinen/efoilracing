@@ -28,6 +28,8 @@ export function checkPlayer(audio, done) {
     tests.delete(audio);
     audio.pause();
     audio.currentTime = 0;
+    // Safari would play the piece it has read ahead before the first real start.
+    if (status === 'ready') audio.load();
     done(status);
   };
   tests.set(audio, finish);

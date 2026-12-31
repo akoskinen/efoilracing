@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps` and `cursor/clean-music` (with `cursor/empty-list`). Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -495,6 +495,13 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 - Saved on the home screen, the page runs under the clock and fills the whole display. `safeTop.js` keeps it right when the phone turns. The icon is the Pegasus and the name eFoil Racing.
 - Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
 - iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
+
+## Just landed: every lap's music starts clean (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/clean-music`, 31 December 2026. Details are in the roadmap under "Every lap's music starts clean".
+
+- Safari keeps up to half a second of a stopped track and plays it first at the next start, at full level. `pause()` and `currentTime = 0` don't clear it, only loading does. Start a track from its beginning through `startClean` (`cleanPlayer.js`), which loads it from a copy in memory.
+- A fade that has begun is never begun again (`fadeOutMusic`).
 
 ## Next: commentary
 

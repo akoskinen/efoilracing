@@ -933,3 +933,13 @@ Branch `cursor/web-app-rotate`. Antti saved the sim on the iPhone's home screen.
 - **Icons keep their settings from the day they were added.** One added before this still starts below the clock. It works, but has to be removed and added again to get the new way, the Pegasus (`img/home-icon.png`) and the name eFoil Racing.
 - **Checked** in the simulator on iOS 27.2: started upright and sideways, turned both ways, the menu, the leaderboard, the board setup, the designer and back; an old icon turned; and iOS 26.1, where the page stays below the clock. Not checked on a real phone.
 - **When measuring this, mind the read-out.** Any element `100lvh` tall in the page makes iOS give the full height, so a test that measures with one hides the fault.
+
+## Every lap's music starts clean (31 December 2026, waiting for Antti's check in Safari and on the iPhone)
+
+Antti: played again after the finish, a replay's old music went on for a moment from where it had stopped, and then the new music began. There were three causes.
+
+- Safari's player reads up to half a second ahead into the mixer. Stopped and wound back, it keeps that piece and plays it first at the next start, at full level, however long ago it was. In WebKit on the Mac this came in 3 of 10 starts, in the iPhone simulator in nearly all of them. Chrome doesn't do it. Only loading the track again throws the piece away, so `startClean` in `cleanPlayer.js` does that before every start but a track's first. Safari often downloads the whole track again when it loads (8 MB), so a copy is fetched once, at the first start, and loaded from memory after that. A pause in the middle of a lap goes on as before.
+- Leaving a replay while its music was still fading began the two-second fade again from full level. `fadeOutMusic` now lets a fade that has begun go on.
+- The sound check at the start left a piece behind in the same way. It loads each player again once it has played.
+
+Measured in the iPhone simulator, in the game: 0.4 to 0.5 s of old music at each restart before, none after. The music is first heard about half a second after the line there, as Safari needs that long to start a player.
