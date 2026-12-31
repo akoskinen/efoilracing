@@ -643,6 +643,8 @@ export class HighScoreManager {
       .lb-empty {
         position: sticky;
         left: 0;
+        /* Over the shade behind the riders, which would hide its first words. */
+        z-index: 1;
         max-width: calc(100vw - 72px);
         padding: 48px 8px;
         text-align: center;
