@@ -500,7 +500,7 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 
 Branch `cursor/app-country`, 31 December 2026. Details are in the roadmap under "Milestone: signing in, and the app's Simulator board".
 
-- Signed in, the save dialog offers the rider's country from the app (`riderCountry` in `simBoard.js`), as it does the name. A country the rider picks here instead holds until they sign out.
+- Signed in, the save dialog offers the country in the rider's app profile (`country` in `GET /me`, `riderCountry` in `simBoard.js`), as it does the name. None there means "Not set": never guess for a signed-in rider. A country picked in the dialog holds until they sign out or change it in the app, and goes only to our own board: the app's board always takes the profile's.
 - Signed out it is the last one picked, else a guess from the browser. American English is only the United States with a clock on American time (`guessCountry` in `countries.js`): Antti got "United States" from it.
 
 ## Just landed: every lap's music starts clean (waiting for Antti's check in Safari and on the iPhone)

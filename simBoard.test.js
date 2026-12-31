@@ -105,31 +105,23 @@ test('who is signed in, and signing out', async () => {
   assert.equal(keptKey(), null);
 });
 
-test('the country comes from the app, until the rider picks another', async () => {
-  const me = data => { answers['GET /me'] = { body: { data: { rider: 'Test R.', ...data } } }; };
+test('the country comes from the app profile, until the rider picks another', async () => {
+  const me = async data => {
+    answers['GET /me'] = { body: { data: { rider: 'Test R.', simBest: {}, ...data } } };
+    await fetchMe();
+    return riderCountry();
+  };
   assert.equal(riderCountry(), null, 'nobody is signed in');
   keepKey(KEY);
-  me({ simBest: { a: null }, laps: { a: [] } });
-  await fetchMe();
-  assert.equal(riderCountry(), null, 'no lap says it');
-  // The newest lap that has one, from the simulator or the water.
-  me({
-    simBest: { a: { time_ms: 24120, date: '2026-12-20', country: 'SE' }, b: null },
-    laps: { a: [{ date: '2026-12-30', country: '' }, { date: '2026-12-28', country: 'FI' }, { date: '2026-06-01', country: 'NO' }] }
-  });
-  await fetchMe();
-  assert.equal(riderCountry(), 'FI');
-  me({});
-  await fetchMe();
-  assert.equal(riderCountry(), 'FI', 'kept while the app says nothing new');
-  me({ country: 'EE', simBest: { a: { time_ms: 24120, date: '2026-12-20', country: 'SE' } } });
-  await fetchMe();
-  assert.equal(riderCountry(), 'EE', 'the profile itself wins, once the server sends it');
+  assert.equal(riderCountry(), null, 'not asked yet');
+  assert.equal(await me({}), null, 'the app said nothing');
+  assert.equal(await me({ country: '' }), '', 'the profile has none');
+  assert.equal(await me({ country: 'FI' }), 'FI');
   pickCountry('se');
-  await fetchMe();
-  assert.equal(riderCountry(), 'SE');
+  assert.equal(await me({ country: 'FI' }), 'SE');
   pickCountry('');
-  assert.equal(riderCountry(), '', 'none on purpose');
+  assert.equal(await me({ country: 'FI' }), '', 'none on purpose');
+  assert.equal(await me({ country: 'EE' }), 'EE', 'changed in the app since');
   forgetKey();
   assert.equal(riderCountry(), null);
 });
