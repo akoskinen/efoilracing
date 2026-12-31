@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////
 
 import { playCommentary, resetCommentaryQueue, setCommentaryMuted, voice, commentaryClips } from "./commentary.js";
+import { startClean } from './cleanPlayer.js';
 import { createReplayTalk, freshApex, lapLines, startLine, stepApex, throttleShare, turnLine } from './replayTalk.js';
 import { readReplayLink, replayLink, SIM_ADDRESS, withoutReplay } from './replayLink.js';
 import { cardSize, createShareReplay } from './shareReplay.js';
@@ -1868,6 +1869,7 @@ const AudioManager = {
     async playSound(soundId, level = 1) {
         const sound = this.sounds[soundId];
         claimPlayer(sound, level);
+        if (soundId === this.musicId) startClean(sound);
         sound.currentTime = 0;
         await sound.play();
     },
@@ -1889,7 +1891,7 @@ const AudioManager = {
     startMusic(startKmh) {
         this.fadeStart = null;
         this.stopSound(this.musicId);
-        this.musicId = lapSoundtrack(startKmh) === this.sounds.epic.getAttribute('src') ? 'epic' : 'music';
+        this.musicId = lapSoundtrack(startKmh) === 'game_music_epic.mp3' ? 'epic' : 'music';
         this.playSound(this.musicId, musicLevel(audioHeightM()))
             .catch(err => console.warn('Failed to play music:', err));
     },
@@ -1897,7 +1899,8 @@ const AudioManager = {
     fadeStart: null,
     lapLevel: 1,
     fadeOutMusic() {
-        this.fadeStart = performance.now();
+        // Already fading, it goes on. Begun again, the old music came back at full level.
+        this.fadeStart ??= performance.now();
     },
 
     step(dt, active) {

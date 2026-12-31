@@ -15,7 +15,7 @@
   var MODULES = [
     'appClose.js', 'backdrop.js', 'boards.js', 'boardSetup.js', 'bubbles.js', 'cameraPanel.js', 'chaseAir.js', 'chaseBoard3d.js', 'chaseBuoys3d.js',
     'chaseCam.js', 'chaseGround.js', 'chaseHills.js', 'chaseLand.js', 'chaseRings.js', 'chaseRock.js', 'chaseShore.js', 'chaseSpray.js',
-    'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js',
+    'chaseTown.js', 'chaseTrail.js', 'chaseWater.js', 'chaseWaves.js', 'cleanPlayer.js',
     'cloud.js', 'commentary.js', 'countries.js', 'designer.js', 'engine.js', 'firstRide.js', 'foilSetup.js', 'foilShapes.js', 'ghostPose.js', 'glLocations.js', 'globe.js', 'haptics.js',
     'helsinkiGpu.js', 'helsinkiMesh.js', 'helsinkiTiles.js', 'highscores.js', 'hillRing.js',
     'inflatedTetraBuoy.js', 'keyFocus.js', 'lapCheck.js', 'lapPath.js', 'mapPad.js', 'motorSound.js', 'mouseView.js', 'openWater.js', 'pathTour.js', 'propeller.js', 'qr.js', 'railTurn.js', 'realLaps.js', 'reef.js', 'replayCast.js', 'replayLink.js', 'replayShots.js', 'replayTalk.js', 'foam.js', 'rideHeight.js', 'riders.js', 'safeTop.js', 'shoreGeom.js',

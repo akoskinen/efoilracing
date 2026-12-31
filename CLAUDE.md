@@ -496,6 +496,13 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 - Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
 - iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
 
+## Just landed: every lap's music starts clean (waiting for Antti's check in Safari and on the iPhone)
+
+Branch `cursor/clean-music`, 31 December 2026. Details are in the roadmap under "Every lap's music starts clean".
+
+- Safari keeps up to half a second of a stopped track and plays it first at the next start, at full level. `pause()` and `currentTime = 0` don't clear it, only loading does. Start a track from its beginning through `startClean` (`cleanPlayer.js`), which loads it from a copy in memory.
+- A fade that has begun is never begun again (`fadeOutMusic`).
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
