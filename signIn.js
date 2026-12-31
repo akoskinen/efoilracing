@@ -126,7 +126,7 @@ export function createSignIn({ root, bindTap, phone, touch, onOpen, onClose, onS
     const mine = ++turn;
     const ours = () => open && turn === mine;
     const head = () => `Signed in as ${keptKey()?.rider || 'a rider'}`;
-    const text = 'Your laps on the official courses go to the Simulator board in the eFoil Racing app.';
+    const text = 'Your laps on the official courses go to the Simulator board in the eFoil Racing app. Your own laps from the water are on the leaderboard here.';
     show({ head: head(), text, signedIn: true });
     try {
       const me = await fetchMe();

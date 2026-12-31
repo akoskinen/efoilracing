@@ -293,7 +293,10 @@ Piet's "first working loop": sign in with the app, ride, see the lap on the Simu
 - In the app our own Close on the leaderboard, sign-in and share windows says **Back**, since the app's Close beside it leaves the simulator. In the designer the row of buttons ends before the cross at the right (`body.in-app`). Checked in headless Chrome with a stand-in for the app at three sizes; the iPhone app that listens waits for its next App Store release, Android later.
 - Marti's Track is our Race Days course. Our side names the side the rider passes on, the app's names where the buoy is, so `right` here is `left` there.
 
-**Next, in Piet's order:** the rider's own real laps as ghosts (`GET /me`), the Share button for a challenge link and opening with `?challenge=`, ghosts on the gear of the real ride, running challenges.
+- **The rider's own real laps** (branch `cursor/own-real-laps`, 31 December 2026). Signed in, the leaderboard also lists the rider's own approved laps from the water (`GET /me`, `fetchOwnLaps` in `simBoard.js`), to race and replay. A lap comes to everyone only when its rider turns on "Share my laps with the simulator" in the app (Settings, Privacy, Simulator; iPhone 1.11.0). One that isn't shared says "only you", is asked for with the rider's key (`/me/laps/{ref}`) and never goes into a share link. `withOwnLaps` puts the two lists together by the lap's id. They are asked for each time and kept nowhere, like the shared ones. Under On water, a rider who is signed out is told to sign in to see their own. Not marked in the list: a shared lap that is one's own.
+- The shade behind the rider's column kept the width of the list before (All, then On water on a phone) and hid the start of the times. It follows the column now.
+
+**Next, in Piet's order:** the Share button for a challenge link and opening with `?challenge=`, ghosts on the gear of the real ride, running challenges.
 
 ## Milestone: speed on touch screens (28 December 2026, waiting for Antti's check on the iPhone and iPad)
 

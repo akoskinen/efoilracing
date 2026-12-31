@@ -11870,6 +11870,9 @@ async function replayToShare() {
     on: known.find(g => g.ghost === on)?.id, view, eye, path: pathIsShown(currentTrack)
   });
   if (!link) {
+    if (ghosts.every(g => g.onlyYou)) {
+      return { problem: 'Only you can see this lap. To let others open it, turn on \u201cShare my laps with the simulator\u201d in the eFoil Racing app, under Settings, Privacy.' };
+    }
     return { problem: failed ? 'Couldn\u2019t reach the leaderboard. Try again in a moment.'
       : ghosts.length > 1 ? 'None of these laps is on the leaderboard, so nobody else can open them.'
         : 'This lap isn\u2019t on the leaderboard, so nobody else can open it. Save a lap when you finish it, then share that.' };
