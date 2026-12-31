@@ -8,7 +8,7 @@ globalThis.localStorage = {
   getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)
 };
 const {
-  fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, redeemSignIn,
+  fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, pickCountry, redeemSignIn, riderCountry,
   sendLap, sendWaiting, setupFromText, setupText, signOut, startSignIn, withOwnLaps
 } = await import('./simBoard.js');
 const { backwards, matchLayout } = await import('./realLaps.js');
@@ -103,6 +103,35 @@ test('who is signed in, and signing out', async () => {
   answers['GET /me'] = { status: 401 };
   assert.equal(await fetchMe(), null);
   assert.equal(keptKey(), null);
+});
+
+test('the country comes from the app, until the rider picks another', async () => {
+  const me = data => { answers['GET /me'] = { body: { data: { rider: 'Test R.', ...data } } }; };
+  assert.equal(riderCountry(), null, 'nobody is signed in');
+  keepKey(KEY);
+  me({ simBest: { a: null }, laps: { a: [] } });
+  await fetchMe();
+  assert.equal(riderCountry(), null, 'no lap says it');
+  // The newest lap that has one, from the simulator or the water.
+  me({
+    simBest: { a: { time_ms: 24120, date: '2026-12-20', country: 'SE' }, b: null },
+    laps: { a: [{ date: '2026-12-30', country: '' }, { date: '2026-12-28', country: 'FI' }, { date: '2026-06-01', country: 'NO' }] }
+  });
+  await fetchMe();
+  assert.equal(riderCountry(), 'FI');
+  me({});
+  await fetchMe();
+  assert.equal(riderCountry(), 'FI', 'kept while the app says nothing new');
+  me({ country: 'EE', simBest: { a: { time_ms: 24120, date: '2026-12-20', country: 'SE' } } });
+  await fetchMe();
+  assert.equal(riderCountry(), 'EE', 'the profile itself wins, once the server sends it');
+  pickCountry('se');
+  await fetchMe();
+  assert.equal(riderCountry(), 'SE');
+  pickCountry('');
+  assert.equal(riderCountry(), '', 'none on purpose');
+  forgetKey();
+  assert.equal(riderCountry(), null);
 });
 
 test('the course\u2019s metres go to the layout\u2019s and back', () => {

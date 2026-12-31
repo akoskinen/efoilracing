@@ -496,6 +496,13 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 - Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
 - iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
 
+## Just landed: the country comes from the app (waiting for Antti's check, signed in on the live site)
+
+Branch `cursor/app-country`, 31 December 2026. Details are in the roadmap under "Milestone: signing in, and the app's Simulator board".
+
+- Signed in, the save dialog offers the rider's country from the app (`riderCountry` in `simBoard.js`), as it does the name. A country the rider picks here instead holds until they sign out.
+- Signed out it is the last one picked, else a guess from the browser. American English is only the United States with a clock on American time (`guessCountry` in `countries.js`): Antti got "United States" from it.
+
 ## Just landed: every lap's music starts clean (waiting for Antti's check in Safari and on the iPhone)
 
 Branch `cursor/clean-music`, 31 December 2026. Details are in the roadmap under "Every lap's music starts clean".

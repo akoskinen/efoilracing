@@ -3,7 +3,8 @@
 //
 // Stored as an ISO 3166-1 alpha-2 code ("FI"), shown as a flag and the
 // country's name in the reader's language. The rider's choice is kept in
-// localStorage `efoil_country`; the first guess comes from the browser.
+// localStorage `efoil_country`; the first guess comes from the browser. A signed-in
+// rider's country comes from the app instead (offeredCountry in highscores.js).
 ////////////////////////////////////////////////////////////
 
 export const COUNTRY_CODES = (
@@ -53,21 +54,31 @@ export function countryChoices() {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The rider's last choice, else the browser's region ("en-FI" → "FI"). */
+/**
+ * The country the browser's languages name. American English is what many computers are
+ * set to anywhere, so it only counts as the United States with a clock on American time.
+ */
+export function guessCountry(langs, timeZone) {
+  for (const lang of langs || []) {
+    const locale = new Intl.Locale(lang);
+    const region = cleanCountry(locale.region || locale.maximize().region);
+    if (region === 'US' && !/^(America|US)\/|^Pacific\/Honolulu$/.test(timeZone || '')) continue;
+    if (region) return region;
+  }
+  return '';
+}
+
+/** The rider's last choice, else a guess from the browser ("en-FI" → "FI"). */
 export function savedCountry() {
   try {
     const saved = cleanCountry(localStorage.getItem(STORE_KEY));
     if (saved) return saved;
   } catch {}
   try {
-    const langs = (typeof navigator !== 'undefined' && navigator.languages) || [];
-    for (const lang of langs) {
-      const locale = new Intl.Locale(lang);
-      const region = cleanCountry(locale.region || locale.maximize().region);
-      if (region) return region;
-    }
-  } catch {}
-  return '';
+    return guessCountry(navigator.languages, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  } catch {
+    return '';
+  }
 }
 
 export function rememberCountry(code) {

@@ -25,7 +25,7 @@ const later = ms => new Promise(r => setTimeout(r, ms));
 
 // ── The key ──
 
-/** { token, expiresAt, rider }, or null when nobody is signed in here. */
+/** { token, expiresAt, rider, country, picked }, or null when nobody is signed in here. */
 export function keptKey(now = Date.now()) {
   try {
     const key = JSON.parse(localStorage.getItem(KEY_STORE));
@@ -37,8 +37,22 @@ export function keptKey(now = Date.now()) {
   }
 }
 
-export function keepKey({ token, expiresAt, rider }) {
-  localStorage.setItem(KEY_STORE, JSON.stringify({ token, expiresAt, rider: String(rider || '') }));
+export function keepKey({ token, expiresAt, rider, country, picked }) {
+  localStorage.setItem(KEY_STORE, JSON.stringify({
+    token, expiresAt, rider: String(rider || ''), country: cleanCountry(country), picked
+  }));
+}
+
+/** The country the signed-in rider represents: their own pick here ("" for none), else the app's. Null when unknown. */
+export function riderCountry() {
+  const key = keptKey();
+  return key?.picked ?? (key?.country || null);
+}
+
+/** The signed-in rider picked another country than the app's. It holds until they sign out. */
+export function pickCountry(code) {
+  const key = keptKey();
+  if (key) keepKey({ ...key, picked: cleanCountry(code) });
 }
 
 export function forgetKey() {
@@ -111,6 +125,15 @@ export async function redeemSignIn({ code, verifier }) {
   return 'waiting';
 }
 
+// The server doesn't say the rider's country by itself (31 December 2026), but each of their
+// laps carries the one in their profile when it was sent. The newest lap knows best.
+function countryIn(me) {
+  const laps = [...Object.values(me.simBest || {}), ...Object.values(me.laps || {}).flat()]
+    .filter(lap => cleanCountry(lap?.country))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return cleanCountry(me.country) || cleanCountry(laps[0]?.country);
+}
+
 /** The rider and their best laps on the Simulator boards, or null when signed out. */
 export async function fetchMe() {
   const key = keptKey();
@@ -119,7 +142,8 @@ export async function fetchMe() {
   if (status === 401) return null;
   if (status !== 200 || !body?.data) throw new Error('me ' + status);
   const rider = String(body.data.rider || key.rider);
-  if (keptKey()?.token === key.token) keepKey({ ...key, rider });
+  const now = keptKey();
+  if (now?.token === key.token) keepKey({ ...now, rider, country: countryIn(body.data) || now.country });
   const layouts = await askApp('/layouts').catch(() => []);
   const bests = Object.entries(body.data.simBest || {}).filter(([, row]) => row?.time_ms > 0).map(([code, row]) => ({
     code,
