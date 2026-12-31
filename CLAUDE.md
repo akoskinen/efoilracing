@@ -444,6 +444,13 @@ Branch `cursor/app-sign-in`, 29 December 2026. Details are in the roadmap under 
 - The app's Close button lies on the top edge with the phone sideways. `appClose.js` finds it a free place while a panel is open (branch `cursor/app-close`, 30 December 2026). Add any new full-screen panel to `openPanel` at the end of `engine.js`. In the app our own Close says Back.
 - Every page needs `viewport-fit=cover` and has to keep its buttons clear of the camera island and the home bar (`--safe-*` in `designer.html`), or it gets black strips on a phone held sideways.
 
+## Just landed: your own real laps when signed in (waiting for Antti's check, signed in on the live site)
+
+Branch `cursor/own-real-laps`, 31 December 2026. Details are in the roadmap under "Milestone: signing in, and the app's Simulator board".
+
+- Signed in, the leaderboard lists the rider's own approved laps from the water, shared or not. Everyone else sees them only when the rider turns on "Share my laps with the simulator" in the app.
+- A lap marked "only you" (`onlyYou`) is asked for with the rider's own key, and never goes into a share link. Never store these laps, and never show them to anyone else.
+
 ## Just landed: the camera by trackpad and mouse, and a close view (waiting for Antti's check in Safari, on the iPhone and with the pad)
 
 Branch `cursor/mouse-camera`, 29 December 2026. Details are in the roadmap under "Trackpad and mouse camera, and the close view".

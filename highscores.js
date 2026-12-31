@@ -9,8 +9,8 @@ import {
 import {
   packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel, isSharedCourse
 } from './trackSchema.js';
-import { fetchRealLaps, fetchRealLap } from './realLaps.js';
-import { fetchSimBoard, fetchSimLap, keptKey, setupText } from './simBoard.js';
+import { fetchRealLaps, fetchRealLap, findLayout } from './realLaps.js';
+import { canSignIn, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, keptKey, setupText, withOwnLaps } from './simBoard.js';
 import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
@@ -253,6 +253,8 @@ export class HighScoreManager {
     this.brands = [SIM_BRAND];
     this.cloudNote = '';
     this.realNote = '';
+    this.ownNote = '';      // about the signed-in rider's own ones
+    this.inApp = false;     // the eFoil Racing app knows this course
     this.realSeq = 0;
     this.loadSeq = 0;
     this.editing = false;
@@ -862,17 +864,22 @@ export class HighScoreManager {
     };
     scroll.addEventListener('scroll', cutHeader, { passive: true });
     // Every strip's picture lies exactly over the one behind them all.
-    if (window.ResizeObserver) new ResizeObserver(() => {
-      const [all, at] = [board.getBoundingClientRect(), list.getBoundingClientRect()];
-      const lead = header.firstChild.offsetWidth;
-      table.style.setProperty('--lb-lead', lead + 'px');
-      strips[0].style.height = header.offsetHeight + 'px';
-      strips[1].style.width = lead + 'px';
-      for (const strip of strips) Object.assign(strip.firstChild.style, {
-        left: all.left - at.left + 'px', top: all.top - at.top + 'px', width: all.width + 'px', height: all.height + 'px'
+    // Other laps can make the rider's column narrower or wider, so it is watched as well.
+    if (window.ResizeObserver) {
+      const lay = new ResizeObserver(() => {
+        const [all, at] = [board.getBoundingClientRect(), list.getBoundingClientRect()];
+        const lead = header.firstChild.offsetWidth;
+        table.style.setProperty('--lb-lead', lead + 'px');
+        strips[0].style.height = header.offsetHeight + 'px';
+        strips[1].style.width = lead + 'px';
+        for (const strip of strips) Object.assign(strip.firstChild.style, {
+          left: all.left - at.left + 'px', top: all.top - at.top + 'px', width: all.width + 'px', height: all.height + 'px'
+        });
+        cutHeader();
       });
-      cutHeader();
-    }).observe(list);
+      lay.observe(list);
+      lay.observe(header.firstChild);
+    }
 
     board.addEventListener('click', (e) => {
       const btn = e.target.closest('button');
@@ -1467,6 +1474,8 @@ export class HighScoreManager {
     this.cloudBrands = [];
     this.cloudNote = '';
     this.realNote = '';
+    this.ownNote = '';
+    this.inApp = false;
     this.updateBrands();
     if (!this.brands.includes(this.filters.brand)) this.filters.brand = 'all';
     this.overlay.innerHTML = '';
@@ -1518,25 +1527,41 @@ export class HighScoreManager {
   }
 
   // Laps ridden on the water, from the eFoil Racing app. Asked for each time
-  // the board opens and kept only while it is open (see realLaps.js).
+  // the board opens and kept only while it is open (see realLaps.js). Signed in,
+  // the rider's own are there too, for them alone unless they share them.
   async loadRealLaps() {
     const track = (window.trackConfigs || {})[this.trackKey];
     const seq = ++this.realSeq;
     const current = () => seq === this.realSeq && this.overlay.contains(this.board);
     if (!track) return;
+    let shared = [];
+    let own = [];
+    const show = () => {
+      this.realLaps = withOwnLaps(shared, own);
+      this.updateBrands();
+      this.render();
+    };
+    const noAnswer = () => {
+      if (current()) this.realNote = 'Couldn’t reach the eFoil Racing app for on-water laps.';
+    };
     try {
-      const laps = await fetchRealLaps(track);
-      if (!current()) return;
-      this.realLaps = laps;
-      this.realNote = '';
+      this.inApp = !!await findLayout(track);
     } catch {
-      if (!current()) return;
-      this.realNote = 'Couldn’t reach the eFoil Racing app for on-water laps.';
+      noAnswer();
     }
-    this.updateBrands();
-    this.render();
-    const rides = await Promise.all(this.realLaps.filter(lap => lap.hasGhost).slice(0, REAL_STATS)
-      .map(lap => fetchRealLap(lap.realRef, track).catch(() => null)));
+    if (!current()) return;
+    if (!this.inApp) return this.render();
+    // Each shows as it comes: one that is slow or fails doesn't hold up the other.
+    await Promise.all([
+      fetchRealLaps(track).then(laps => { shared = laps; }, noAnswer).then(() => current() && show()),
+      fetchOwnLaps(track).then(laps => { own = laps; }, err => {
+        if (current()) this.ownNote = err.status === 401 ? 'Sign in again to see your own on-water laps.' : 'Couldn’t load your own on-water laps.';
+      }).then(() => current() && show())
+    ]);
+    if (!current()) return;
+    const withRide = this.realLaps.filter(lap => lap.hasGhost).sort((a, b) => a.time - b.time);
+    const asked = new Set([...withRide.slice(0, REAL_STATS), ...withRide.filter(lap => lap.own).slice(0, REAL_STATS)]);
+    const rides = await Promise.all([...asked].map(lap => this.realRide(lap, track).catch(() => null)));
     if (!current()) return;
     const byId = new Map(rides.filter(Boolean).map(lap => [lap.id, lap]));
     if (!byId.size) return;
@@ -1545,6 +1570,11 @@ export class HighScoreManager {
       return ride ? { ...lap, distance: ride.distance, topKmh: ride.topKmh } : lap;
     });
     this.render();
+  }
+
+  /** A real lap with its ride. One that isn't shared is asked for with the rider's own key. */
+  realRide(lap, track) {
+    return lap.onlyYou ? fetchOwnLap(lap.realRef, track) : fetchRealLap(lap.realRef, track);
   }
 
   // The app's Simulator board. Kept only while the board is open, like the real laps.
@@ -1619,7 +1649,9 @@ export class HighScoreManager {
     const status = this.board.querySelector('.lb-status');
     status.textContent = this.filters.kind === 'app'
       ? 'The Simulator board in the eFoil Racing app: every rider\u2019s fastest simulator lap.' + (keptKey() ? '' : ' Sign in to be on it.')
-      : [this.cloudNote, this.realNote].filter(Boolean).join(' ');
+      : [this.cloudNote, this.realNote || this.ownNote,
+        this.filters.kind === 'real' && this.inApp && !this.ownNote && !keptKey() && canSignIn() ? 'Sign in to see your own on-water laps.' : ''
+      ].filter(Boolean).join(' ');
     const count = this.board.querySelector('.lb-edit-count');
     const remove = this.board.querySelector('.lb-edit-delete');
     const bar = this.board.querySelector('.lb-edit');
@@ -1673,7 +1705,7 @@ export class HighScoreManager {
       who.append(el('span', 'lb-name', lap.nickname));
       const when = formatWhen(lap.date);
       const place = this.courseKeys.length > 1 ? placeOf(lap.trackKey) : '';
-      const where = [place, when].filter(Boolean).join(' · ');
+      const where = [place, when, lap.onlyYou ? 'only you' : ''].filter(Boolean).join(' · ');
       if (where) who.append(el('span', 'lb-when', where));
       lead.append(who);
       li.append(lead);
@@ -1753,8 +1785,10 @@ export class HighScoreManager {
   async loadGhost(lap, rank = 0, trackKey = this.trackKey) {
     let onBoard = !!lap.onBoard;
     if (lap.realRef) {
-      lap = await fetchRealLap(lap.realRef, (window.trackConfigs || {})[trackKey]);
+      const { onlyYou } = lap;
+      lap = await this.realRide(lap, (window.trackConfigs || {})[trackKey]);
       if (!lap) throw new Error('no such course');
+      if (onlyYou) lap = { ...lap, onlyYou };
     } else if (lap.simRef) {
       lap = await fetchSimLap(lap.simRef, (window.trackConfigs || {})[trackKey]);
       if (!lap) throw new Error('no such course');
@@ -1808,6 +1842,7 @@ export class HighScoreManager {
     const mine = this.getScores(trackKey).filter(lap => lap && lap.id);
     let failed = false;
     const ids = await Promise.all(ghosts.map(async ghost => {
+      if (ghost.onlyYou) return null;
       const id = ghost.lapId || mine.find(lap => Math.abs(lap.time - ghost.time) < 0.002 && ghost.trackKey === trackKey)?.id;
       if (!id) return null;
       if (ghost.real || ghost.onBoard) return id;
@@ -1850,6 +1885,8 @@ export class HighScoreManager {
       setup: lap.setup || null,
       colour: lap.colour || null,
       real: !!lap.realRef,
+      // The rider's own lap from the water, that nobody else can open.
+      onlyYou: !!lap.onlyYou,
       // Shown under the name in the ride HUD: "#1 · Martinchel".
       // A real lap says so: "on water · 11 Apr".
       sourceNote: (lap.realRef
@@ -1883,7 +1920,7 @@ export class HighScoreManager {
       showNote(`Racing against ${lap.nickname} (${formatLap(lap.time)})`);
     } catch (error) {
       console.error('Error setting up ghost:', error);
-      showNote(error.status === 404 ? 'That lap is no longer shared.' : 'Couldn’t load that lap. Try again in a moment.', 3500);
+      showNote(error.status === 401 ? 'Sign in again to race your own on-water laps.' : error.status === 404 ? 'That lap is no longer shared.' : 'Couldn’t load that lap. Try again in a moment.', 3500);
     }
   }
 

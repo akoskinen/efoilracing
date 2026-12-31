@@ -7,10 +7,11 @@
 // and is kept in this browser only.
 //
 // The same server gives the real laps (realLaps.js), and the same rule holds for
-// the Simulator board read here: never store it, and never copy it to our own board.
+// the Simulator board and the rider's own real laps read here: never store them, and
+// never copy them to our own board.
 ////////////////////////////////////////////////////////////
 
-import { REAL_LAPS_URL, askApp, findLayout, plainGhost } from './realLaps.js';
+import { REAL_LAPS_URL, askApp, findLayout, plainGhost, realLapRide, realLapRow } from './realLaps.js';
 import { cleanCountry } from './countries.js';
 import { PARTS, setupNames } from './foilSetup.js';
 
@@ -127,6 +128,48 @@ export async function fetchMe() {
     rank: Number(row.rank) || 0
   }));
   return { rider, bests };
+}
+
+/** With the rider's key. Throws with the status on anything but an answer. */
+async function askMine(path) {
+  const key = keptKey();
+  const { status, body } = key ? await call(path, { token: key.token }) : { status: 401 };
+  if (status === 200 && body?.data) return body.data;
+  throw Object.assign(new Error('own laps ' + status), { status });
+}
+
+// Only the rider may see these, unless the app says they share them.
+const mine = lap => lap && { ...lap, own: true };
+
+/**
+ * The signed-in rider's own real laps on this course, shared with others or not. Empty
+ * when nobody is signed in or the app doesn't know the course.
+ */
+export async function fetchOwnLaps(track) {
+  if (!keptKey()) return [];
+  const layout = await findLayout(track);
+  if (!layout) return [];
+  const { laps } = await askMine('/me');
+  return (laps?.[layout.code] || []).map(raw => mine(realLapRow(raw))).filter(Boolean);
+}
+
+/** One of those laps with its ride, in the course's own metres. */
+export async function fetchOwnLap(ref, track) {
+  const layout = await findLayout(track);
+  return layout && mine(realLapRide(await askMine(`/me/laps/${encodeURIComponent(ref)}`), layout.place));
+}
+
+/**
+ * The shared laps and the rider's own as one list. A lap in both is the shared one, marked
+ * as the rider's. One that only the rider can see is `onlyYou`.
+ */
+export function withOwnLaps(shared, own) {
+  const ids = new Set(own.map(lap => lap.id));
+  const seen = new Set(shared.map(lap => lap.id));
+  return [
+    ...shared.map(lap => (ids.has(lap.id) ? { ...lap, own: true } : lap)),
+    ...own.filter(lap => !seen.has(lap.id)).map(lap => ({ ...lap, onlyYou: true }))
+  ];
 }
 
 /** Signed out here at once, and on the server when it can be reached. */

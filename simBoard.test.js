@@ -8,8 +8,8 @@ globalThis.localStorage = {
   getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)
 };
 const {
-  fetchMe, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, redeemSignIn,
-  sendLap, sendWaiting, setupFromText, setupText, signOut, startSignIn
+  fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, redeemSignIn,
+  sendLap, sendWaiting, setupFromText, setupText, signOut, startSignIn, withOwnLaps
 } = await import('./simBoard.js');
 const { backwards, matchLayout } = await import('./realLaps.js');
 
@@ -213,3 +213,41 @@ test('the board, and a lap of it back on our course', async () => {
 });
 
 forgetKey();
+
+const REAL = { ref: 'aa11', rider: 'Test R.', time_ms: 27500, date: '2026-07-11', board: { brand: 'Lift Foils', model: 'L5 Pro' }, ghost: true };
+
+test('the rider\u2019s own laps from the water are asked for with their key, and only on the app\u2019s courses', async () => {
+  assert.deepEqual(await fetchOwnLaps(track), []);
+  assert.equal(asked.length, 0, 'signed out, nothing is asked');
+  keepKey(KEY);
+  answers['GET /me'] = { body: { data: { rider: 'Test R.', laps: { 'international-speedtrack': [REAL], 'martis-track': [{ ...REAL, ref: 'bb22' }] } } } };
+  assert.deepEqual(await fetchOwnLaps(other), []);
+  const laps = await fetchOwnLaps(track);
+  assert.deepEqual(laps.map(l => [l.id, l.kind, l.own, l.time]), [['app:aa11', 'real', true, 27.5]]);
+  assert.equal(asked.at(-1).headers.Authorization, 'Bearer test-key');
+  assert.deepEqual([...store.keys()], ['efoil_app_key'], 'the laps are not kept');
+});
+
+test('one of them comes with its ride, on our course', async () => {
+  keepKey(KEY);
+  const frames = Array.from({ length: 101 }, (_, i) => [i * 0.275, i / 2, 0, 90, 36]);
+  answers['GET /me/laps/aa11'] = { body: { data: { ...REAL, frames } } };
+  const lap = await fetchOwnLap('aa11', track);
+  const at = matchLayout(LAYOUT, track)({ x: 0, y: 0 });
+  assert.equal(lap.ghostData.at(-1).time, 27.5);
+  assert.ok(Math.hypot(lap.ghostData[0].x - at.x, lap.ghostData[0].y - at.y) < 1e-6);
+  assert.ok(asked.every(a => !a.name.startsWith('GET /laps/')), 'never asked for as a shared one');
+});
+
+test('a key that ran out is an error, not an empty list', async () => {
+  keepKey(KEY);
+  answers['GET /me'] = { status: 401 };
+  await assert.rejects(fetchOwnLaps(track), err => err.status === 401);
+  assert.equal(keptKey(), null);
+});
+
+test('a lap that is shared too stands once, and the rest are only the rider\u2019s', () => {
+  const lap = id => ({ id });
+  assert.deepEqual(withOwnLaps([lap('a'), lap('b')], [{ ...lap('b'), own: true }, { ...lap('c'), own: true }]),
+    [{ id: 'a' }, { id: 'b', own: true }, { id: 'c', own: true, onlyYou: true }]);
+});

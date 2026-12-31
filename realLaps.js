@@ -179,10 +179,14 @@ export async function fetchRealLaps(track) {
 export async function fetchRealLap(ref, track) {
   const match = await findLayout(track);
   if (!match) return null;
-  const raw = await askApp(`/laps/${encodeURIComponent(ref)}`);
+  return realLapRide(await askApp(`/laps/${encodeURIComponent(ref)}`), match.place);
+}
+
+/** A lap that came with its frames, as a row with its ride. `place` is findLayout()'s. */
+export function realLapRide(raw, place) {
   const lap = realLapRow(raw);
   if (!lap) return null;
-  const ghost = ghostFromFrames(raw.frames, lap.time, match.place);
+  const ghost = ghostFromFrames(raw.frames, lap.time, place);
   return {
     ...lap,
     ghostData: ghost,
