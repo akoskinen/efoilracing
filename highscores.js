@@ -10,7 +10,9 @@ import {
   packLeaderboardGhostFrame, sampleGhostFrames, layoutKey, layoutOrigin, coursePlaceLabel, isSharedCourse
 } from './trackSchema.js';
 import { fetchRealLaps, fetchRealLap, findLayout } from './realLaps.js';
-import { canSignIn, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, keptKey, setupText, withOwnLaps } from './simBoard.js';
+import {
+  canSignIn, fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, keptKey, pickCountry, riderCountry, setupText, withOwnLaps
+} from './simBoard.js';
 import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
@@ -89,6 +91,11 @@ export function lastNickname() {
 /** The name to offer for a lap: the signed-in rider's, or the last one typed here. */
 export function offeredName() {
   return (keptKey()?.rider || '').trim().slice(0, 24) || lastNickname();
+}
+
+/** The country to offer for a lap: the signed-in rider's, or the last one picked here. */
+function offeredCountry() {
+  return riderCountry() ?? savedCountry();
 }
 
 function rememberNickname(name) {
@@ -1322,7 +1329,10 @@ export class HighScoreManager {
         if (input && input.value.trim() && nickname !== offeredName()) rememberNickname(nickname);
         const picker = document.getElementById('country-input');
         const country = cleanCountry(picker && picker.value);
-        rememberCountry(country);
+        // As with the name. Picked by the signed-in rider, it goes before the app's from now on.
+        const known = riderCountry();
+        if (known === null) rememberCountry(country);
+        else if (country !== known) pickCountry(country);
         setTimeout(() => {
           const mgr = window._highScoreManager;
           if (!mgr || !mgr.pendingScore) return;
@@ -1350,10 +1360,18 @@ export class HighScoreManager {
       this.followPosting(meta.posting);
       const picker = this.overlay.querySelector('#country-input');
       if (picker) {
-        const chosen = savedCountry();
+        const chosen = offeredCountry();
         picker.append(new Option('Not set', ''));
         for (const { code, name } of countryChoices()) {
           picker.append(new Option(`${countryFlag(code)} ${name}`, code, false, code === chosen));
+        }
+        // Signed in a moment ago, or before the sim asked for the country: ask now.
+        if (keptKey() && riderCountry() === null) {
+          let touched = false;
+          picker.addEventListener('change', () => { touched = true; });
+          fetchMe().then(() => {
+            if (!touched && picker.isConnected) picker.value = offeredCountry();
+          }, () => {});
         }
       }
       pauseGame();

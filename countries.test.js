@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanCountry, countryFlag, COUNTRY_CODES } from './countries.js';
+import { cleanCountry, countryFlag, COUNTRY_CODES, guessCountry } from './countries.js';
 import { normalizeLap, ghostTopKmh } from './cloud.js';
 
 test('country codes are cleaned to ISO alpha-2', () => {
@@ -10,6 +10,16 @@ test('country codes are cleaned to ISO alpha-2', () => {
   assert.equal(cleanCountry('Finland'), '');
   assert.equal(cleanCountry(null), '');
   assert.ok(COUNTRY_CODES.length >= 249);
+});
+
+test('American English is no United States away from American time', () => {
+  assert.equal(guessCountry(['en-US'], 'Europe/Helsinki'), '');
+  assert.equal(guessCountry(['en-US', 'fi-FI'], 'Europe/Helsinki'), 'FI');
+  assert.equal(guessCountry(['en'], 'Europe/Helsinki'), '');
+  assert.equal(guessCountry(['en-US'], 'America/New_York'), 'US');
+  assert.equal(guessCountry(['en-US'], 'Pacific/Honolulu'), 'US');
+  assert.equal(guessCountry(['nl-NL', 'en-US'], 'Europe/Amsterdam'), 'NL');
+  assert.equal(guessCountry(undefined, 'Europe/Helsinki'), '');
 });
 
 test('a flag is two regional indicators', () => {

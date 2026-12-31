@@ -8,7 +8,7 @@ globalThis.localStorage = {
   getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k)
 };
 const {
-  fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, redeemSignIn,
+  fetchMe, fetchOwnLap, fetchOwnLaps, fetchSimBoard, fetchSimLap, forgetKey, keepKey, keptKey, lapFrames, lapWaits, newSecret, pickCountry, redeemSignIn, riderCountry,
   sendLap, sendWaiting, setupFromText, setupText, signOut, startSignIn, withOwnLaps
 } = await import('./simBoard.js');
 const { backwards, matchLayout } = await import('./realLaps.js');
@@ -103,6 +103,27 @@ test('who is signed in, and signing out', async () => {
   answers['GET /me'] = { status: 401 };
   assert.equal(await fetchMe(), null);
   assert.equal(keptKey(), null);
+});
+
+test('the country comes from the app profile, until the rider picks another', async () => {
+  const me = async data => {
+    answers['GET /me'] = { body: { data: { rider: 'Test R.', simBest: {}, ...data } } };
+    await fetchMe();
+    return riderCountry();
+  };
+  assert.equal(riderCountry(), null, 'nobody is signed in');
+  keepKey(KEY);
+  assert.equal(riderCountry(), null, 'not asked yet');
+  assert.equal(await me({}), null, 'the app said nothing');
+  assert.equal(await me({ country: '' }), '', 'the profile has none');
+  assert.equal(await me({ country: 'FI' }), 'FI');
+  pickCountry('se');
+  assert.equal(await me({ country: 'FI' }), 'SE');
+  pickCountry('');
+  assert.equal(await me({ country: 'FI' }), '', 'none on purpose');
+  assert.equal(await me({ country: 'EE' }), 'EE', 'changed in the app since');
+  forgetKey();
+  assert.equal(riderCountry(), null);
 });
 
 test('the course\u2019s metres go to the layout\u2019s and back', () => {
