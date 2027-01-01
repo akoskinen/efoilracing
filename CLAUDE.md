@@ -511,7 +511,7 @@ Branch `cursor/clean-music`, 31 December 2026. Details are in the roadmap under 
 - Safari keeps up to half a second of a stopped track and plays it first at the next start, at full level. `pause()` and `currentTime = 0` don't clear it, only loading does. Start a track from its beginning through `startClean` (`cleanPlayer.js`), which loads it from a copy in memory.
 - A fade that has begun is never begun again (`fadeOutMusic`).
 
-## Just landed: a fair leaderboard (waiting for Antti's check in Safari, on the iPad and the iPhone, and for his OK to update the live board)
+## Just landed: a fair leaderboard (waiting for Antti's check in Safari, on the iPad and the iPhone)
 
 Branch `cursor/fair-leaderboard`, on top of `cursor/ipad-top`, 1 January 2027. Details are in the roadmap under "Milestone: a fair leaderboard".
 
@@ -519,7 +519,7 @@ Branch `cursor/fair-leaderboard`, on top of `cursor/ipad-top`, 1 January 2027. D
 - Call riders who are not signed in **guests**. A guest's name belongs to the browser that used it first, and the next one gets "Superman 2". The number a browser is known by (`efoil_guest`) is kept on the board only as a hash and never sent out.
 - The green "verified" badge is for laps saved signed in, under the rider's own name from the app. The page says so, our board can't check it: that needs an anonymous rider ID from the app's server.
 - The board clears away only a guest's own slower simulator laps (`tidyGuest` in `worker.js`). Never a signed-in rider's, never one from before this, never one in a shared replay. **Nothing here may ever delete anything from the app's server.**
-- **The live board has to be changed before the page goes live**: back up, `migrate-2027-01-01-riders.sql`, then the worker. Only with Antti's OK. The old page works with the new board and the new page with the old board, but badges are only kept once it is changed.
+- The live board was changed on 1 January 2027, with Antti's OK: the new columns (`migrate-2027-01-01-riders.sql`) and the worker. Its 105 laps are as they were. A backup from just before is `board-2027-01-01-before-riders.sql` in `~/Sites/efoilracing-backups/`. The old page works with it too.
 
 ## Next: commentary
 
