@@ -277,6 +277,26 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 
+## Milestone: a fair leaderboard
+
+Branch `cursor/fair-leaderboard`, 1 January 2027. In the simulator a rider can do a hundred laps a day, and each of them had a row.
+
+| Period | Signed in | Guest |
+|---|---|---|
+| 24 hours | every lap | the fastest |
+| 7 days | the 5 fastest | the fastest |
+| Season (calendar year) | the fastest | the fastest |
+| All time | the fastest | the fastest |
+
+- **Rows.** `leaderRows` in `lapRules.js`, used by `listed` in `highscores.js`. A real lap and a simulator lap of the same rider don't push each other out. Days count back from now. The app gives only the day of a lap, so that whole day counts (`dayOnly`). The editor (Cmd-C, Cmd-E) still lists every lap.
+- **Riders: All, Signed in** filters out the guests. Laps from the water count as signed in.
+- **Names.** `POST /names` says which name a guest would get, and the save dialog shows it under the name. Saving the lap takes it. Names are compared without capitals and extra spaces (`nameKey`, one copy in `lapRules.js` and one in the worker). A signed-in rider's name is theirs even if a guest had it first. A cleared browser loses its names, and signing in is the cure.
+- **What the board keeps.** A guest's faster lap replaces the slower ones before it. A slower one after it stays a week, so it can show under 24 hours and 7 days, then goes unless it is the season's fastest. The clearing runs when that guest saves a lap on that course. Laps in a shared replay are marked when the link is made (`POST /laps/keep`) and stay. Laps of signed-in riders all stay for now: who they are can't be checked until the app's server gives an anonymous rider ID.
+- **Older laps** have no `rider_id`, so nothing clears them away. They count as guest laps, grouped by name.
+- **Room.** `GET /laps?most=6` sends at most six laps of each rider, except for 24 hours and in the editor.
+- **Columns.** A long place name used to stretch the rider's column and push the time out of sight. It wraps now (`contain: inline-size` on `.lb-who`), and an upright phone shows rider, time and Race side by side.
+- **Tablets** have a **B Leaderboard** link, since without a keyboard there was no way to it but Replay. Held upright, the links keep clear of the Pegasus.
+
 ## Milestone: signing in, and the app's Simulator board (29 December 2026, waiting for a test with Piet)
 
 Piet's "first working loop": sign in with the app, ride, see the lap on the Simulator board. `simBoard.js` talks to the server, `signIn.js` is the window, `simBoard.test.js` tests both sides of the talk with a stand-in.

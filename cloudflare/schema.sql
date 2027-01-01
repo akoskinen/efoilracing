@@ -23,8 +23,20 @@ CREATE TABLE IF NOT EXISTS laps (
   top_kmh REAL,
   country TEXT,
   setup TEXT,
-  colour TEXT
+  colour TEXT,
+  name_key TEXT,
+  rider_id TEXT,
+  verified INTEGER NOT NULL DEFAULT 0,
+  shared INTEGER NOT NULL DEFAULT 0
 );
+
+-- Whose a name is: a guest's browser, as a hash, or 'app' for a rider of the eFoil Racing app.
+CREATE TABLE IF NOT EXISTS names (
+  key TEXT PRIMARY KEY,
+  owner TEXT NOT NULL
+);
+
 
 CREATE INDEX IF NOT EXISTS laps_track_time ON laps (track_key, time_s);
 CREATE INDEX IF NOT EXISTS laps_track_ridden ON laps (track_key, ridden_at);
+CREATE INDEX IF NOT EXISTS laps_track_name ON laps (track_key, name_key);

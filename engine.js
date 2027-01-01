@@ -75,7 +75,7 @@ import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFi
 import { checkLap } from './lapCheck.js';
 import { courseMark, courseSeen, pathHidden, pathLines, planTour, rememberPath, rememberSeen, tourPose } from './pathTour.js';
 import { HighScoreManager, offeredName } from './highscores.js';
-import { SIM_BRAND, SIM_BOARD, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
+import { SIM_BRAND, SIM_BOARD, keepLaps, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
 import {
   normalizeTrack, decodeTrackFromParam, DRAFT_STORAGE_KEY, LINE_CAPTURE_KEY,
   saveDraft,
@@ -10798,9 +10798,9 @@ function setChromeMenuOpen(on) {
     swellPanel?.close();
   }
 }
+bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
 if (ON_PHONE) {
   bindChromeTap(document.getElementById('menuBtn'), () => setChromeMenuOpen(!chromeMenuOpen()));
-  bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
   // Picking something closes the menu, after the tap has done its work.
   // The camera and swell panels open inside it and stay until Menu is tapped again.
   viewChromeEl.addEventListener('pointerup', e => {
@@ -11880,6 +11880,8 @@ async function replayToShare() {
       : ghosts.length > 1 ? 'None of these laps is on the leaderboard, so nobody else can open them.'
         : 'This lap isn\u2019t on the leaderboard, so nobody else can open it. Save a lap when you finish it, then share that.' };
   }
+  // The app's own laps are not on our board.
+  keepLaps(known.map(g => g.id).filter(id => !id.startsWith('app:')));
   const missing = ghosts.length - known.length;
   const names = known.map(g => ghostNameText(g.ghost) || 'Rider');
   return {
