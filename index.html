@@ -20,9 +20,9 @@
 	   display, until something in it is as tall as the display. */
 	:root.full-page { --page: 100lvh; }
 	/* From the home screen iOS also blurs what lies a little way below its clock. */
-	@media (orientation: portrait) {
-	  :root.web-app { --safe-top: calc(var(--clock) + 18px); }
-	}
+	:root.web-app { --safe-top: calc(var(--clock) + var(--blur, 0px)); }
+	/* The Pegasus; the replay's bar and the wave's height hang under it. */
+	:root { --mark: max(40px, var(--safe-top)); }
 	html, body {
 	  margin: 0;
 	  padding: 0;
@@ -54,7 +54,7 @@
 	}
 	#waveNow {
 	  position: absolute;
-	  top: 146px;
+	  top: calc(var(--mark) + 106px);
 	  left: 50%;
 	  transform: translateX(-50%);
 	  z-index: 8;
@@ -73,7 +73,7 @@
 	}
 	#brandMark {
 	  position: absolute;
-	  top: 40px;
+	  top: var(--mark);
 	  left: 50%;
 	  transform: translateX(-50%);
 	  height: 100px;
@@ -854,7 +854,7 @@
 	}
 	#ghostTimeline {
 	  position: absolute;
-	  top: 146px;
+	  top: calc(var(--mark) + 106px);
 	  left: 50%;
 	  transform: translateX(-50%);
 	  z-index: 7;

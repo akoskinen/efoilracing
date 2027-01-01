@@ -9,6 +9,9 @@
 //
 // The other way round, a page that does start under the clock is laid out too
 // short, with a grey strip below it. full-page makes it as tall as the display.
+//
+// iOS also blurs what lies a little way below its clock, --blur. An iPad has its
+// clock sideways too.
 ////////////////////////////////////////////////////////////
 
 // An iPhone with a camera island, if it was never seen sideways.
@@ -28,6 +31,15 @@ export function forgottenTop({ standalone, width, height, screenLong, top, botto
   return side || USUAL_PX;
 }
 
+/**
+ * How far below the clock's own room iOS 27 blurs the page, in px. Measured with a ruler
+ * of lines: an iPad's 32 px are blurred down to 68, an iPhone's 62 down to 80.
+ */
+export function blurBelow(room) {
+  if (!(room > 0)) return 0;
+  return room < 50 ? 36 : 18;
+}
+
 export function keepTopClear(win = window) {
   if (win.navigator.standalone !== true) return;
   const doc = win.document;
@@ -39,6 +51,7 @@ export function keepTopClear(win = window) {
   root.classList.add('web-app');
   let side = 0;
   let set = 0;
+  let blur = null;
   const check = () => {
     const c = win.getComputedStyle(probe);
     const px = name => parseFloat(c[name]) || 0;
@@ -51,7 +64,10 @@ export function keepTopClear(win = window) {
       top: px('paddingTop'), bottom: px('paddingBottom')
     });
     // Only then: a page iOS keeps below the clock would be pushed up under it.
-    if (height > width) root.classList.toggle('full-page', px('paddingTop') > 0);
+    // A phone sideways has no clock, so it is left as it was.
+    if (height > width || px('paddingTop') > 0) root.classList.toggle('full-page', px('paddingTop') > 0);
+    const under = blurBelow(px('paddingTop') || room);
+    if (under !== blur) root.style.setProperty('--blur', `${blur = under}px`);
     if (room === set) return;
     set = room;
     if (room) root.style.setProperty('--clock', `${room}px`);

@@ -2078,7 +2078,7 @@ function pinViewChrome() {
     const rightGap = window.innerWidth - vv.offsetLeft - vv.width;
     right = Math.max(10, Math.round(rightGap + 10));
   }
-  el.style.top = `max(${top}px, env(safe-area-inset-top, 0px))`;
+  el.style.top = `max(${top}px, var(--safe-top))`;
   el.style.right = `max(${right}px, env(safe-area-inset-right, 0px))`;
 }
 

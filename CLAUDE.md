@@ -494,6 +494,7 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 
 - Saved on the home screen, the page runs under the clock and fills the whole display. `safeTop.js` keeps it right when the phone turns. The icon is the Pegasus and the name eFoil Racing.
 - Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
+- An iPad is blurred further down and sideways too (`blurBelow` in `safeTop.js`, branch `cursor/ipad-top`, 1 January 2027). What hangs under the Pegasus is placed from `--mark`.
 - iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
 
 ## Just landed: the country comes from the app (waiting for Antti's check, signed in on the live site)
