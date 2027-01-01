@@ -16,6 +16,10 @@
 // The propeller boils the water at its blade tips. Each leaves a string that
 // winds round the propeller's way like a screw thread, and breaks up into the
 // rough water it throws back.
+//
+// Leaned over, the high side of the wing cuts the surface. That opens a way for
+// the air: it is drawn down the back of the wing, far more of it than the water
+// gives up by itself, and trails off as a white sheet that breaks up and rises.
 ////////////////////////////////////////////////////////////
 
 export const TRAIL_S = 13;
@@ -38,12 +42,17 @@ const JET_MS = 3.5;
 // How far the air comes up in the end, and how long that takes.
 const RISE_M = 0.42;
 const RISE_S = 3;
+// The air a wing draws down where it cuts the surface (Antti, 1 January 2027: far
+// more than the strings off the tips), how long it lasts, and how deep it is dragged.
+const BREACH = 2200;
+const BREACH_S = 6.5;
+const BREACH_SINK_M = 0.09;
 const PLUNGE = 240;
 const PLUNGE_S = 1.5;
-export const BUBBLES_MAX = SOURCES.reduce((n, s) => n + s.count, PLUNGE + SPIRAL + WASH);
+export const BUBBLES_MAX = SOURCES.reduce((n, s) => n + s.count, PLUNGE + SPIRAL + WASH + BREACH);
 
-/** The milky bands (veils): how many, and places along each. */
-export const VEILS = SOURCES.length + 1;
+/** The milky bands (veils): each source's, the propeller's and the breach's, and places along each. */
+export const VEILS = SOURCES.length + 2;
 export const VEIL_N = 150;
 // How wide the propeller's starts.
 const PROP_VEIL_M = 0.06;
@@ -101,6 +110,9 @@ export function tipAir(ms, depthM) {
   return pace * (0.42 + 0.58 * smooth(0.42, 0.08, depthM));
 }
 
+/** How much air a wing draws down that stands `tipM` metres out of the water, 0..1. */
+export const breachForce = (ms, tipM) => smooth(3.5, 9, ms) * (tipM > 0 ? 0.35 + 0.65 * smooth(0, 0.05, tipM) : 0);
+
 /** The mast's, which always reaches up through the surface. */
 export const mastAir = (ms, leanDeg) => smooth(3, 10, ms) * (0.6 + 0.4 * smooth(15, 50, Math.abs(leanDeg)));
 
@@ -108,7 +120,10 @@ export const mastAir = (ms, leanDeg) => smooth(3, 10, ms) * (0.6 + 0.4 * smooth(
 export function createBubbles(share = 1) {
   // Rings of samples: per source x, y (metres on the map), z, strength, depth.
   const at = new Float64Array(KEEP);
-  const way = SOURCES.map(() => new Float64Array(KEEP * 5));
+  const way = [...SOURCES, 'breach'].map(() => new Float64Array(KEEP * 5));
+  const CUT = SOURCES.length;
+  // Down the wing from where it cuts the surface.
+  const down = new Float32Array(KEEP * 3);
   const flow = new Float32Array(KEEP * 3);
   // The propeller: place, strength, depth, how far it has turned, and the
   // ways across it (to the side and up) and back.
@@ -127,8 +142,10 @@ export function createBubbles(share = 1) {
    * in the order left, right, mast, all metres. `flowMs` is how the water there
    * moves (up a wave's wall). `prop` { at (as a point), angle, side, up, back, radiusM, blades } is the
    * propeller: a blade points to `up` at angle 0 and turns from there away from `side`.
+   * `breach` { at (as a point), down } is where the wing cuts the surface, and the
+   * way down along it.
    */
-  function step(t, points, flowMs, prop) {
+  function step(t, points, flowMs, prop, breach = null) {
     if (held && t < at[head]) clear();
     // After a pause or a jump to somewhere else a new trail starts, and what
     // is left of the old one stays where it is.
@@ -140,6 +157,7 @@ export function createBubbles(share = 1) {
         turns[head * PROP_N + 3] = 0;
         points = points.map(p => [p[0], p[1], p[2], 0, p[4]]);
         prop = null;
+        breach = null;
         head = (head + 1) % KEEP;
         held = Math.min(KEEP, held + 1);
         at[head] = t;
@@ -153,6 +171,15 @@ export function createBubbles(share = 1) {
     }
     at[head] = t;
     points.forEach((p, k) => way[k].set(p, head * 5));
+    if (breach) {
+      way[CUT].set(breach.at, head * 5);
+      down.set(breach.down, head * 3);
+    } else {
+      // No air, but near where it was, so the sheet doesn't end in a leap.
+      way[CUT].set(points[0], head * 5);
+      way[CUT][head * 5 + 3] = 0;
+      down.fill(0, head * 3, head * 3 + 3);
+    }
     flow.set(flowMs || [0, 0, 0], head * 3);
     const o = head * PROP_N;
     if (prop) {
@@ -268,6 +295,61 @@ export function createBubbles(share = 1) {
     return n;
   }
 
+  // Whether the wing has cut the surface lately.
+  function cuts() {
+    for (let k = 0; k < held; k += 2) {
+      const i = (head + KEEP - k) % KEEP;
+      if (at[head] - at[i] > BREACH_S) return false;
+      if (way[CUT][i * 5 + 3] > 0.02) return true;
+    }
+    return false;
+  }
+
+  // How far the breach's air has opened, and how deep it goes before it rises.
+  const breachWide = age => 0.012 + 0.11 * age ** 0.7;
+  const breachSunk = age => -BREACH_SINK_M * Math.min(1, age / 0.35) * Math.exp(-age / 1.6);
+
+  function fillBreach(out, now, o, n) {
+    for (let j = 0; j < BREACH; j++) {
+      if ((j * 7) % 20 >= 20 * share) continue;
+      const key = j * 3.7 + 1700;
+      // Two in five burst right behind the wing, where the sheet is torn open.
+      const life = j % 5 < 2 ? 0.1 + 0.6 * noise(key) : BREACH_S * (0.03 + 0.97 * noise(key) ** 2.4);
+      const phase = noise(key + 1);
+      const turn = Math.floor(now / life + phase);
+      const age = now - (turn - phase) * life;
+      const p = whereAt(CUT, now - age, now);
+      // Between a breach and none its place is no place.
+      if (!p || p[3] < 0.02 || !(way[CUT][span.i * 5 + 3] > 0) || !(way[CUT][span.j * 5 + 3] > 0) || hidden(p[0], p[1])) continue;
+      const id = key + turn * 13.9;
+      // Most of it right under the surface, less and less down the wing.
+      const deep = noise(id) ** 1.7 * (0.45 + 0.55 * p[3]);
+      const r = breachWide(age) * Math.sqrt(noise(id + 1));
+      const a = noise(id + 2) * 6.2832;
+      const b = noise(id + 3) * 2 - 1;
+      const c = Math.sqrt(1 - b * b);
+      const d = span.i * 3;
+      // Large bubbles come up soon, the finest hang there.
+      const fine = noise(id + 5) < 0.72;
+      const size = (fine ? 0.007 + 0.009 * age ** 0.5 : 0.010 + 0.055 * age ** 0.75) * (0.45 + 0.9 * noise(id + 4));
+      stray(p[0], p[1], p[2], age * 1.2);
+      const x = p[0] + down[d] * deep + r * c * wave(a + 1.5708) + eddy[0];
+      const y = p[1] + down[d + 1] * deep + r * c * wave(a) + eddy[1];
+      const top = p[2] + p[4] - size * 0.35;
+      let z = p[2] + down[d + 2] * deep + r * b * 0.8 + breachSunk(age) + Math.min(0, eddy[2]) * 0.6 + (fine ? 0.05 : 0.14) * age;
+      const burst = Math.exp(-5 * Math.max(0, z - top));
+      z = Math.min(z, top);
+      out.pos[n * 3] = x - o[0];
+      out.pos[n * 3 + 1] = y - o[1];
+      out.pos[n * 3 + 2] = z - o[2];
+      out.size[n] = size;
+      out.alpha[n] = Math.min(1, p[3] * 1.2) * burst * (1 - age / life) ** 0.7 * torn(x, y, age / BREACH_S)
+        * (fine ? 0.85 : 0.26 + 0.55 * Math.exp(-age * 1.6));
+      n++;
+    }
+    return n;
+  }
+
   /**
    * Fill `out` { pos, size, alpha } (three, one, one numbers a bubble) with the
    * bubbles at `now`, relative to the point `o` in metres, and give their
@@ -322,6 +404,7 @@ export function createBubbles(share = 1) {
       });
     }
     if (held > 1 && spins()) n = fillProp(out, now > at[head] && now - at[head] < 0.1 ? at[head] : now, o, n);
+    if (held > 1 && cuts()) n = fillBreach(out, now > at[head] && now - at[head] < 0.1 ? at[head] : now, o, n);
     const gone = now - plungeT;
     if (plunge && gone >= 0 && gone < PLUNGE_S) {
       for (let j = 0; j < PLUNGE; j++) {
@@ -345,7 +428,7 @@ export function createBubbles(share = 1) {
 
   /**
    * The finest air, too small to tell apart: a soft milky band along each
-   * source's way, and one along the propeller's. Fills `out` { pos, tan, look }
+   * source's way, one along the propeller's and one along the breach's. Fills `out` { pos, tan, look }
    * with VEIL_N places a band (relative to `o`): place, the way on, and how
    * wide (m), how strong, how old (0..1) and where along it is (seconds).
    */
@@ -355,12 +438,13 @@ export function createBubbles(share = 1) {
     let any = false;
     for (let k = 0; k < VEILS; k++) {
       const prop = k === SOURCES.length;
+      const breach = k > SOURCES.length;
       const s = SOURCES[k];
-      const long = prop ? WASH_S : TRAIL_S;
+      const long = prop ? WASH_S : breach ? BREACH_S : TRAIL_S;
       for (let i = 0; i < VEIL_N; i++) {
         const n = k * VEIL_N + i;
         const age = 0.96 * long * (i / (VEIL_N - 1)) ** 1.7;
-        const p = prop ? propAt(now - age) : whereAt(k, now - age, now);
+        const p = prop ? propAt(now - age) : breach ? cutAt(now - age, now) : whereAt(k, now - age, now);
         const q3 = n * 3;
         const q4 = n * 4;
         if (!p) {
@@ -369,9 +453,10 @@ export function createBubbles(share = 1) {
           out.look.set([0.01, 0, 1, 0], q4);
           continue;
         }
-        stray(p[0], p[1], p[2], prop ? age * 1.35 : age);
-        const up = RISE_M * (prop ? 0.8 : 1) * (1 - Math.exp(-age / RISE_S)) - (k === 2 ? 0.05 + 0.08 * Math.min(1, 0.35 + age) : 0);
-        const wide = prop ? PROP_VEIL_M * (0.7 + 2.4 * (1 - Math.exp(-age / 1.8))) + 0.03 * age : (s.wide + s.open * age ** 0.8) * (0.5 + 0.5 * p[3]);
+        stray(p[0], p[1], p[2], prop ? age * 1.35 : breach ? age * 1.2 : age);
+        const up = breach ? breachSunk(age) + 0.04 * age
+          : RISE_M * (prop ? 0.8 : 1) * (1 - Math.exp(-age / RISE_S)) - (k === 2 ? 0.05 + 0.08 * Math.min(1, 0.35 + age) : 0);
+        const wide = breach ? 0.05 + breachWide(age) : prop ? PROP_VEIL_M * (0.7 + 2.4 * (1 - Math.exp(-age / 1.8))) + 0.03 * age : (s.wide + s.open * age ** 0.8) * (0.5 + 0.5 * p[3]);
         out.pos[q3] = p[0] + eddy[0] - o[0];
         out.pos[q3 + 1] = p[1] + eddy[1] - o[1];
         out.pos[q3 + 2] = Math.min(p[2] + eddy[2] + up, p[2] + p[4] - 0.4 * wide) - o[2];
@@ -388,6 +473,15 @@ export function createBubbles(share = 1) {
       }
     }
     return any;
+  }
+  // The middle of the breach's sheet.
+  function cutAt(t, now) {
+    const p = whereAt(CUT, t, now);
+    if (!p) return null;
+    for (let c = 0; c < 3; c++) p[c] += down[span.i * 3 + c] * 0.3;
+    p[4] -= down[span.i * 3 + 2] * 0.3;
+    if (!(way[CUT][span.i * 5 + 3] > 0) || !(way[CUT][span.j * 5 + 3] > 0)) p[3] = 0;
+    return p;
   }
   function propAt(t) {
     if (!seek(t)) return null;

@@ -500,6 +500,20 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: the wing through the surface, and a living waterline (1 January 2027, waiting for Antti's check)
+
+Branch `cursor/wing-breach`. Antti saw on the iPad that the spray of a wing that comes out of a turn started beside the wing, that the edge between air and water on the lens was dead straight, and that such a wing should drag a lot of air down with it, far more than it draws flying under water.
+
+**Where the wing is cut.** The spray started straight under the tip and ignored that the wing lies ahead of the mast. At 69 cm and 55 degrees that is 15 cm too far out along the wing and some 16 cm too far back. `wingCut` in `foilShapes.js` finds where the real wing, with its droop, the lean, the pitch and its own span, meets the surface, and how far the tip stands out. The spray (`tipCut` in `engine.js`) leaves there, along the whole chord, for the rider, ghosts and replays.
+
+**The air it draws down.** A source of its own in `bubbles.js` (`breach`, `fillBreach`): from the cut and up to 30 cm down the wing, a dense burst right behind it, then a white sheet that sinks a little, breaks up and comes up over 6.5 s, with a milky band of its own. How much goes by the speed and by how far the tip is out (`breachForce`). It shows from above too, through `chaseDeep.js`.
+
+**The waterline.** `createLensLine` in `underwater.js` lays four low waves along it, 6 to 83 cm long and at most some 7 mm high in calm water, a little more at speed and in swell. They go by `waterTime()`, so a pause freezes them, and pass faster when the camera does, but never so fast that they flicker. The shader (`dryLens`) and the canvas (`lensOutline`) work out the same curve, so change both. `drawLensRim` is the water that clings to the glass: a soft dark edge with a thin light on top.
+
+**The pale strip** between the water and that line, in swell, was there before: water nearer than 25 cm was not drawn and the line lies at 20. The ground's near plane is half a pixel now, as the land's.
+
+Measured on an M4 Max at 2360 by 1640 with six riders who all breach all the time: the same as before over the water and half in, 3.6 ms instead of 2.7 under it. Not measured on an iPad or in Safari.
+
 ## Milestone: water on the lens, and the foil seen from above (1 January 2027, waiting for Antti's check)
 
 Branch `cursor/wet-lens`. Antti asked for water falling off the lens as the camera comes up, and for the wings, the prop wash and the trails to show a little from over the water, by how clear the water is at each place.
