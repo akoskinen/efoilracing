@@ -405,6 +405,7 @@ Branch `cursor/replay-camera`, 27 December 2026. Details are in the roadmap unde
 - Padlock follows a rider and keeps the next faster one in sight (for the fastest, the second). It is close at the start and the finish, and 50 m up looking down halfway round. Moving it by hand makes it the free chase camera from there.
 - Buoy sits on the buoy the rider comes to next, and cuts hard to the following one halfway along the water. Changing the rider there is a smooth swing or flight, never a cut (Antti, 27 December 2026; `createBuoyCamera`). Its lens is long far off and wide close by. The buoy it sits on is not drawn.
 - The rules are in `replayShots.js`, tested; the camera is `stepPadlock` and `stepBuoyShot` in `engine.js`.
+- A pause stops the water too (branch `cursor/underwater-pause`, 1 January 2027): waves, ripples, light, bubbles and clouds go by `waterTime()` in `waterClock.js`, which stands still then. Anything new that moves in the water reads that clock, never `performance.now()`. A moment first come to while paused gets its bubble trails as well (`fillPausedBubbles`).
 - A pause is a freeze (branch `cursor/replay-freeze`, 28 December 2026): the spray hangs in the air, streaks and all, and the camera keeps the distance and angle it had. A board or a moment first come to while paused gets the spray that led up to it.
 - Steering the camera, under water too, ends the flight along the path and goes to the board.
 

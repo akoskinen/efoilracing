@@ -10,6 +10,7 @@ import * as THREE from './lib/three/three.module.min.js';
 import { cameraAt, depthAt, projectClipped, projectHeight } from './chaseCam.js';
 import { buildInflatedTetra, makeBuoySolid } from './inflatedTetraBuoy.js';
 import { SUN_DIR } from './chaseAir.js';
+import { waterTime } from './waterClock.js';
 import { plainRipples } from './chaseBoard3d.js';
 
 /** Tip height above the water, in meters. */
@@ -595,11 +596,11 @@ function renderJob(cam, job, ppm, under) {
     wet.uEye.value.set((cam.eyeX - b.x) / ppm, (cam.eyeY - b.y) / ppm, cam.eyeZ / ppm);
     wet.uFog.value.set(...under.fog[0]);
     wet.uFogUp.value.set(...under.fog[1]);
-    wet.uWet.value = (performance.now() / 1000) % 1000;
+    wet.uWet.value = waterTime() % 1000;
   }
   gl.wet.visible = !!under;
   gl.mesh.visible = gl.mirror.visible = !under;
-  plainRipples(reflect.uRipple.value, b.x, b.y, ppm, performance.now() / 1000 * REFLECT_PACE);
+  plainRipples(reflect.uRipple.value, b.x, b.y, ppm, waterTime() * REFLECT_PACE);
   reflect.uRipple.value.forEach((v, i) => { v.w *= REFLECT_SWAY[i]; });
   const slant = cam.eyeZ / Math.max(1, Math.hypot(b.x - cam.eyeX, b.y - cam.eyeY, cam.eyeZ));
   reflect.uShow.value = REFLECT_HIGH + (REFLECT_LOW - REFLECT_HIGH) * (1 - Math.min(1, slant)) ** 3;

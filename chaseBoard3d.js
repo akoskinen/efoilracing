@@ -30,6 +30,7 @@ import { cameraAt, depthAt, projectHeight } from './chaseCam.js';
 import { buoyReachM, makeBuoyMask, placeBuoyMask } from './chaseBuoys3d.js';
 import { ghostSpray, spray, sprayFade, SPRAY_MAX } from './chaseSpray.js';
 import { SUN_DIR } from './chaseAir.js';
+import { waterTime } from './waterClock.js';
 import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
 import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
 import { STANDARD_SETUP } from './foilSetup.js';
@@ -1645,8 +1646,8 @@ function renderJob(cam, job, ppm) {
   const wet = !!pose.under;
   if (clear > 0 || wet) {
     sunkUniforms.uPpm.value = ppm;
-    sunkUniforms.uTime.value = (performance.now() / 1000) % 1000;
-    plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, performance.now() / 1000);
+    sunkUniforms.uTime.value = waterTime() % 1000;
+    plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, waterTime());
     if (!wet) place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
   }
   craft.sunk.visible = !wet && clear > 0 && !ghost;

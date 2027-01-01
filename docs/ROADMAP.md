@@ -277,6 +277,14 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 
+## A paused replay stops the water
+
+Branch `cursor/underwater-pause`, 1 January 2027. Antti paused a replay under water, and the trails behind the wing tips and the propeller went on ageing until they fell apart. The spray had stopped with the replay, but all of the water went by the computer's clock.
+
+The water has its own clock now, `waterClock.js`. `gameLoop` moves it on once a frame, and not while a replay is paused, scrubbed or over (`timeStandsStill`). The swell, the ground and underwater shaders, the reflections, the buoys and the bubbles all read it. With the eye under water, a moment picked while paused gets the 13 s of trail that led up to it, laid from the lap's own path. Crossing the surface while paused makes no splash, since it would hang before the eye.
+
+Measured on a paused replay: under water 17% of the picture changed in 6 s before, nothing now.
+
 ## Milestone: a fair leaderboard
 
 Branch `cursor/fair-leaderboard`, 1 January 2027. In the simulator a rider can do a hundred laps a day, and each of them had a row.
