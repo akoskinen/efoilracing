@@ -54,8 +54,13 @@ export const BUBBLES_MAX = SOURCES.reduce((n, s) => n + s.count, PLUNGE + SPIRAL
 /** The milky bands (veils): each source's, the propeller's and the breach's, and places along each. */
 export const VEILS = SOURCES.length + 2;
 export const VEIL_N = 150;
-// How wide the propeller's starts.
-const PROP_VEIL_M = 0.06;
+/** How long each lasts, seconds. */
+export const VEIL_S = [...SOURCES.map(() => TRAIL_S), WASH_S, BREACH_S];
+// How wide the propeller's wash starts (half of it), and how it swells: turbulent water
+// spreads fast at first and slower later, so the white is soon a wide, thin haze and no
+// line (Antti, 1 January 2027).
+const PROP_VEIL_M = 0.045;
+export const washWide = age => PROP_VEIL_M + 0.34 * age ** 0.6;
 
 const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
 // Thousands of bubbles a frame, so chance and sines are looked up.
@@ -240,6 +245,9 @@ export function createBubbles(share = 1) {
   // air further than this, so what is that far behind the eye can't be seen.
   let eye = null;
   const BEHIND_M = 3.5;
+  // Air older than this is not worked out, and it is gone by then.
+  let mostS = Infinity;
+  const lost = age => mostS === Infinity ? 1 : smooth(mostS, 0.35 * mostS, age);
   const hidden = (x, y) => eye !== null && (x - eye.x) * eye.fx + (y - eye.y) * eye.fy < -BEHIND_M;
 
   const q = new Float64Array(PROP_N);
@@ -253,7 +261,7 @@ export function createBubbles(share = 1) {
       const phase = noise(key + 1);
       const turn = Math.floor(now / life + phase);
       const age = now - (turn - phase) * life;
-      if (!seek(now - age)) continue;
+      if (age >= mostS || !seek(now - age)) continue;
       const a = span.i * PROP_N;
       const b = span.j * PROP_N;
       if (!(turns[a + 3] > 0.02) || hidden(turns[a], turns[a + 1])) continue;
@@ -264,7 +272,7 @@ export function createBubbles(share = 1) {
       let far = 0.97 - 0.1 * Math.min(1, age / 0.12);
       if (wash) {
         angle = noise(id + 2) * 6.2832;
-        far = Math.sqrt(noise(id + 3)) * (0.7 + 2.4 * (1 - Math.exp(-age / 1.8)));
+        far = Math.sqrt(noise(id + 3)) * (0.7 + (washWide(age) - PROP_VEIL_M) / 0.085);
       } else {
         // The thread wavers, and then comes apart.
         far += 0.55 * age * wave(angle * 0.37 + 5 * age);
@@ -287,7 +295,7 @@ export function createBubbles(share = 1) {
       out.pos[s + 2] = Math.min(out.pos[s + 2], top);
       const left = 1 - age / life;
       out.size[n] = size;
-      out.alpha[n] = force * burst * (wash
+      out.alpha[n] = lost(age) * force * burst * (wash
         ? (fine ? 0.7 : 0.22) * left * Math.min(1, age / 0.08) * (0.35 + 0.65 * Math.exp(-age / 2.5)) * torn(q[0] + eddy[0], q[1] + eddy[1], age / WASH_S)
         : 0.75 * left ** 0.7);
       n++;
@@ -318,6 +326,7 @@ export function createBubbles(share = 1) {
       const phase = noise(key + 1);
       const turn = Math.floor(now / life + phase);
       const age = now - (turn - phase) * life;
+      if (age >= mostS) continue;
       const p = whereAt(CUT, now - age, now);
       // Between a breach and none its place is no place.
       if (!p || p[3] < 0.02 || !(way[CUT][span.i * 5 + 3] > 0) || !(way[CUT][span.j * 5 + 3] > 0) || hidden(p[0], p[1])) continue;
@@ -343,7 +352,7 @@ export function createBubbles(share = 1) {
       out.pos[n * 3 + 1] = y - o[1];
       out.pos[n * 3 + 2] = z - o[2];
       out.size[n] = size;
-      out.alpha[n] = Math.min(1, p[3] * 1.2) * burst * (1 - age / life) ** 0.7 * torn(x, y, age / BREACH_S)
+      out.alpha[n] = lost(age) * Math.min(1, p[3] * 1.2) * burst * (1 - age / life) ** 0.7 * torn(x, y, age / BREACH_S)
         * (fine ? 0.85 : 0.26 + 0.55 * Math.exp(-age * 1.6));
       n++;
     }
@@ -355,11 +364,12 @@ export function createBubbles(share = 1) {
    * bubbles at `now`, relative to the point `o` in metres, and give their
    * number. None rises further than the surface was over it when it was born.
    * `from` { x, y, fx, fy } is the eye in metres and the way it looks, level: what
-   * is well behind it is left out.
+   * is well behind it is left out. With `forS` only air younger than that many seconds.
    */
-  function fill(out, now, o, from = null) {
+  function fill(out, now, o, from = null, forS = Infinity) {
     let n = 0;
     eye = from;
+    mostS = forS;
     if (held > 1) {
       // A frame is drawn a moment after the ride moved.
       if (now > at[head] && now - at[head] < 0.1) now = at[head];
@@ -370,6 +380,7 @@ export function createBubbles(share = 1) {
           const turn = Math.floor(now / life + noise(j * 3.1 + k));
           const born = (turn - noise(j * 3.1 + k)) * life;
           const age = now - born;
+          if (age >= mostS) continue;
           const p = whereAt(k, born, now);
           if (!p || p[3] < 0.02 || hidden(p[0], p[1])) continue;
           const id = j * 7.3 + turn * 13.9 + k * 101;
@@ -397,7 +408,7 @@ export function createBubbles(share = 1) {
           out.pos[n * 3 + 1] = y - o[1];
           out.pos[n * 3 + 2] = z - o[2];
           out.size[n] = size;
-          out.alpha[n] = Math.min(1, p[3] * 1.2) * (1 - age / life) ** 0.8 * burst * torn(x, y, age / TRAIL_S)
+          out.alpha[n] = lost(age) * Math.min(1, p[3] * 1.2) * (1 - age / life) ** 0.8 * burst * torn(x, y, age / TRAIL_S)
             * (fine ? 0.5 + 0.4 * Math.exp(-age / 3) : 0.16 + 0.30 * Math.exp(-age / 1.8) + 0.46 * Math.exp(-age * 2.2)) * (k === 2 ? 0.8 : 1);
           n++;
         }
@@ -440,7 +451,7 @@ export function createBubbles(share = 1) {
       const prop = k === SOURCES.length;
       const breach = k > SOURCES.length;
       const s = SOURCES[k];
-      const long = prop ? WASH_S : breach ? BREACH_S : TRAIL_S;
+      const long = VEIL_S[k];
       for (let i = 0; i < VEIL_N; i++) {
         const n = k * VEIL_N + i;
         const age = 0.96 * long * (i / (VEIL_N - 1)) ** 1.7;
@@ -456,12 +467,13 @@ export function createBubbles(share = 1) {
         stray(p[0], p[1], p[2], prop ? age * 1.35 : breach ? age * 1.2 : age);
         const up = breach ? breachSunk(age) + 0.04 * age
           : RISE_M * (prop ? 0.8 : 1) * (1 - Math.exp(-age / RISE_S)) - (k === 2 ? 0.05 + 0.08 * Math.min(1, 0.35 + age) : 0);
-        const wide = breach ? 0.05 + breachWide(age) : prop ? PROP_VEIL_M * (0.7 + 2.4 * (1 - Math.exp(-age / 1.8))) + 0.03 * age : (s.wide + s.open * age ** 0.8) * (0.5 + 0.5 * p[3]);
+        const wide = breach ? 0.05 + breachWide(age) : prop ? washWide(age) : (s.wide + s.open * age ** 0.8) * (0.5 + 0.5 * p[3]);
         out.pos[q3] = p[0] + eddy[0] - o[0];
         out.pos[q3 + 1] = p[1] + eddy[1] - o[1];
         out.pos[q3 + 2] = Math.min(p[2] + eddy[2] + up, p[2] + p[4] - 0.4 * wide) - o[2];
         out.look[q4] = wide;
-        out.look[q4 + 1] = Math.min(1, p[3] * 1.2) * Math.min(1, age / 0.15);
+        // The same air in more water is a thinner white.
+        out.look[q4 + 1] = Math.min(1, p[3] * 1.2) * Math.min(1, age / 0.15) * (prop ? (0.14 / Math.max(0.14, wide)) ** 0.7 : 1);
         out.look[q4 + 2] = age / long;
         out.look[q4 + 3] = (now - age) % 1000;
         if (p[3] > 0.02) any = true;

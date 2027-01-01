@@ -429,3 +429,15 @@ export function unproject(cam, sx, sy, maxDist) {
   }
   return { x, y };
 }
+
+/** The whole pixels round `points` inside a w × h picture, with a little to spare: [x, y, width, height]. */
+export function boxRound(points, w, h, spare = 8) {
+  if (!points.length) return [0, 0, 0, 0];
+  const xs = points.map(p => p[0]);
+  const ys = points.map(p => p[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs)) - spare);
+  const y0 = Math.max(0, Math.floor(Math.min(...ys)) - spare);
+  const x1 = Math.min(w, Math.ceil(Math.max(...xs)) + spare);
+  const y1 = Math.min(h, Math.ceil(Math.max(...ys)) + spare);
+  return [x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+}

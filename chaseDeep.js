@@ -16,11 +16,28 @@
 import { attribLoc, uniformLoc } from './glLocations.js';
 import { LUMP_GLSL, lumpTexture } from './lumps.js';
 import { SWELL_GLSL } from './swell.js';
-import { BUBBLES_MAX, TRAIL_S, VEILS, VEIL_N } from './bubbles.js';
+import { BUBBLES_MAX, TRAIL_S, VEIL_S, VEILS, VEIL_N } from './bubbles.js';
 import { clarity } from './clarity.js';
 
 /** Past this many metres from the eye the trails are gone. */
 export const DEEP_REACH_M = 90;
+/** And what is older than this many seconds: seen from over the water it has thinned out. */
+export const DEEP_S = 4.5;
+
+const smooth = (lo, hi, v) => { const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo))); return t * t * (3 - 2 * t); };
+/**
+ * How much of a band (veils in bubbles.js) is left to see from over the water, `age`
+ * seconds behind the foil. It is white only right behind the foil. The propeller's
+ * wash goes on for a while as a haze, and the strings off the wing just fade.
+ */
+export function leftAbove(band, age) {
+  const haze = band === PROP_BAND ? 1.25 * smooth(0, 0.5, age) * Math.exp(-age / 0.8) : 0.07 * Math.exp(-age);
+  return (0.9 * Math.exp(-age / (band === PROP_BAND ? 0.45 : 0.3)) + haze) * smooth(DEEP_S, 0.5 * DEEP_S, age);
+}
+const PROP_BAND = VEILS - 2;
+
+/** With the eye closer to the surface than this, metres, only the sky in it is seen. */
+export const DEEP_FROM_M = 0.35;
 
 const VIEW_GLSL = `
 uniform float u_eyeZ;
@@ -59,7 +76,7 @@ vec3 risen(vec3 p) {
   c1 = up * inversesqrt(s * s + up * up);
   c2 = sqrt(1.0 - (1.0 - c1 * c1) / 1.777);
   v_way = under / c2;
-  v_through = (1.0 - min(0.02 + 0.75 * pow(1.0 - c1, 4.0), 0.75)) * smoothstep(0.05, 0.3, up);
+  v_through = (1.0 - min(0.02 + 0.75 * pow(1.0 - c1, 4.0), 0.75)) * smoothstep(${DEEP_FROM_M.toFixed(2)}, ${(DEEP_FROM_M * 2.5).toFixed(2)}, up);
   v_through *= exp(-u_murk * v_way) * (1.0 - smoothstep(${(DEEP_REACH_M * 0.45).toFixed(1)}, ${DEEP_REACH_M.toFixed(1)}, away));
   return vec3(p.xy, p.z + under * (1.0 - c1 / (1.333 * c2)));
 }
@@ -123,7 +140,12 @@ void main() {
   float bend = lump(vec2(v_look.w * 3.0, 3.7)) - 0.5;
   float v = v_side + bend * 0.9 * smoothstep(0.02, 0.4, old);
   float l = lump(vec2(v_look.w * 6.0, v * 1.8)) * 0.5 + lump(vec2(v_look.w * 17.0, v * 3.5 + 9.0)) * 0.3 + lump(vec2(v_look.w * 41.0, v * 6.0 + 5.0)) * 0.2;
-  gl_FragColor = inWater(mix(vec3(0.46, 0.72, 0.76), vec3(0.84, 0.95, 0.96), l), most * smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l));
+  // Strands at first. Then it is a cloud with no edge.
+  float cloud = smoothstep(0.015, 0.09, old);
+  float wisps = smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l);
+  // Billows about a metre long at racing speed, and its edge is as ragged as they are.
+  float puff = lump(vec2(v_look.w * 9.0, v_side * 1.5 + 21.0 + 2.0 * bend)) * 0.6 + lump(vec2(v_look.w * 23.0, v_side * 3.1 + 33.0)) * 0.4;
+  gl_FragColor = inWater(mix(vec3(0.46, 0.72, 0.76), vec3(0.84, 0.95, 0.96), l), most * mix(wisps, smoothstep(0.25 + 0.3 * abs(v_side), 0.75 + 0.3 * abs(v_side), puff + 0.06), cloud));
 }
 `;
 
@@ -231,10 +253,13 @@ export function createDeepTrails(gl, link) {
         if (!trail.veils(veil, trails.now, eye)) continue;
         let o = boards * perBoard * BAND_STRIDE;
         for (let i = 0; i < VEILS * VEIL_N; i++) {
+          const band = Math.floor(i / VEIL_N);
+          const left = leftAbove(band, veil.look[i * 4 + 2] * VEIL_S[band]);
           for (let side = -1; side < 2; side += 2) {
             for (let c = 0; c < 3; c++) bandData[o + c] = veil.pos[i * 3 + c];
             for (let c = 0; c < 3; c++) bandData[o + 3 + c] = veil.tan[i * 3 + c];
             for (let c = 0; c < 4; c++) bandData[o + 6 + c] = veil.look[i * 4 + c];
+            bandData[o + 7] *= left;
             bandData[o + 10] = side;
             o += BAND_STRIDE;
           }
@@ -243,7 +268,7 @@ export function createDeepTrails(gl, link) {
         if (!(share > 0)) continue;
         const was = trail.share;
         trail.share = was * share;
-        const more = trail.fill(dot, trails.now, eye, from);
+        const more = trail.fill(dot, trails.now, eye, from, DEEP_S);
         trail.share = was;
         if (dotData.length < (count + more) * DOT_STRIDE) {
           const old = dotData;
@@ -256,7 +281,8 @@ export function createDeepTrails(gl, link) {
           dotData[d + 1] = dot.pos[i * 3 + 1];
           dotData[d + 2] = dot.pos[i * 3 + 2];
           dotData[d + 3] = dot.size[i];
-          dotData[d + 4] = dot.alpha[i];
+          // Large ones are soft clumps from up here, or they look like discs.
+          dotData[d + 4] = dot.alpha[i] * Math.min(1, (0.03 / dot.size[i]) ** 1.3);
         }
         count += more;
       }

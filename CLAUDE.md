@@ -547,6 +547,14 @@ Branch `cursor/lens-emerge`, 1 January 2027. Details are in the roadmap under "M
 - Each part of the lens gets its water as it leaves the sea, the top first, and its bubbles as it goes in, the bottom first (Antti). `wetLens.js` goes by where the waterline lies in the picture (`line`), never by the moment the eye passes the surface.
 - Water on the lens never shows what lies past the waterline, or that line is seen twice.
 
+## Just landed: the wash melts away, and a steady dive (waiting for Antti's check in Safari, on the iPad and the iPhone)
+
+Branch `cursor/wake-haze`, 1 January 2027. Details are in the roadmap under "Milestone: the wash melts away, and a steady dive".
+
+- Seen from above, the propeller's wash is white only right behind the board. Then it is a wide, ragged, pale haze, gone after about 2 s (Antti: it looked like a computer graphics line). `leftAbove` in `chaseDeep.js` and `washWide` in `bubbles.js`. Never let it be a narrow bright band again.
+- Never make a canvas, or change the size of one, while riding. Each new size stood the ride still for 0.2 s or more. The buoys' picture has one size for a view (`pictureRoom`), the board's is never smaller than a dive needs (`wetRoom`), and the water on the lens paints into its own small copy (`paintPicture`).
+- What a dive needs is drawn once ahead of it, into one pixel (`rehearse` in `chaseGround.js`, `rehearseWet`, `warmBuoysUnder`, `warm` in `wetLens.js`). Anything new for under water belongs there too.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

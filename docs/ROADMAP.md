@@ -500,6 +500,26 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: the wash melts away, and a steady dive (1 January 2027, waiting for Antti's check)
+
+Branch `cursor/wake-haze`. Antti at Menton: the turbulence under water stays a concentrated line much too far behind the board, where in reality it spreads, turns into a shade of white and dissipates. And the iPad drops frames as the camera goes from above the water to below it, less once it has been under for a while, and again as it moves around down there.
+
+**The wash**
+
+- `washWide` in `bubbles.js`: half the width of the propeller's wash, 4.5 cm at the propeller, about 27 cm after half a second and 38 cm after one. Turbulent water spreads fast at first and slower later. The bubbles and the milky band both go by it, and the band gets fainter as it widens. This shows from under water too, where the trails still live as long as before.
+- `leftAbove` in `chaseDeep.js`: how much is left to see from over the water. White for about half a second (7 m at 50 km/h), then a haze that is nearly gone after 2 s. The strings off the wing tips go sooner. Nothing older than 4.5 s is worked out.
+- The haze is broken up in billows about a metre long with a ragged edge, and large bubbles are soft, or they look like discs.
+
+**The dive**
+
+- **A new canvas a frame.** With water on the lens and the town in the picture, a canvas the size of the screen was made in every frame, only to cut the town along the waterline. `paintPicture` cuts it straight into the lens's small copy, once for both sides.
+- **Canvases that changed size.** The buoys' picture grew on the way to a buoy, to 4096 by 4096 when one filled an iPad's screen, and the board's went from small to full and back at each dive. Measured on the Mac, one such change took 200 to 650 ms with the frame rate uncapped. Both keep one size now.
+- **The first dive** built its GPU pipelines on the spot. They are drawn once ahead, into one pixel.
+- **Half in**, the town, the sea and the water from below are each drawn only where they show (`boxRound`), and the trails from above, which the mirror hides there, not at all. They used to be worked out twice.
+- **The buoys seen from under water** were painted anew and sent off at nearly every move of the camera. Now at most one a frame, unless one has turned a lot.
+
+Measured on an M4 Max at an iPad's size (1032 by 1376) at 60 fps, twice each: the script takes 3.9 ms a frame half in the water instead of 4.8, and 12 s of going up and down had one frame over 25 ms instead of two or three. Uncapped, the stalls of 200 to 570 ms over the water and under it are gone. A few half in the water are left, where the browser waits for its own graphics queue. With the same Mac slowed down about four times on battery, frames over 33 ms went from 44 to 25 over two runs each, and each dive still began with one of about 60 ms that has no single cause. Not measured on an iPad or in Safari.
+
 ## Milestone: the lens gets wet from the top (1 January 2027, waiting for Antti's check)
 
 Branch `cursor/lens-emerge`. Antti saw on the iPad that no water ran off the lens until the waterline had come down to the middle of the picture. The top of a lens is out first, so it gets its water first.

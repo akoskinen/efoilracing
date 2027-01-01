@@ -355,6 +355,7 @@ export function createGroundRenderer(canvas) {
     }
   }
 
+  let rehearse = false;
   return {
     /** The last slope window under the board (chaseWaves probe), or null. */
     waveProbe() { return waveProbe; },
@@ -363,6 +364,7 @@ export function createGroundRenderer(canvas) {
     /** Build the underwater picture ahead of the first dive (underwater.js). */
     warmUnder(atSurf) {
       if (deep === undefined) deep = createUnderwater(gl, link);
+      rehearse = true;
       if (atSurf) {
         if (surf === undefined) surf = createSurfGpu(gl, link);
         if (surf) surf.warmUnder();
@@ -423,7 +425,7 @@ export function createGroundRenderer(canvas) {
         gl.uniform1f(at('u_focal'), camera.f);
         gl.uniform2f(at('u_view'), camera.viewW, camera.viewH);
       };
-      const drawUnder = () => {
+      const drawUnder = eye => {
         if (!eye || !air || !venue || eye.depth < -LENS_M) return;
         if (deep === undefined) deep = createUnderwater(gl, link);
         const tint = venue.scape.tint;
@@ -434,9 +436,25 @@ export function createGroundRenderer(canvas) {
         } : null, sea ? sea.surf : null);
       };
       if (eye && air && venue && eye.depth >= LENS_M) {
-        drawUnder();
+        drawUnder(eye);
         return;
       }
+      // The first real drawing is when the GPU builds its pipelines. One pixel of it
+      // now, which the sky paints over, and the first dive doesn't stall.
+      if (rehearse && air && venue) {
+        rehearse = false;
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, 1, 1);
+        drawUnder({ depth: 1, n: [0, 0, 1], up: 1, plane: 1 });
+        gl.disable(gl.SCISSOR_TEST);
+      }
+      // Half in, each side is drawn only where it shows.
+      const within = box => {
+        if (!box) return gl.disable(gl.SCISSOR_TEST);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(box[0], h - box[1] - box[3], box[2], box[3]);
+      };
+      within(eye && eye.dryBox);
       if (air) {
         drawSky(camera, air);
         hills.draw(venue, camera, air.ppm, surface);
@@ -451,6 +469,7 @@ export function createGroundRenderer(canvas) {
       };
       if (!quads.length) {
         drawRings();
+        within(null);
         return;
       }
 
@@ -600,7 +619,9 @@ export function createGroundRenderer(canvas) {
         if (!ashore) gl.clear(gl.DEPTH_BUFFER_BIT);
         if (surf) surf.draw(sea.surf, camera, air, view, surface, 8);
       }
-      drawUnder();
+      within(eye && eye.wetBox);
+      drawUnder(eye);
+      within(null);
       forgetUnused(live);
       forgetStill();
     }

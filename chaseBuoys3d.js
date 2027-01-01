@@ -104,6 +104,14 @@ export function warmBuoysUnder() {
   hullMesh();
   gl.wet.visible = true;
   gl.renderer.compile(gl.scene, gl.camera);
+  // Compiled is not built: the GPU does that at the first drawing, here into one pixel.
+  const culled = gl.wet.frustumCulled;
+  gl.wet.frustumCulled = false;
+  gl.renderer.setViewport(0, 0, 1, 1);
+  gl.renderer.setScissor(0, 0, 1, 1);
+  gl.renderer.setScissorTest(true);
+  gl.renderer.render(gl.scene, gl.camera);
+  gl.wet.frustumCulled = culled;
   gl.wet.visible = false;
 }
 
@@ -112,6 +120,9 @@ export const VIEWS = 4;
 export const VIEW = { wideM: 3, topM: 1.6, lowM: 0.3 };
 const VIEW_PX = [512, 256];
 let views = null;
+// Half the turn to the eye that is worth a new picture, and the one that can't wait.
+const TURN_LEAST = Math.sin(0.0125);
+const TURN_MOST = Math.sin(0.06);
 
 /**
  * Pictures from the side of up to VIEWS buoys, as the eye at (0, 0) sees them.
@@ -137,12 +148,24 @@ export function buoyViews(list) {
     views = { canvas, ctx: canvas.getContext('2d'), camera, rim, turns: [], fronts: [], version: 0, at: new Float32Array(VIEWS * 4) };
   }
   views.at.fill(0);
+  // Going by a buoy turns it to the eye all the time. Painting it anew and sending all
+  // the pictures off every frame slowed the ride under water, so a small turn waits
+  // for its turn: one a frame, the one furthest behind.
+  const turned = (v, was) => Math.abs(Math.sin((v - was) / 2));
+  let due = -1;
+  let most = TURN_LEAST;
+  list.slice(0, VIEWS).forEach((b, i) => {
+    const was = views.turns[i];
+    if (!was) return;
+    const off = Math.max(turned(Math.atan2(-b.y, -b.x), was[0]), turned(b.facing || 0, was[1]));
+    if (off > most) { most = off; due = i; }
+  });
   list.slice(0, VIEWS).forEach((b, i) => {
     const toEye = Math.atan2(-b.y, -b.x);
     // The panels are the same but for how they are turned to the eye and the sun.
     const turn = [toEye, b.facing || 0];
     const was = views.turns[i];
-    if (!was || was.some((v, k) => Math.abs(Math.sin((v - turn[k]) / 2)) > 0.006) || !mapReady !== views.blank) {
+    if (!was || i === due || was.some((v, k) => turned(v, turn[k]) > TURN_MOST) || !mapReady !== views.blank) {
       views.turns[i] = turn;
       views.fronts[i] = drawView(i, toEye, b.facing || 0);
     }
@@ -344,7 +367,7 @@ function setup() {
       gl = null;
     });
 
-    gl = { canvas, renderer, scene, camera, water, makeMaterials, makeMirror, makeWet, mesh: null, mirror: null, wet: null, bufW: 0, bufH: 0, largeFor: 0 };
+    gl = { canvas, renderer, scene, camera, water, makeMaterials, makeMirror, makeWet, mesh: null, mirror: null, wet: null, bufW: 0, bufH: 0 };
     return gl;
   }
   catch (err) {
@@ -614,15 +637,23 @@ function renderJob(cam, job, ppm, under) {
 }
 
 /**
+ * How large the buoys' picture is for a view: room for one that fills it and some more.
+ * It never changes as buoys come and go. It used to grow on the way to a buoy, up to
+ * 4096 by 4096 when one filled an iPad's screen, and each new size stood the ride still for 0.2 s
+ * or more (1 January 2027).
+ */
+export function pictureRoom(viewW, viewH, maxSide = 4096) {
+  const step = (v, by) => Math.min(maxSide, Math.ceil(v / by) * by);
+  return [Math.max(768, step(viewW * 1.05, 256)), Math.max(768, step(viewH * 1.4, 256))];
+}
+
+/**
  * Draw every chase-view turn buoy into `ctx` (screen space, identity
  * transform), far to near. Items are `{ x, y, facing, alpha }` in world
  * pixels; `facing` aims one panel at the course. Returns false when WebGL
  * is unavailable. With `under` ({ fog, plane }) only the hull in the water is
  * drawn, for an eye under it: `plane` is metres of water over the eye.
  */
-// Pictures drawn, about three seconds.
-const SHRINK_AFTER = 180;
-
 export function drawChaseBuoys(ctx, cam, list, ppm, under = null) {
   if (!setup()) return false;
   const { renderer } = gl;
@@ -639,36 +670,25 @@ export function drawChaseBuoys(ctx, cam, list, ppm, under = null) {
   // Every buoy of the frame renders into its own corner of one buffer, then
   // all are copied out. Reading the WebGL canvas resolves the whole buffer,
   // so a copy per render cost a full-buffer resolve for each buoy.
+  const [roomW, roomH] = pictureRoom(cam.viewW, cam.viewH, maxSide);
   let budget = MAX_SUPERSAMPLED_PX;
-  let width = 0;
-  let height = 0;
-  for (let tries = 0; tries < 8; tries++) {
+  for (let tries = 0; tries < 11; tries++) {
+    // When even one sample a pixel is too much, all of them get a little less.
+    const least = tries < 8 ? 1 : 0.7 ** (tries - 7);
     for (const j of jobs) {
-      let ss = supersample(j.box, budget);
-      if (j.box.bw * ss > maxSide || j.box.bh * ss > maxSide) ss = 1;
-      j.vw = Math.min(maxSide, Math.ceil(j.box.bw * ss));
-      j.vh = Math.min(maxSide, Math.ceil(j.box.bh * ss));
+      let ss = tries < 8 ? supersample(j.box, budget) : least;
+      if (j.box.bw * ss > roomW || j.box.bh * ss > roomH) ss = Math.min(1, roomW / j.box.bw, roomH / j.box.bh);
+      j.vw = Math.min(roomW, Math.ceil(j.box.bw * ss));
+      j.vh = Math.min(roomH, Math.ceil(j.box.bh * ss));
     }
     const area = jobs.reduce((a, j) => a + j.vw * j.vh, 0);
-    width = Math.min(maxSide, Math.max(...jobs.map(j => j.vw), Math.ceil(Math.sqrt(area * 1.3))));
-    height = packShelves(jobs, width);
-    if (area <= MAX_FRAME_PX && height <= maxSide) break;
-    budget /= 4;
+    if (packShelves(jobs, roomW) <= roomH && area <= MAX_FRAME_PX) break;
+    budget /= 2;
   }
-  height = Math.min(height, maxSide);
-
-  // Resizing is slow, so it grows in big steps and shrinks only once it has been
-  // four times the need for a while. Passing a buoy used to resize it a dozen times.
-  const needW = Math.min(maxSide, Math.ceil(width / 512) * 512);
-  const needH = Math.min(maxSide, Math.ceil(height / 512) * 512);
-  const grow = needW > gl.bufW || needH > gl.bufH;
-  const large = gl.bufW * gl.bufH > 4 * needW * needH;
-  gl.largeFor = large ? gl.largeFor + 1 : 0;
-  const shrink = gl.largeFor > SHRINK_AFTER;
-  if (grow || shrink) {
-    gl.bufW = shrink ? needW : Math.max(gl.bufW, needW);
-    gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
-    renderer.setSize(gl.bufW, gl.bufH, false);
+  if (gl.bufW !== roomW || gl.bufH !== roomH) {
+    gl.bufW = roomW;
+    gl.bufH = roomH;
+    renderer.setSize(roomW, roomH, false);
   }
 
   for (const j of jobs) renderJob(j.cam, j, ppm, under);

@@ -8,6 +8,7 @@
 // stays the flat photo underneath. Nothing is saved with the track.
 ////////////////////////////////////////////////////////////
 
+import { boxRound } from './chaseCam.js';
 import * as THREE from './lib/three/three.module.min.js';
 import { latLngToMeters, metersToLatLng, haversineMeters } from './trackSchema.js';
 import { buildShoreModel, osmMapToElements, SHORE_RADIUS_M } from './shoreGeom.js';
@@ -873,7 +874,10 @@ export function drawChaseShore(ctx, cam, frame) {
   updateTerrainPaint(frame.tiles);
   setCamera(cam, near, far);
   renderer.setViewport(0, 0, cam.viewW, cam.viewH);
-  renderer.setScissorTest(false);
+  // Half in the water only the part over the waterline shows.
+  const box = frame.layer && frame.clip ? boxRound(frame.clip, cam.viewW, cam.viewH) : null;
+  renderer.setScissorTest(!!box);
+  if (box) renderer.setScissor(box[0], cam.viewH - box[1] - box[3], box[2], box[3]);
   renderer.render(scene, camera);
   if (frame.layer) {
     showLayer(renderer.domElement, ctx.canvas, frame.alpha == null ? 1 : frame.alpha, frame.clip);
