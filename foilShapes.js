@@ -75,7 +75,7 @@ export function wingTip(id) {
   const { span, droop } = WING_SIZES[id];
   const [lead, trail] = OUTLINES[id];
   const mid = (lead[lead.length - 1] + trail[trail.length - 1]) / 2;
-  return { halfM: span / 200, droopM: droop / 100, aheadM: NOSE / 2 - mid * span / 100 };
+  return { id, halfM: span / 200, droopM: droop / 100, aheadM: NOSE / 2 - mid * span / 100 };
 }
 
 const mix = (a, b, t) => a + (b - a) * t;
@@ -92,6 +92,42 @@ function along(list, u) {
   const slope = k => k <= 0 ? 0 : k >= U.length - 1 ? rise : ((list[k + 1] - list[k]) / (U[k + 1] - U[k]) + (list[k] - list[k - 1]) / (U[k] - U[k - 1])) / 2;
   const [m, n] = [slope(i - 1) * w, slope(i) * w];
   return (2 * t ** 3 - 3 * t * t + 1) * list[i - 1] + (t ** 3 - 2 * t * t + t) * m + (3 * t * t - 2 * t ** 3) * list[i] + (t ** 3 - t * t) * n;
+}
+
+/**
+ * Where a front wing leaned over cuts the surface, or null with its high tip
+ * still under. `rise` { out, up, ahead } is how much higher a metre toward that
+ * tip, a metre of mast and a metre toward the nose are, and `depthM` how far the
+ * middle of the wing is under. In metres from there: `outM` along the wing, `upM`,
+ * and the cut from `leadM` back to `trailM`, both ahead of the mast. `tipM` is
+ * how far the tip stands out of the water, and `downM` how much wing is left
+ * between the cut and the middle.
+ */
+export function wingCut(id, rise, depthM) {
+  const { span, droop } = WING_SIZES[id];
+  const [lead, trail] = OUTLINES[id];
+  const size = span / 100;
+  const at = u => {
+    const leadM = NOSE / 2 - along(lead, u) * size;
+    const trailM = NOSE / 2 - along(trail, u) * size;
+    const outM = u * size / 2;
+    const upM = WING_Y / 2 - droop / 100 * u ** 2.2;
+    return { outM, upM, leadM, trailM, z: outM * rise.out + upM * rise.up + (leadM + trailM) / 2 * rise.ahead - depthM };
+  };
+  const end = at(1);
+  if (!(end.z > 0)) return null;
+  // The cut nearest the tip, then halved down to less than a millimetre.
+  let wet = 1;
+  let dry = 1;
+  while (wet > 0 && at(wet).z > 0) { dry = wet; wet -= 0.05; }
+  if (wet <= 0) return null;
+  for (let i = 0; i < 8; i++) {
+    const mid = (wet + dry) / 2;
+    if (at(mid).z > 0) dry = mid;
+    else wet = mid;
+  }
+  const { outM, upM, leadM, trailM } = at(dry);
+  return { outM, upM, leadM, trailM, tipM: end.z, downM: outM };
 }
 
 // The weave: this many squares of the carbon picture to a model unit.

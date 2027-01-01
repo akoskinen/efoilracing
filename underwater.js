@@ -34,6 +34,44 @@ export const LENS_M = 0.34;
 export const LENS_AHEAD_M = 0.2;
 
 const f = v => v.toFixed(4);
+
+// The water is never quite flat where it meets the lens, not even on a still
+// day (Antti, 1 January 2027): these lie along the line, [length m, height m].
+// Short ones are low, as real ripples are, or the line looks sawn.
+const LENS_WAVES = [[0.83, 0.0034], [0.37, 0.0019], [0.151, 0.0009], [0.061, 0.0003]];
+// They pass faster when the camera does, but never so fast that they flicker.
+const LENS_PASS_MS = 0.55;
+
+/**
+ * The shape of the waterline on the lens. `step` moves it on by `dt` seconds of
+ * the water's clock for an eye that moves at `ms`, and `waves` is then [height,
+ * 2 pi over the length, phase] of each, for `lensRise` and the shader alike.
+ * `rough` makes them higher, and at `depth` metres, where the line leaves the
+ * picture, they are gone.
+ */
+export function createLensLine() {
+  const phase = LENS_WAVES.map((_, i) => 1.7 * i);
+  const waves = LENS_WAVES.map(() => [0, 1, 0]);
+  return {
+    waves,
+    step(dt, { ms = 0, rough = 1, depth = 0 } = {}) {
+      const pass = ms / (1 + Math.abs(ms) / LENS_PASS_MS);
+      const near = Math.max(0, Math.min(1, (LENS_M - Math.abs(depth)) / 0.06));
+      LENS_WAVES.forEach(([long, high], i) => {
+        const k = 2 * Math.PI / long;
+        // Real ripples run at their own pace, every other one the other way.
+        const own = Math.sqrt(9.81 * k + 7.3e-5 * k ** 3) * (i % 2 ? -0.55 : 0.4);
+        phase[i] = (phase[i] + dt * (own + k * pass)) % (2 * Math.PI);
+        waves[i][0] = high * rough * near;
+        waves[i][1] = k;
+        waves[i][2] = phase[i];
+      });
+    }
+  };
+}
+
+/** How much higher the water stands `s` metres along the line. */
+export const lensRise = (waves, s) => waves.reduce((h, [a, k, p]) => h + a * Math.sin(k * s + p), 0);
 const vec3 = v => `vec3(${v.map(f).join(', ')})`;
 
 // The sun's way, bent at the surface: it always stands high under water.
@@ -85,8 +123,15 @@ const vec3 SHAFTS = vec3(0.11, 0.21, 0.19);
 const vec3 SUN_IN = ${vec3(SUN_UNDER)};
 const vec3 BEAM_A = ${vec3(BEAM_SIDE[0])};
 const vec3 BEAM_B = ${vec3(BEAM_SIDE[1])};
-bool dryLens(vec3 dir, float ahead) {
-  return u_lens.w < ${f(LENS_M)} && u_lens.w - ${f(LENS_AHEAD_M)} / max(ahead, 0.2) * dot(dir, u_lens.xyz) < 0.0;
+uniform vec3 u_lensLine[${LENS_WAVES.length}]; // createLensLine
+bool dryLens(vec3 dir, vec3 fwd) {
+  if (u_lens.w >= ${f(LENS_M)}) return false;
+  vec3 at = dir * ${f(LENS_AHEAD_M)} / max(dot(dir, fwd), 0.2);
+  vec3 side = cross(u_lens.xyz, fwd);
+  float s = dot(at, side) / max(length(side), 1e-4);
+  float rise = 0.0;
+  for (int i = 0; i < ${LENS_WAVES.length}; i++) rise += u_lensLine[i].x * sin(u_lensLine[i].y * s + u_lensLine[i].z);
+  return u_lens.w + rise < dot(at, u_lens.xyz);
 }
 // The light in the water itself, looking along d.
 vec3 waterGlow(vec3 d) {
@@ -186,7 +231,7 @@ void main() {
   float vu = gl_FragCoord.y - u_view.y * 0.5;
   vec3 fwd = vec3(u_f.x * u_sp, u_f.y * u_sp, -u_cp);
   vec3 d = normalize(u_r3 * vx + u_u3 * vu + fwd * u_focal);
-  if (dryLens(d, dot(d, fwd))) discard;
+  if (dryLens(d, fwd)) discard;
   vec3 c = waterGlow(d);
   float far = 60.0;
   if (u_plane > 0.0 && d.z > 0.004) {
@@ -272,7 +317,7 @@ ${UNDER_GLSL}
 void main() {
   if (v_look.w <= 0.004) discard;
   vec3 d = normalize(v_rel);
-  if (dryLens(d, dot(d, vec3(u_f * u_sp, -u_cp)))) discard;
+  if (dryLens(d, vec3(u_f * u_sp, -u_cp))) discard;
   float distM = length(v_rel) / u_ppm;
   vec3 n0 = normalize(v_n);
   float out0 = dot(d, n0);
@@ -588,6 +633,7 @@ export function createUnderwater(gl, link) {
     gl.uniform4fv(uniformLoc(gl, p, 'u_buoys'), buoys ? buoys.at : NO_BUOYS);
   }
 
+  const NO_LINE = LENS_WAVES.map(() => [0, 1, 0]);
   const beam = { at: [0, 0], eye: null, time: 0 };
   function stepBeams(eyeM, time) {
     const dt = time - beam.time;
@@ -606,6 +652,7 @@ export function createUnderwater(gl, link) {
   function look(p, eye, air, tint) {
     const at = name => uniformLoc(gl, p, name);
     gl.uniform4f(at('u_lens'), eye.n[0], eye.n[1], eye.n[2], eye.depth);
+    gl.uniform3fv(at('u_lensLine'), (eye.line || NO_LINE).flat());
     gl.uniform1f(at('u_waterUp'), Math.max(0.05, eye.up));
     gl.uniform3fv(at('u_lift'), tintLift(tint));
     gl.uniform2f(at('u_beamAt'), beam.at[0], beam.at[1]);

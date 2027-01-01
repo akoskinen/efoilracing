@@ -27,7 +27,7 @@ import {
 import { colourAfter, colourById, loadBoardState, saveBoardState } from "./boards.js";
 import { createBoardSetup } from "./boardSetup.js";
 import { cleanSetup, partAfter, partById, glideDecel, setupFrom, setupRide, STANDARD_SETUP } from "./foilSetup.js";
-import { FIXED_BLADES, wingTip } from "./foilShapes.js";
+import { FIXED_BLADES, wingCut, wingTip } from "./foilShapes.js";
 import { climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
@@ -66,10 +66,10 @@ import { placeSwell, reachFade, slopePush, SWELL_EYE_M, swellPeriod, usualSwell 
 import { createPump, createWaveRide, boardAxes, craftWing, leanAxes } from "./waveRide.js";
 import { leftS } from './shoreBreak.js';
 import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfHeard, surfHeight, surfNext, surfPast, surfLineup, surfSea, surfLandings, lipShut, surfSpotNear, surfUsualM, surfWaves, surfDepth } from './surf.js';
-import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
+import { createLensLine, LENS_AHEAD_M, LENS_M, lensRise, waterFog } from './underwater.js';
 import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
-import { createBubbles, mastAir, tipAir, TRAIL_S } from './bubbles.js';
+import { breachForce, createBubbles, mastAir, tipAir, TRAIL_S } from './bubbles.js';
 import { clarity } from './clarity.js';
 import { DEEP_BOARDS, DEEP_REACH_M } from './chaseDeep.js';
 import { stepWaterClock, waterTime } from './waterClock.js';
@@ -1238,7 +1238,25 @@ function stepDive(dt) {
   const now = eyeWater(x + dive.off[0], y + dive.off[1], still + dive.off[2]);
   dive.depth = now.depth;
   dive.eye = now.depth > -LENS_M && (dive.wet || dive.free || dive.k > 0) ? now : null;
+  stepLensLine(x + dive.off[0], y + dive.off[1]);
   stepGaze(dt, cam, still + dive.off[2] - seaHeight(r.x, r.y) - wingOffWater(r.x, r.y), r);
+}
+
+// The waterline on the lens is never quite straight (createLensLine).
+const lensLine = createLensLine();
+const lensLineAt = { t: 0, x: 0, y: 0, ms: 0 };
+function stepLensLine(x, y) {
+  const l = lensLineAt;
+  const t = waterTime();
+  const dt = Math.max(0, Math.min(0.1, t - l.t));
+  const moved = Math.hypot(x - l.x, y - l.y);
+  // A cut to another place is no way travelled.
+  if (dt > 0) l.ms += ((moved < 5 ? moved / dt : 0) - l.ms) * (1 - Math.exp(-dt / 0.2));
+  Object.assign(l, { t, x, y });
+  if (!dive.eye) return;
+  const swellM = sea.swell && sea.up > 0 ? Math.min(1, Math.abs(seaHeight(x * pixelsPerMeter(), y * pixelsPerMeter()))) : 0;
+  lensLine.step(dt, { ms: l.ms, rough: 1 + 0.35 * Math.min(1, l.ms / 12) + 0.3 * swellM, depth: dive.eye.depth });
+  dive.eye.line = lensLine.waves;
 }
 
 // With the waterline across the lens, each side of it gets its own picture:
@@ -1356,6 +1374,10 @@ function stepOwnProp(dt) {
 // The model's parts from the wing under the mast, in metres.
 const PROP_AT_M = { ahead: PROP.z / 2, up: PROP.y / 2 };
 
+// How far down the wing the air of a breach reaches, and how high the wing's middle is.
+const BREACH_DOWN_M = 0.3;
+const WING_ROOT_UP_M = 0.01;
+
 /** Lay the air a board's wing tips, mast and propeller drag down, into its own trail. */
 function stepBubbles(air, r) {
   const ppm = pixelsPerMeter();
@@ -1410,7 +1432,22 @@ function stepBubbles(air, r) {
   const tips = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
   air.step(r.atS ?? waterTime(),
     [point(tip(-1), tips), point(tip(1), tips), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
-    r.flowMs, spin);
+    r.flowMs, spin, quiet ? breachAir() : null);
+
+  // A wing that cuts the surface drags air down its back: from the cut, along
+  // the wing that is still under.
+  function breachAir() {
+    const dot = v => v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    const high = dot(side) > 0 ? 1 : -1;
+    const rise = { out: Math.abs(dot(side)), up: dot(up), ahead: dot(ahead) };
+    if (!(s.tipBreachM > 0)) return null;
+    const c = wingCut(wide.id, rise, under(wing));
+    if (!c) return null;
+    const on = (outM, upM) => part({ ahead: c.trailM, up: upM }, high * outM);
+    const from = on(c.outM, c.upM);
+    const to = on(c.outM - Math.min(BREACH_DOWN_M, c.downM), WING_ROOT_UP_M);
+    return { at: point(from, () => breachForce(r.ms, c.tipM)), down: to.map((v, i) => v - from[i]) };
+  }
 }
 
 /** The water at a point, metres above still. */
@@ -7498,7 +7535,7 @@ function drawGhostFrame() {
     const tracing = lapActive || isGhostPreviewPlaying();
     // Drawn a second time, for the wet side of the lens, it is the same moment.
     if (!tracing || (lensSplit() && lensSide === 'wet')) return;
-    const ghostStance = foilStance(ghostLift, ghostRoll, world.rideM);
+    const ghostStance = foilStance(ghostLift, ghostRoll, world.rideM, ghostTip());
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
     const ppm = pixelsPerMeter();
     if (ghostOdoLast) ghostOdoM += Math.hypot(ghostX - ghostOdoLast.x, ghostY - ghostOdoLast.y) / ppm;
@@ -7507,7 +7544,8 @@ function drawGhostFrame() {
     if (ghostStance.tipBreachM > 0) {
       if (!ghostTipOn) ghostTipRun++;
       ghostTipOn = true;
-      const tip = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.tipSideM);
+      const tip = tipCut(ghostStance, ghostX, ghostY, ghostHeading, ghostStance.tip, recordedPitch(world))
+        || offsetRight(ghostX, ghostY, ghostHeading, ghostStance.tipSideM, ghostStance.tip.aheadM);
       ghostTipWake.push({
         x: tip.x, y: tip.y, run: ghostTipRun, atM: ghostOdoM,
         px: MAST_WAKE_PX * tipWakeScale(Math.abs(world.leanDeg))
@@ -8875,27 +8913,78 @@ function drawBuoysFromBelow() {
   drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter(), { fog: [waterFog(tint, -1), waterFog(tint, 1)], plane: dive.eye.plane });
 }
 
-// The part of the lens that is out of the water, or in it, as corners on the
-// screen: the same line as dryLens in underwater.js, which is straight there.
-function lensOutline(dry) {
+// The waterline on the screen: `over` is above 0 on its dry side, `mx, my` the way
+// there, `x, y` the middle of it, and `px` the pixels of a metre at the lens. The same
+// line as dryLens in underwater.js.
+function lensLineNow() {
   const cam = viewCamera();
   const [nx, ny, nz] = dive.eye.n;
-  const ahead = (nx * cam.fx + ny * cam.fy) * cam.sp - nz * cam.cp;
-  const r = (nx * cam.r3[0] + ny * cam.r3[1] + nz * cam.r3[2]) / cam.f;
-  const u = (nx * cam.u3[0] + ny * cam.u3[1] + nz * cam.u3[2]) / cam.f;
-  const over = p => (ahead + r * (p[0] - cam.cx) - u * (p[1] - cam.cy) - dive.eye.depth / LENS_AHEAD_M) * (dry ? 1 : -1);
+  const f = [cam.fx * cam.sp, cam.fy * cam.sp, -cam.cp];
+  const ahead = nx * f[0] + ny * f[1] + nz * f[2];
+  const r = nx * cam.r3[0] + ny * cam.r3[1] + nz * cam.r3[2];
+  const u = nx * cam.u3[0] + ny * cam.u3[1] + nz * cam.u3[2];
+  const steep = Math.max(1e-4, Math.hypot(r, u));
+  const mx = r / steep;
+  const my = -u / steep;
+  const px = cam.f / LENS_AHEAD_M;
+  // How far up the screen from its middle the line is, in pixels.
+  const off = (dive.eye.depth - ahead * LENS_AHEAD_M) / steep * px;
+  return { mx, my, px, steep, x: cam.cx + mx * off, y: cam.cy + my * off, over: (x, y) => (x - cam.cx) * mx + (y - cam.cy) * my - off };
+}
+
+// Points along it, from one side of the picture to the other. The ripples go
+// by the metre along the line, which runs to the right of the dry side.
+function lensCurve(line = lensLineNow()) {
+  const waves = dive.eye.line || [];
+  const reach = Math.hypot(canvas.width, canvas.height) * 0.75;
+  const n = 84;
+  return Array.from({ length: n + 1 }, (_, i) => {
+    const s = (i / n * 2 - 1) * reach;
+    const up = lensRise(waves, s / line.px) / line.steep * line.px;
+    return [line.x + s * -line.my + up * line.mx, line.y + s * line.mx + up * line.my];
+  });
+}
+
+// Water clings to the glass along the line: a soft rim that darkens what is
+// behind it, with the sky caught in its upper edge.
+const LENS_RIM = [
+  ...[0.010, 0.0082, 0.0066, 0.0051, 0.0038, 0.0026, 0.0015].map(wideM => ({ wideM, downM: wideM * 0.42, ink: 'rgba(5, 38, 47, 0.085)' })),
+  { wideM: 0.0006, downM: 0, ink: 'rgba(226, 246, 248, 0.6)' }
+];
+function drawLensRim() {
+  if (!lensSplit()) return;
+  const line = lensLineNow();
+  const curve = lensCurve(line);
+  ctx.save();
+  ctx.lineJoin = 'round';
+  for (const { wideM, downM, ink } of LENS_RIM) {
+    const dx = -line.mx * downM * line.px;
+    const dy = -line.my * downM * line.px;
+    ctx.beginPath();
+    curve.forEach((p, i) => (i ? ctx.lineTo(p[0] + dx, p[1] + dy) : ctx.moveTo(p[0] + dx, p[1] + dy)));
+    ctx.lineWidth = Math.max(1, wideM * line.px);
+    ctx.strokeStyle = ink;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// The part of the lens that is out of the water, or in it, as corners on the
+// screen: the curve, closed round that side of the picture. Empty when there is none.
+function lensOutline(dry) {
+  const line = lensLineNow();
   const W = canvas.width;
   const H = canvas.height;
   const box = [[0, 0], [W, 0], [W, H], [0, H]];
-  const out = [];
-  box.forEach((p, i) => {
-    const q = box[(i + 1) % 4];
-    const a = over(p);
-    const b = over(q);
-    if (a > 0) out.push(p);
-    if (a > 0 !== b > 0) out.push([p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b)]);
-  });
-  return out;
+  const slack = (dive.eye.line || []).reduce((a, w) => a + w[0], 0) / line.steep * line.px;
+  const sign = dry ? 1 : -1;
+  const at = box.map(p => line.over(p[0], p[1]) * sign);
+  if (Math.min(...at) > slack) return box;
+  if (Math.max(...at) < -slack) return [];
+  const far = 2 * (W + H) * sign;
+  const curve = lensCurve(line);
+  const [a, b] = [curve[0], curve[curve.length - 1]];
+  return [...curve, [b[0] + line.mx * far, b[1] + line.my * far], [a[0] + line.mx * far, a[1] + line.my * far]];
 }
 
 function drawOneBuoy(b) {
@@ -9083,7 +9172,8 @@ function foilStance(liftM, rollRad, rideM = BOARD_LIFT_M, tip = STANDARD_TIP) {
     railSideM,
     railAheadM: DECK_AHEAD_OF_MAST_M,
     wingZM: wingZ,
-    rollRad
+    rollRad,
+    tip
   };
 }
 
@@ -9120,6 +9210,24 @@ function mastSheet(stance) {
     sideM: stance.deckSideM - stance.waterSideM,
     upM: Math.max(0, stance.deckM),
     aftM: MAST_CHORD_M * 0.5
+  };
+}
+
+// Where the high side of the wing cuts the surface, for the spray, or null. From
+// `x, y` over the middle of the wing. `side` is the way the tip points, -1 left.
+function tipCut(stance, x, y, worldHeading, tip, pitchRad) {
+  if (!(stance.tipBreachM > 0)) return null;
+  const s = Math.sin(stance.rollRad);
+  const c = Math.cos(stance.rollRad);
+  const cut = wingCut(tip.id, { out: Math.abs(s), up: c, ahead: Math.sin(pitchRad || 0) }, -stance.wingZM);
+  if (!cut) return null;
+  const side = -Math.sign(s) || 1;
+  const aheadM = (cut.leadM + cut.trailM) / 2;
+  const at = offsetRight(x, y, worldHeading, side * cut.outM * c + cut.upM * s, aheadM);
+  return {
+    x: at.x, y: at.y, side,
+    fromM: cut.trailM - aheadM, spanM: cut.leadM - cut.trailM,
+    strength: Math.min(1, 0.35 + cut.tipM / 0.04)
   };
 }
 
@@ -9235,17 +9343,8 @@ function stepWakes(dt) {
   stepRailRipple(stance, speedMs);
   stepHullWake(foil, speedMs, ppm);
   const cut = offsetRight(pos.x, pos.y, heading, stance.waterSideM);
-  // The tip is only about 1.2 cm out at 55°, so spray starts at a third
-  // and is full from 1 cm out.
-  let tip = null;
-  if (stance.tipBreachM > 0) {
-    const at = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
-    tip = {
-      x: at.x, y: at.y,
-      side: Math.sign(stance.tipSideM),
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
-    };
-  }
+  // Spray starts at a third and is full from some 3 cm out.
+  let tip = tipCut(stance, pos.x, pos.y, heading, ownRide.tip, boardPitchRad);
   stepSplash(riderSplash, dt, riderHull, stance, pos.x, pos.y, heading);
   // A breached prop throws water off the mast.
   if (propBreachS > 0) tip = breachSpray(cut, stance);
@@ -9285,15 +9384,7 @@ function recordedSpray(w, stance, splash) {
   const ppm = pixelsPerMeter();
   const speedMs = (w.speedKmh || 0) / 3.6;
   const cut = offsetRight(w.x, w.y, w.heading, stance.waterSideM);
-  let tip = null;
-  if (stance.tipBreachM > 0) {
-    const at = offsetRight(w.x, w.y, w.heading, stance.tipSideM);
-    tip = {
-      x: at.x, y: at.y,
-      side: Math.sign(stance.tipSideM) || 1,
-      strength: Math.min(1, 0.35 + stance.tipBreachM / 0.01)
-    };
-  }
+  const tip = tipCut(stance, w.x, w.y, w.heading, stance.tip, recordedPitch(w));
   return {
     x: cut.x, y: cut.y, heading: w.heading, speedMs, ppm,
     foil: Math.min(1, w.liftM / BOARD_LIFT_M),
@@ -9322,10 +9413,12 @@ function fillPausedSpray(cloud, worldAt, tip) {
 }
 
 /** The trail of a recorded board. `w.pitchRad` is there for one of several, `w.pitchDeg` if the lap has it. */
+const recordedPitch = w => w.pitchRad ?? (w.pitchDeg || 0) * Math.PI / 180;
+
 function recordedBubbles(air, w, stance, setup, prop, atS) {
   stepBubbles(air, {
     atS, x: w.x, y: w.y, heading: w.heading, ms: (w.speedKmh || 0) / 3.6, stance,
-    pitchRad: w.pitchRad ?? (w.pitchDeg || 0) * Math.PI / 180, prop, setup
+    pitchRad: recordedPitch(w), prop, setup
   });
 }
 
@@ -9425,7 +9518,8 @@ function stepTipWake(stance, ppm) {
   if (stance.tipBreachM > 0) {
     if (!tipWakeOn) tipWakeRun++;
     tipWakeOn = true;
-    const tip = offsetRight(pos.x, pos.y, heading, stance.tipSideM);
+    const tip = tipCut(stance, pos.x, pos.y, heading, ownRide.tip, boardPitchRad)
+      || offsetRight(pos.x, pos.y, heading, stance.tipSideM, ownRide.tip.aheadM);
     const prev = tipWake[tipWake.length - 1];
     if (!prev || prev.run !== tipWakeRun || Math.hypot(tip.x - prev.x, tip.y - prev.y) / ppm > 0.25) {
       tipWake.push({
@@ -10549,6 +10643,7 @@ function gameLoop(timestamp) {
       }
       withDrawAlpha(intro.rider, drawBoards);
     });
+    drawLensRim();
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -10574,6 +10669,7 @@ function gameLoop(timestamp) {
       drawBoards();
       perfMark('boards');
     });
+    drawLensRim();
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);

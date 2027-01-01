@@ -282,7 +282,7 @@ export function sprayFade(age, life, mast) {
  * `{ x, y }` in world pixels, `heading` (radians, world), `speedMs`,
  * `foil` (0 on the water, 1 flying), `rollRad` and `ppm`. The mast chord
  * runs `chordM` either side of `src`.
- * `tip`, when set, is a wing tip out of the water: `{ x, y, side, strength }`
+ * `tip`, when set, is where a wing cuts the surface: `{ x, y, side, strength, fromM, spanM }`
  * with `side` -1 for the left tip and `strength` 0–1 for how far it is out.
  * `rail`, when the board's low rail is in the water, is that edge:
  * `{ x, y, side, gain, spanM }`. `side` is -1 when the rail is to the left.
@@ -395,13 +395,14 @@ export function stepCloud(cloud, dt, src) {
       throwOut: 0.4, throwUp: 1
     });
   }
-  // A wing tip out of the water cuts a smaller sheet, thrown mostly away
-  // from the board.
+  // A wing out of the water cuts a smaller sheet, thrown mostly away from
+  // the board.
   const tip = src.tip;
   if (tip && tip.strength > 0) {
     cloud.tipCarry = emit(cloud, cloud.tipCarry + speedUp * foil * Math.min(1, tip.strength) * 1400 * cloud.share * step, frame, {
       x: tip.x, y: tip.y,
-      from: -0.025, span: 0.04,
+      // All along the cut, from the trailing edge to the leading one.
+      from: tip.fromM ?? -0.025, span: tip.spanM ?? 0.04,
       leftOdds: tip.side < 0 ? 0.88 : 0.12,
       throwOut: 0.55, throwUp: 0.8,
       ringOdds: SIDE_RING_ODDS

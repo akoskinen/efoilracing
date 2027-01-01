@@ -532,6 +532,14 @@ Branch `cursor/wet-lens`, 1 January 2027. Details are in the roadmap under "Mile
 - Coming up, water runs off the lens; going down, bubbles rush past (`wetLens.js`). Only when the camera really passes the surface, never on a cut. In a timed lap the middle stays clear.
 - The wing, the propeller and the trails show through the surface everywhere (`chaseBoard3d.js`, `chaseDeep.js`). How clearly is each place's `seeM` in `data/venues/index.json`, about how many metres one sees there. **The numbers are my estimate until Antti corrects them.** A new venue needs one. Keep the trails faint (Antti: "a little bit, not too clear").
 
+## Just landed: the wing through the surface, and a living waterline (waiting for Antti's check in Safari, on the iPad and the iPhone)
+
+Branch `cursor/wing-breach`, 1 January 2027. Details are in the roadmap under "Milestone: the wing through the surface, and a living waterline".
+
+- A wing that comes out of the water in a turn sprays from where it cuts the surface (`wingCut` in `foilShapes.js`), never from under its tip, and drags down far more air there than the tips draw under water (Antti; `breach` in `bubbles.js`).
+- The waterline on the lens is never straight (`createLensLine` in `underwater.js`). Its shape is worked out twice, in `dryLens` and in `lensOutline`: change both. Keep it low and slow.
+- Nothing of the water may be cut off further than 20 cm from the lens (`LENS_AHEAD_M`), or a strip of sky shows along that line.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
