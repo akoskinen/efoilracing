@@ -11,6 +11,7 @@ import { createLand } from './chaseLand.js';
 import { createHills } from './chaseHills.js';
 import { createRings } from './chaseRings.js';
 import { createTrails } from './chaseTrail.js';
+import { createDeepTrails } from './chaseDeep.js';
 import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { createReef } from './reef.js';
 import { createSurfGpu, surfAt } from './surf.js';
@@ -222,6 +223,7 @@ export function createGroundRenderer(canvas) {
   const hills = createHills(gl, link);
   const drops = createRings(gl, link);
   const trails = createTrails(gl, link);
+  let below;
   const swell = createSwellGpu(gl);
   const fan = swell.canLift ? link(FAN_VERT, FAN_FRAG) : null;
   let bank = null;
@@ -368,6 +370,7 @@ export function createGroundRenderer(canvas) {
      * { scape, amount, toWorld, toWorldLatLng } (chaseWater.js).
      * With `land` its town is drawn here too (chaseLand.js).
      * `wakes` (optional) are the V-shaped wakes (chaseTrail.js), under the rings.
+     * `trailsBelow` (optional) is the air in the water under it (chaseDeep.js).
      * `rings` (optional) are the droplet rings on the water, over the tiles:
      * see chaseRings.js.
      * `sea` (optional) is the swell: { swell, time, amount, up } (swell.js),
@@ -375,7 +378,7 @@ export function createGroundRenderer(canvas) {
      * `eye` (optional) is where the eye is against the surface, when it is under
      * it or going through it (underwater.js).
      */
-    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea, eye) {
+    draw(camera, quads, clear, air, wave, venue, rings, wakes, sea, eye, trailsBelow) {
       const w = canvas.width;
       const h = canvas.height;
       if (!w || !h) return;
@@ -432,6 +435,10 @@ export function createGroundRenderer(canvas) {
         hills.draw(venue, camera, air.ppm, surface);
       }
       const drawRings = () => {
+        if (trailsBelow && air && venue) {
+          if (below === undefined) below = createDeepTrails(gl, link);
+          below.draw(trailsBelow, camera, air, venue.scape, p => swell.bind(p, 5, sea, camera));
+        }
         if (wakes) trails.draw(wakes, camera, air, p => swell.bind(p, 5, sea, camera));
         if (rings) drops.draw(rings, camera, p => swell.bind(p, 5, sea, camera));
       };

@@ -75,7 +75,7 @@ async function shipped(v) {
     v.hills ? ok(at('hills.bin')).then(r => r.arrayBuffer()).then(b => new Int16Array(b)).catch(() => null) : null
   ]);
   return {
-    lat: v.lat, lng: v.lng, tint: v.tint || null, shoalM: v.shoalM || 0, hills, town: v.town ? v.id : null, trees: !!v.trees, front: v.front || 0, turbines: v.turbines || null, filmed: v.filmed ? v.filmed.parts : 0,
+    lat: v.lat, lng: v.lng, tint: v.tint || null, seeM: v.seeM || 0, shoalM: v.shoalM || 0, hills, town: v.town ? v.id : null, trees: !!v.trees, front: v.front || 0, turbines: v.turbines || null, filmed: v.filmed ? v.filmed.parts : 0,
     near: { img: near, win: maskWindow(v.lat, v.lng, NEAR.n, NEAR.cellM), stepM: NEAR.stepM },
     far: { img: far, win: maskWindow(v.lat, v.lng, FAR.n, FAR.cellM), stepM: FAR.stepM }
   };

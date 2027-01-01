@@ -6,7 +6,8 @@
    "lng": 114.458142,
    "name": "SFT - Shenzhen 2026",
    "hills": true,
-   "tint": [0.04, 0.18, 0.19]
+   "tint": [0.04, 0.18, 0.19],
+   "seeM": 4
   },
   {
    "id": "25.742_-80.170",
@@ -14,7 +15,8 @@
    "lng": -80.169945,
    "name": "FRL - Miami 2026",
    "hills": true,
-   "tint": [0.04, 0.21, 0.25]
+   "tint": [0.04, 0.21, 0.25],
+   "seeM": 11
   },
   {
    "id": "28.592_-81.413",
@@ -22,7 +24,8 @@
    "lng": -81.412556,
    "name": "SFRL - Orlando",
    "hills": true,
-   "tint": [0.055, 0.095, 0.085]
+   "tint": [0.055, 0.095, 0.085],
+   "seeM": 2.5
   },
   {
    "id": "37.135_27.558",
@@ -30,7 +33,8 @@
    "lng": 27.557993,
    "name": "Bodrum Race 2026",
    "hills": true,
-   "tint": [0.03, 0.165, 0.25]
+   "tint": [0.03, 0.165, 0.25],
+   "seeM": 13
   },
   {
    "id": "38.695_-9.417",
@@ -38,7 +42,8 @@
    "lng": -9.417459,
    "name": "Cascais - EFRL",
    "hills": true,
-   "tint": [0.042, 0.15, 0.19]
+   "tint": [0.042, 0.15, 0.19],
+   "seeM": 7
   },
   {
    "id": "39.343_-9.366",
@@ -46,7 +51,8 @@
    "lng": -9.366,
    "name": "Peniche - Supertubos (surf)",
    "hills": true,
-   "tint": [0.035, 0.16, 0.17]
+   "tint": [0.035, 0.16, 0.17],
+   "seeM": 14
   },
   {
    "id": "39.544_-8.279",
@@ -54,7 +60,8 @@
    "lng": -8.279264,
    "name": "Praia Fluvial - Aldeia Do Mato",
    "hills": true,
-   "tint": [0.045, 0.13, 0.14]
+   "tint": [0.045, 0.13, 0.14],
+   "seeM": 3.5
   },
   {
    "id": "39.544_-8.308",
@@ -62,7 +69,8 @@
    "lng": -8.308024,
    "name": "Race Days 2026 - Template",
    "hills": true,
-   "tint": [0.045, 0.13, 0.14]
+   "tint": [0.045, 0.13, 0.14],
+   "seeM": 3.5
   },
   {
    "id": "39.606_-9.089",
@@ -71,6 +79,7 @@
    "name": "Nazaré - Praia do Norte (surf)",
    "hills": true,
    "tint": [0.03, 0.105, 0.115],
+   "seeM": 6,
    "shoreFromLand": true,
    "near": [156, -576],
    "style": 1,
@@ -137,7 +146,8 @@
    "lng": 3.106567,
    "name": "Official Speedtrack - Empuria Brava Lake",
    "hills": true,
-   "tint": [0.055, 0.15, 0.15]
+   "tint": [0.055, 0.15, 0.15],
+   "seeM": 4
   },
   {
    "id": "43.778_7.508",
@@ -146,6 +156,7 @@
    "name": "SFT - Menton Correct",
    "hills": true,
    "tint": [0.028, 0.15, 0.235],
+   "seeM": 12,
    "town": true,
    "trees": true,
    "front": 2
@@ -156,7 +167,8 @@
    "lng": 11.525323,
    "name": "SFT - Munich 2026",
    "hills": true,
-   "tint": [0.045, 0.17, 0.155]
+   "tint": [0.045, 0.17, 0.155],
+   "seeM": 5
   },
   {
    "id": "51.008_4.449",
@@ -164,7 +176,8 @@
    "lng": 4.44868,
    "name": "Belgium GP - Apex 250",
    "hills": true,
-   "tint": [0.06, 0.12, 0.115]
+   "tint": [0.06, 0.12, 0.115],
+   "seeM": 2.5
   },
   {
    "id": "51.484_-0.538",
@@ -172,7 +185,8 @@
    "lng": -0.5383,
    "name": "Race Days 2026 - Heathrow",
    "hills": true,
-   "tint": [0.06, 0.13, 0.14]
+   "tint": [0.06, 0.13, 0.14],
+   "seeM": 3
   },
   {
    "id": "52.157_4.439",
@@ -180,7 +194,8 @@
    "lng": 4.438539,
    "name": "Official Speedtrack - Valkenburgse meer",
    "hills": true,
-   "tint": [0.065, 0.12, 0.105]
+   "tint": [0.065, 0.12, 0.105],
+   "seeM": 2.5
   },
   {
    "id": "60.185_25.040",
@@ -189,6 +204,7 @@
    "name": "Official Speedtrack - Tuorinniemi",
    "hills": true,
    "tint": [0.05, 0.105, 0.11],
+   "seeM": 3,
    "shoalM": 7
   }
  ]

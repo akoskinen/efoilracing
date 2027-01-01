@@ -70,7 +70,10 @@ import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
 import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
 import { createBubbles, mastAir, tipAir, TRAIL_S } from './bubbles.js';
+import { clarity } from './clarity.js';
+import { DEEP_BOARDS, DEEP_REACH_M } from './chaseDeep.js';
 import { stepWaterClock, waterTime } from './waterClock.js';
+import { createWetLens, createWetLensGpu } from './wetLens.js';
 import { drawMark, marksOf } from './lapMarks.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
@@ -931,7 +934,8 @@ function drawChaseGround(dim) {
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = seaShown() ? waveInput() : null;
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
-    air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null);
+    air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null,
+    air ? trailsBelow() : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, waterTime(), wave.heading);
   else setReflectionRipple();
@@ -1175,7 +1179,7 @@ function stepDive(dt) {
   const venue = isChaseZoom() && !atlas.open && !camFlight ? venueWater() : null;
   const r = ghostReplay && ghostReplaySample ? ghostReplaySample : pos;
   if (!venue || venue.amount < 1 || courseTour) {
-    Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null });
+    Object.assign(dive, { sideS: 9, askS: 0, wet: false, free: false, k: 0, keep: 1, clamp: 1, sink: 0, push: [0, 0, 0], off: [0, 0, 0], eye: null, depth: null });
     stepGaze(dt, viewCamera(), 0, r);
     return;
   }
@@ -1186,6 +1190,7 @@ function stepDive(dt) {
     else {
       warmUnder();
       warmBuoysUnder();
+      warmWetLens();
     }
   }
   const cam = viewCamera();
@@ -1231,12 +1236,87 @@ function stepDive(dt) {
   dive.k += (under - dive.k) * a;
   if (dive.k < 1e-3) dive.k = 0;
   const now = eyeWater(x + dive.off[0], y + dive.off[1], still + dive.off[2]);
+  dive.depth = now.depth;
   dive.eye = now.depth > -LENS_M && (dive.wet || dive.free || dive.k > 0) ? now : null;
   stepGaze(dt, cam, still + dive.off[2] - seaHeight(r.x, r.y) - wingOffWater(r.x, r.y), r);
 }
 
-/** True with the eye itself under the water. */
-const underWater = () => !!dive.eye && dive.eye.depth > 0;
+// With the waterline across the lens, each side of it gets its own picture:
+// 'dry' or 'wet' while that side is drawn.
+let lensSide = null;
+const lensSplit = () => !!dive.eye && Math.abs(dive.eye.depth) < LENS_M;
+
+/** True with the eye itself under the water, or while the wet side of the lens is drawn. */
+const underWater = () => lensSide ? lensSide === 'wet' : !!dive.eye && dive.eye.depth > 0;
+
+/** Draw once for a lens all in or all out of the water, and once a side while it is half in. */
+function eachLensSide(draw) {
+  if (!lensSplit()) return draw();
+  for (const side of ['dry', 'wet']) {
+    const line = lensOutline(side === 'dry');
+    if (!line.length) continue;
+    ctx.save();
+    ctx.beginPath();
+    line.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+    ctx.closePath();
+    ctx.clip();
+    lensSide = side;
+    try { draw(); }
+    finally {
+      lensSide = null;
+      ctx.restore();
+    }
+  }
+}
+
+// --- Water on the lens (wetLens.js) ---
+const wetLens = createWetLens(fingerPointer.matches ? 0.75 : 1);
+let wetLensGpu = null;
+let wetLensT = 0;
+let wetLensView = '';
+
+function stepWetLens() {
+  const t = waterTime();
+  const dt = Math.min(0.1, t - wetLensT);
+  wetLensT = t;
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  // Another view or another rider is a cut, never a way through the surface.
+  const view = `${shotNow()} ${cast ? cast.mates.indexOf(cast.on) : ''} ${currentTrackKey}`;
+  const same = view === wetLensView;
+  wetLensView = view;
+  const ms = ghostReplay && ghostReplaySample ? (ghostReplaySample.speedKmh || 0) / 3.6 : rideKmh() / 3.6;
+  return wetLens.step(dt, {
+    at: [cam.eyeX / ppm, cam.eyeY / ppm, cam.eyeZ / ppm],
+    depth: same && !photo && dive.depth != null ? dive.depth : null,
+    ms, aspect: canvas.width / canvas.height, calm: lapActive
+  });
+}
+
+/** Over the picture, under what is written on it. */
+function drawWetLens() {
+  if (!stepWetLens() || !warmWetLens()) return;
+  const layers = pictureLayers();
+  const paint = () => wetLensGpu.draw(ctx, wetLens, (c, w, h) => {
+    for (const layer of layers) if (layer.width && layer.height) c.drawImage(layer, 0, 0, w, h);
+  });
+  // Water runs off the part that is out, and foam goes by the part that is in.
+  const side = wetLens.mode === 'out' ? 'dry' : 'wet';
+  if (!lensSplit()) paint();
+  else eachLensSide(() => { if (lensSide === side) paint(); });
+}
+
+function warmWetLens() {
+  if (wetLensGpu && !wetLensGpu.alive) wetLensGpu = null;
+  if (wetLensGpu == null) {
+    try { wetLensGpu = createWetLensGpu() || false; }
+    catch (err) {
+      console.warn('No water on the lens', err);
+      wetLensGpu = false;
+    }
+  }
+  return wetLensGpu;
+}
 
 /** What drawChaseBoards needs for a board seen from under water, with its trail of `air` (createBubbles) or null. */
 function boardUnder(air, x, y) {
@@ -7416,7 +7496,8 @@ function drawGhostFrame() {
     // replay trails off to the inside of its turn like the rider did.
     // A pause keeps the line that is already there instead of wiping it.
     const tracing = lapActive || isGhostPreviewPlaying();
-    if (!tracing) return;
+    // Drawn a second time, for the wet side of the lens, it is the same moment.
+    if (!tracing || (lensSplit() && lensSide === 'wet')) return;
     const ghostStance = foilStance(ghostLift, ghostRoll, world.rideM);
     const ghostCut = offsetRight(ghostX, ghostY, ghostHeading, ghostStance.waterSideM);
     const ppm = pixelsPerMeter();
@@ -8544,6 +8625,23 @@ function sprayRings() {
 const riderTrail = createTrail();
 const ghostTrail = createTrail();
 
+/** The air the boards near the eye leave in the water, for chaseDeep.js. */
+function trailsBelow() {
+  if (SKIP_WAKE || SKIP_WATER) return null;
+  const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
+  const cam = viewCamera();
+  const ppm = pixelsPerMeter();
+  if (!(alpha > 0.001) || cam.eyeZ > DEEP_REACH_M * ppm) return null;
+  const seen = air => !air.empty && air.seenFrom(cam.eyeX / ppm, cam.eyeY / ppm, cam.fx, cam.fy, DEEP_REACH_M);
+  const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
+  const away = m => Math.hypot(m.world.x - cam.eyeX, m.world.y - cam.eyeY);
+  const all = cast
+    ? cast.mates.filter(m => m.world).sort((a, b) => away(a) - away(b)).slice(0, DEEP_BOARDS).map(m => ({ air: m.bubbles, share: m === cast.on ? 0.6 : 0.3 }))
+    : [{ air: bubbles, share: 0.6 }, ...(ghostShown ? [{ air: ghostBubbles, share: 0.6 }] : [])];
+  const list = all.filter(t => seen(t.air));
+  return list.length ? { list, now: waterTime(), alpha } : null;
+}
+
 function foilWakes() {
   if (SKIP_WAKE) return null;
   const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
@@ -8739,13 +8837,7 @@ function drawChaseBuoyLayer(items) {
   }
   // One still fading in hides nothing yet.
   if (chaseBuoysAvailable()) hullsShown = list.filter(b => b.alpha > 0.99);
-  const half = dive.eye && Math.abs(dive.eye.depth) < LENS_M;
-  if (half) {
-    ctx.save();
-    clipLens(true);
-  }
   drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter());
-  if (half) ctx.restore();
 }
 
 // --- The buoys from under the water ---
@@ -8774,23 +8866,18 @@ function buoysRoundEye() {
   return buoyViews(list.map(b => ({ x: (b.x - cam.eyeX) / ppm, y: (b.y - cam.eyeY) / ppm, facing: b.facing })));
 }
 
-// What of the buoys is in the water, and with half the lens out, what is over it.
+// What of the buoys is in the water.
 function drawBuoysFromBelow() {
   if (!dive.eye || dive.eye.depth <= -LENS_M || sea.surf) return;
   const list = buoysNearEye();
   if (!list.length) return;
-  const half = dive.eye.depth < LENS_M;
-  ctx.save();
-  if (half) clipLens(false);
   const tint = lastScape?.tint;
   drawChaseBuoys(ctx, viewCamera(), list, pixelsPerMeter(), { fog: [waterFog(tint, -1), waterFog(tint, 1)], plane: dive.eye.plane });
-  ctx.restore();
-  if (half && underWater()) drawChaseBuoyLayer(buoys.map(b => ({ b, alpha: 1 })));
 }
 
-// Keep to the part of the lens that is out of the water, or in it: the same
-// line as dryLens in underwater.js, which is straight on the screen.
-function clipLens(dry) {
+// The part of the lens that is out of the water, or in it, as corners on the
+// screen: the same line as dryLens in underwater.js, which is straight there.
+function lensOutline(dry) {
   const cam = viewCamera();
   const [nx, ny, nz] = dive.eye.n;
   const ahead = (nx * cam.fx + ny * cam.fy) * cam.sp - nz * cam.cp;
@@ -8800,16 +8887,15 @@ function clipLens(dry) {
   const W = canvas.width;
   const H = canvas.height;
   const box = [[0, 0], [W, 0], [W, H], [0, H]];
-  ctx.beginPath();
+  const out = [];
   box.forEach((p, i) => {
     const q = box[(i + 1) % 4];
     const a = over(p);
     const b = over(q);
-    if (a > 0) ctx.lineTo(p[0], p[1]);
-    if (a > 0 !== b > 0) ctx.lineTo(p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b));
+    if (a > 0) out.push(p);
+    if (a > 0 !== b > 0) out.push([p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b)]);
   });
-  ctx.closePath();
-  ctx.clip();
+  return out;
 }
 
 function drawOneBuoy(b) {
@@ -9243,10 +9329,10 @@ function recordedBubbles(air, w, stance, setup, prop, atS) {
   });
 }
 
-// The same for the trail under water, once the eye is there to see it.
+// The same for the trail under water.
 const BUBBLE_FILL_S = 1 / 30;
 function fillPausedBubbles(air, worldAt, setup, prop, tip) {
-  if (!dive.eye || !air.empty || ghostScrubbing) return;
+  if (!air.empty || ghostScrubbing) return;
   const t = ghostPlaybackTimeSec();
   const top = activeRider.maxSpeed * speedConversion;
   // No lap has anything before its countdown.
@@ -9698,8 +9784,11 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
     alpha: (ghost ? 0.72 : 1) * through * (mate ? mate.world.alpha : 1),
     tilt: waterTilt(x, y, heading),
     ...(own ? ownCraft(stance, x, y) : null),
-    // Only over the reef is the water clear enough to see the wing.
-    clear: sea.surf && sea.surf.place.spot.reef && isChaseZoom() ? sea.up : 0,
+    // Motor and wing under the surface, as far as the water there lets one see.
+    clear: wet ? 0 : sunkShown(x, y),
+    sight: clarity(lastScape),
+    // From under the surface nothing is mirrored on top of it.
+    mirror: !(dive.eye && dive.eye.depth > 0),
     ghost: !!ghost,
     setup,
     skin,
@@ -9709,6 +9798,15 @@ function layCraft(x, y, heading, liftM, rollRad, ghost, showSpray, rideM = RIDE_
     spray: !wet && (showSpray == null ? !ghost : !!showSpray)
   };
   return { pose, stance, off, own, ghost, liftM, rollRad, rideM, trail: mate ? mate.trail : riderTrail };
+}
+
+// From further off than this nobody makes out a wing in the water.
+const SUNK_SEEN_M = [22, 40];
+function sunkShown(x, y) {
+  if (SKIP_WATER || !seaShown()) return 0;
+  const cam = viewCamera();
+  const away = Math.hypot(x - cam.eyeX, y - cam.eyeY, cam.eyeZ) / pixelsPerMeter();
+  return clarity(lastScape).show * (1 - smoothUnit((away - SUNK_SEEN_M[0]) / (SUNK_SEEN_M[1] - SUNK_SEEN_M[0])));
 }
 
 // What goes over a board once it is drawn: its shadow, and what stands for it from high up.
@@ -10404,8 +10502,10 @@ function gameLoop(timestamp) {
     drawChaseHorizonFade();
   }
 
-  const under = underWater();
-  if (hasGeo(currentTrack) && geoCanvasTransform && !under) {
+  const split = lensSplit();
+  // Is anything of the world over the water in the picture?
+  const over = split || !underWater();
+  if (hasGeo(currentTrack) && geoCanvasTransform && over) {
     const camNow = viewCamera();
     const shoreFrame = {
       geo: currentTrack.geo,
@@ -10429,23 +10529,26 @@ function gameLoop(timestamp) {
       ctx.globalAlpha *= shoreA;
       shoreFrame.layer = !SHORE_COPY;
       shoreFrame.alpha = shoreA;
+      shoreFrame.clip = split ? lensOutline(true) : null;
       shoreLayerShown = drawChaseShore(ctx, camNow, shoreFrame);
       ctx.restore();
     }
     if (!air) drawChaseHorizonFade();
   }
-  if (air && !under) drawSkyScrim();
+  if (air && over) eachLensSide(() => { if (!underWater()) drawSkyScrim(); });
   if (!shoreLayerShown) hideChaseShoreLayer();
   perfMark('city');
 
   if (intro) {
     ctx.save();
-    if (!under) {
-      drawTrackRacingLines(intro);
-      withDrawAlpha(intro.rider, drawWake);
-      drawTrack(intro);
-    }
-    withDrawAlpha(intro.rider, drawBoards);
+    eachLensSide(() => {
+      if (!underWater()) {
+        drawTrackRacingLines(intro);
+        withDrawAlpha(intro.rider, drawWake);
+        drawTrack(intro);
+      }
+      withDrawAlpha(intro.rider, drawBoards);
+    });
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -10457,22 +10560,25 @@ function gameLoop(timestamp) {
     ctx.save();
     ctx.globalAlpha *= reveal;
     // From under the surface nothing that lies on it is drawn over the picture.
-    if (!under) {
-      drawIdealLine();
-      drawTrackRacingLines();
+    eachLensSide(() => {
+      if (!underWater()) {
+        drawIdealLine();
+        drawTrackRacingLines();
+        perfMark('lines');
+        // It lies on the water, so the buoys stand before it.
+        drawWake();
+        perfMark('wake');
+        drawTrack();
+      } else drawBuoysFromBelow();
       perfMark('lines');
-      // It lies on the water, so the buoys stand before it.
-      drawWake();
-      perfMark('wake');
-      drawTrack();
-    }
-    drawBuoysFromBelow();
-    perfMark('lines');
-    drawBoards();
-    perfMark('boards');
+      drawBoards();
+      perfMark('boards');
+    });
     ctx.restore();
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawWetLens();
+    perfMark('lens');
     ctx.save();
     ctx.globalAlpha *= reveal;
     drawTelemetry();
@@ -10493,7 +10599,17 @@ function gameLoop(timestamp) {
 function pictureLayers() {
   if (atlas.open) return [canvas];
   const city = shoreLayerShown && document.getElementById('shoreCanvas');
-  return city ? [groundCanvas, city, canvas] : [groundCanvas, canvas];
+  if (!city) return [groundCanvas, canvas];
+  if (!city.style.clipPath) return [groundCanvas, city, canvas];
+  // The page cuts the city along the waterline, a copy of it has to be cut here.
+  const cut = document.createElement('canvas');
+  cut.width = canvas.width;
+  cut.height = canvas.height;
+  const c = cut.getContext('2d');
+  lensOutline(true).forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
+  c.clip();
+  c.drawImage(city, 0, 0, cut.width, cut.height);
+  return [groundCanvas, cut, canvas];
 }
 
 // Drawn after the game, whose picture it takes to stand in front of.

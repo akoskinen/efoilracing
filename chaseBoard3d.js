@@ -12,7 +12,7 @@
 // the water would see: the hull flying level, the deck once leaned toward a
 // low camera. It bends with the simulated waves under the board.
 //
-// Where the water is clear (`pose.clear`) a third copy is what lies under the
+// Over the water (`pose.clear`, and how clear it is in `pose.sight`) a third copy is what lies under the
 // surface: mast, motor and wing, drawn where refraction makes them appear.
 // The water is a plane through the point under the board, tilted with the
 // wave (`pose.tilt`), and all three copies are cut at it.
@@ -33,6 +33,7 @@ import { SUN_DIR } from './chaseAir.js';
 import { waterTime } from './waterClock.js';
 import { WAVE_SLOPE_GAIN } from './chaseWaves.js';
 import { BUBBLES_MAX, VEILS, VEIL_N } from './bubbles.js';
+import { LUMP_GLSL, LUMP_N, lumpData } from './lumps.js';
 import { STANDARD_SETUP } from './foilSetup.js';
 import { backWingShape, FIXED_BLADES, fixedChord, fixedPropShape, fixedSet, frontWingShape } from './foilShapes.js';
 import { BLUR_FROM_RAD, bladeChord, bladeCover, bladeSet, FOLD_RAD, PROP } from './propeller.js';
@@ -297,6 +298,9 @@ const sunkUniforms = {
   ...waterUniforms,
   uPpm: { value: 1 },
   uTime: { value: 0 },
+  uMurk: { value: 0.22 },
+  uSoak: { value: new THREE.Vector3(0.95, 0.24, 0.20) },
+  uMurkFog: { value: new THREE.Vector3(0.012, 0.16, 0.17) },
   uShimmer: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
 };
 
@@ -364,6 +368,9 @@ function patchSunkShader(shader) {
   shader.fragmentShader = `
 uniform float uClear;
 uniform float uTime;
+uniform float uMurk;
+uniform vec3 uSoak;
+uniform vec3 uMurkFog;
 varying vec2 vSpot;
 varying float vWayM;
 varying float vThrough;
@@ -374,9 +381,9 @@ n += vec2(sin(n.y * 0.7 + uTime * 1.3), sin(n.x * 0.8 - uTime * 1.1)) * 1.3;
 float net = pow(1.0 - abs(sin(n.x * 0.6 + uTime) * cos(n.y * 0.55 - uTime * 0.8)), 5.0);
 outgoingLight *= 0.8 + 0.9 * net * smoothstep(0.02, 0.25, vWayM);
 // Red goes first, and the water itself shines in between.
-outgoingLight *= exp(-vec3(0.95, 0.24, 0.20) * vWayM);
-outgoingLight = mix(vec3(0.012, 0.16, 0.17), outgoingLight, exp(-0.55 * vWayM));
-diffuseColor.a *= uClear * vThrough * exp(-0.22 * vWayM);
+outgoingLight *= exp(-uSoak * vWayM);
+outgoingLight = mix(uMurkFog, outgoingLight, exp(-0.55 * length(uSoak) * vWayM));
+diffuseColor.a *= uClear * vThrough * exp(-uMurk * vWayM);
 #include <opaque_fragment>`);
 }
 
@@ -541,27 +548,8 @@ function wetGroups(source) {
   });
 }
 
-// Soft lumps for the bubbles and the bands, looked up in a small picture. Close to
-// a trail the bands cover the screen several times over, and working the noise out
-// for every pixel slowed the picture down right there (Antti, 1 January 2027).
-const LUMP_N = 256;
-const LUMP_GLSL = `
-uniform sampler2D uLumps;
-float lump(vec2 p) {
-  vec2 i = floor(p);
-  vec2 w = fract(p);
-  w = w * w * (3.0 - 2.0 * w);
-  return texture2D(uLumps, (mod(i, ${LUMP_N}.0) + w + 0.5) / ${LUMP_N}.0).r;
-}
-`;
 function lumpPicture() {
-  const data = new Uint8Array(LUMP_N * LUMP_N);
-  let seed = 20270101;
-  for (let i = 0; i < data.length; i++) {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    data[i] = seed >>> 24;
-  }
-  const map = new THREE.DataTexture(data, LUMP_N, LUMP_N, THREE.RedFormat);
+  const map = new THREE.DataTexture(lumpData(), LUMP_N, LUMP_N, THREE.RedFormat);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.magFilter = map.minFilter = THREE.LinearFilter;
   map.unpackAlignment = 1;
@@ -1665,14 +1653,20 @@ function renderJob(cam, job, ppm, onto = false) {
     sunkUniforms.uPpm.value = ppm;
     sunkUniforms.uTime.value = waterTime() % 1000;
     plainRipples(sunkUniforms.uShimmer.value, pose.x, pose.y, ppm, waterTime());
+    if (pose.sight) {
+      sunkUniforms.uMurk.value = pose.sight.murk;
+      sunkUniforms.uSoak.value.fromArray(pose.sight.soak);
+      sunkUniforms.uMurkFog.value.fromArray(pose.sight.fog);
+    }
     if (!wet) place(ghost ? craft.ghostSunk : craft.sunk, pose, ppm, false);
   }
   craft.sunk.visible = !wet && clear > 0 && !ghost;
   craft.ghostSunk.visible = !wet && clear > 0 && ghost;
   craft.root.visible = !wet && !ghost;
   craft.ghost.visible = !wet && ghost;
-  craft.reflect.visible = !wet && !ghost;
-  craft.ghostReflect.visible = !wet && ghost;
+  const mirror = !wet && pose.mirror !== false;
+  craft.reflect.visible = mirror && !ghost;
+  craft.ghostReflect.visible = mirror && ghost;
   undressWet();
   if (wet) dressWet(cam, pose, ppm);
   place(ghost ? craft.ghost : craft.root, pose, ppm, false);
@@ -1712,7 +1706,7 @@ function renderJob(cam, job, ppm, onto = false) {
  * `prop` { angle, open, sweep } is the propeller (propeller.js), `setup` { front, back, prop }
  * the wings and which propeller (foilSetup.js), the standard ones without. `skin` is its
  * colour's picture, null for the model's own blue; without it the board has the rider's.
- * `cloud` is its own spray, for a board among many.
+ * `mirror` false leaves its reflection out. `cloud` is its own spray, for a board among many.
  * `hides` are the buoys, { x, y, facing }: a board shows only where none is before it.
  * `under` { fog: [dark, light], bubbles(out), veils(out), trail } is set with the eye under water. Returns false until the
  * model is ready, so the caller can keep the flat board.

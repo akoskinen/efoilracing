@@ -37,7 +37,7 @@ test('a trail stays as it was through a pause, and the same trail goes on after 
 test('nothing that is drawn in the water goes by another clock', () => {
   const src = readFileSync(new URL('./engine.js', import.meta.url), 'utf8');
   assert.ok(!/sea\.time = (rideNowMs|performance)/.test(src));
-  for (const file of ['chaseBuoys3d.js', 'bubbles.js', 'underwater.js', 'chaseWater.js', 'chaseGround.js', 'surf.js', 'swell.js']) {
+  for (const file of ['chaseBuoys3d.js', 'bubbles.js', 'underwater.js', 'chaseWater.js', 'chaseGround.js', 'surf.js', 'swell.js', 'chaseDeep.js', 'wetLens.js']) {
     const text = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8').replace(/\/\/.*$/gm, '');
     assert.ok(!text.includes('performance.now'), file);
   }
