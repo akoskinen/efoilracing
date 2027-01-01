@@ -71,6 +71,23 @@ export function leaderRows(laps, period) {
   return rows;
 }
 
+// Two boards round the same lap differently.
+const SAME_LAP_S = 0.002;
+const isOurs = lap => !lap.realRef && !lap.simRef;
+
+/**
+ * A rider's own laps that can be raced, fastest first, from the water and the simulator
+ * alike. Theirs are those marked `own`, and those under one of `names`. The same lap on our
+ * board and the app's counts once: ours, which knows the lean and the board.
+ */
+export function ownLaps(laps, names) {
+  const keys = new Set(names.map(nameKey).filter(Boolean));
+  const own = laps.filter(lap => lap.hasGhost && (lap.own || keys.has(nameKey(lap.nickname))));
+  return own
+    .filter(lap => !lap.simRef || !own.some(other => isOurs(other) && Math.abs(other.time - lap.time) < SAME_LAP_S))
+    .sort((a, b) => a.time - b.time);
+}
+
 // ── Guests ──
 
 const GUEST_KEY = 'efoil_guest';

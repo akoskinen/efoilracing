@@ -17,8 +17,10 @@ import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
 import { keyIsForField } from './keyFocus.js';
-import { guestId, leaderRows } from './lapRules.js';
+import { guestId, leaderRows, ownLaps } from './lapRules.js';
 import { markSvg, marksOf } from './lapMarks.js';
+import { createPadFocus, heldSteps } from './padFocus.js';
+import { padHints } from './padIcons.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -118,7 +120,7 @@ function padConnected() {
 
 // The buttons a dialog reads, on any connected pad.
 function padFaceButtons() {
-  const out = { cross: false, circle: false, square: false, up: false, down: false };
+  const out = { cross: false, circle: false, square: false, l1: false, r1: false, options: false, up: false, down: false, left: false, right: false };
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -126,8 +128,13 @@ function padFaceButtons() {
     out.cross = out.cross || on(0);
     out.circle = out.circle || on(1);
     out.square = out.square || on(2);
+    out.l1 = out.l1 || on(4);
+    out.r1 = out.r1 || on(5);
+    out.options = out.options || on(9);
     out.up = out.up || on(12);
     out.down = out.down || on(13);
+    out.left = out.left || on(14);
+    out.right = out.right || on(15);
   }
   return out;
 }
@@ -143,6 +150,8 @@ function showNote(text, ms = 2000) {
 // The app's list has no distance or top speed; they come with each ride. Only
 // the fastest few are looked up, so opening the board stays light.
 const REAL_STATS = 10;
+// How many of a rider's own laps are tried for the best, should a ride be missing.
+const BEST_TRIES = 3;
 
 const KIND_CHOICES = [
   ['all', 'All'],
@@ -256,7 +265,8 @@ export class HighScoreManager {
    * `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could.
    * `replayBlocked()` says why nothing can be replayed now, and `startReplay(ghosts)` does it.
    */
-  constructor({ mySetup, trySetup, replayBlocked, startReplay, signIn } = {}) {
+  constructor({ mySetup, trySetup, replayBlocked, startReplay, signIn, onDeleted } = {}) {
+    this.onDeleted = onDeleted;
     this.signIn = signIn;
     this.replayBlocked = replayBlocked;
     this.startReplay = startReplay;
@@ -382,11 +392,16 @@ export class HighScoreManager {
         color: rgba(255,255,255,0.5);
       }
       .highscore-input .lb-pad-hint {
+        display: flex;
+        justify-content: center;
+        gap: 18px;
         margin: 12px 0 0;
         font-size: 12px;
         color: rgba(255,255,255,0.55);
       }
       .highscore-input .lb-pad-hint[hidden] { display: none; }
+      :is(.lb-pad-hint, .lb-pick-keys) span { display: inline-flex; align-items: center; }
+      .lb-pick-keys span { margin-right: 16px; }
       .highscore-input .lb-actions { display: flex; gap: 8px; justify-content: center; }
       .highscore-input button {
         min-height: 44px;
@@ -715,6 +730,15 @@ export class HighScoreManager {
         font-size: 14px;
         cursor: pointer;
       }
+      .lb-race.pad-at { padding-inline: 8px; white-space: nowrap; }
+      .pad-connected .lb-close { padding-inline: 14px; white-space: nowrap; }
+      @media (max-width: 720px) {
+        .pad-connected .lb-race.pad-at { padding-inline: 16px; outline-offset: -2px; }
+        .pad-connected .lb-race.pad-at::before { display: none; }
+        .pad-connected .lb-pickbar { flex-wrap: wrap; }
+        .lb .lb-pickbar .lb-pick-keys:has(span) { display: block; order: 1; flex-basis: 100%; }
+      }
+      .pad-connected .lb-period .lb-seg::before { align-self: center; margin: 0 -6px 0 0; font-size: 15px; }
       .lb-race:hover { background: rgba(255,255,255,0.18); }
       .lb-empty {
         position: sticky;
@@ -778,7 +802,7 @@ export class HighScoreManager {
         background: none;
         cursor: pointer;
       }
-      .lb-pick-keys { font-size: 13px; color: rgba(255,255,255,0.5); }
+      .lb-pick-keys { font-size: 13px; color: rgba(255,255,255,0.7); }
       .lb-row { scroll-margin: 56px 0 12px; }
       .lb.picking .lb-row.lb-row.at { box-shadow: inset 0 0 0 2px #7fd4ff; }
       .lb.picking .lb-row.lb-row.at .lb-lead { box-shadow: inset 2px 0 0 #7fd4ff, inset 0 2px 0 #7fd4ff, inset 0 -2px 0 #7fd4ff; }
@@ -853,9 +877,10 @@ export class HighScoreManager {
           <button type="button" id="save-btn" onclick="window._tempSaveScore()">Save</button>
           <button type="button" id="cancel-btn" onclick="window._tempHideOverlay()">Cancel</button>
         </div>
-        <p class="lb-pad-hint" hidden>✕ Save · ○ Cancel</p>
+        <p class="lb-pad-hint" hidden></p>
       </div>
     `;
+    form.querySelector('.lb-pad-hint').append(...padHints([['cross', 'Save'], ['circle', 'Cancel']]));
     return form;
   }
 
@@ -1132,7 +1157,10 @@ export class HighScoreManager {
     this.cursor = null;
     this.keysUsed = padConnected() || !matchMedia('(pointer: coarse)').matches;
     if (this.picking) this.watchPadForPicking();
-    else if (this.padPicking) this.stopPadWatch();
+    else if (this.padPicking) {
+      this.stopPadWatch();
+      if (this.boardIsOpen()) this.watchPadForBoard();
+    }
     if (this.boardIsOpen()) this.render();
   }
 
@@ -1175,6 +1203,39 @@ export class HighScoreManager {
     } else return false;
     e.preventDefault();
     return true;
+  }
+
+  // The D-pad goes from button to button, cross presses, square goes on to picking
+  // laps, L1 and R1 step through the periods. Circle and Options close.
+  watchPadForBoard() {
+    this.stopPadWatch();
+    const focus = this.padFocus ||= createPadFocus();
+    const step = heldSteps();
+    let held = padFaceButtons();
+    const tick = () => {
+      if (!this.boardIsOpen()) { this.padWatch = 0; return; }
+      this.padWatch = requestAnimationFrame(tick);
+      const now = padFaceButtons();
+      const rose = name => now[name] && !held[name];
+      const dir = step(now, performance.now());
+      const press = ['circle', 'options', 'cross', 'square', 'l1', 'r1'].find(rose);
+      held = now;
+      if (!padConnected()) return focus.clear();
+      if (focus.at) focus.keep(this.board);
+      const first = this.board.querySelector('.lb-race');
+      if (!focus.at && first) focus.set(first);
+      if (press === 'circle' || press === 'options') this.hideOverlay();
+      else if (press === 'cross') focus.press(this.board);
+      else if (press === 'square') {
+        const replay = this.board.querySelector('.lb-replay');
+        if (!replay.hidden) replay.click();
+      } else if (press) {
+        const all = [...this.board.querySelectorAll('.lb-period .lb-choice:not([hidden])')];
+        const at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+        all[at + (press === 'l1' ? -1 : 1)]?.click();
+      } else if (dir) focus.step(this.board, dir, first);
+    };
+    this.padWatch = requestAnimationFrame(tick);
   }
 
   // D-pad moves, square picks, cross starts, circle leaves. A held D-pad runs on.
@@ -1270,6 +1331,41 @@ export class HighScoreManager {
     return ghost && Object.assign(ghost, { own: true });
   }
 
+  /**
+   * The rider's fastest lap ever on this course, ready to race, or null: on the water or in
+   * the simulator, under the name they are signed in with or the one this browser saves
+   * guest laps under. Asked for anew each time, since real laps are never kept. A board that
+   * doesn't answer is left out.
+   */
+  async bestLap(trackKey) {
+    const track = (window.trackConfigs || {})[trackKey];
+    if (!track?.buoys?.length) return null;
+    const names = [keptKey()?.rider || '', lastNickname()];
+    const none = () => [];
+    const shared = cloudBase() ? layoutCourseKeys(trackKey).filter(isShared) : [];
+    const lists = await Promise.all([
+      ...shared.map(key => fetchLaps(key).then(({ laps }) => laps.map(lap => ({ ...lap, trackKey: key }))).catch(none)),
+      ...(keptKey() ? [
+        // Shared or not. Which of them are goes along, for a shared replay.
+        Promise.all([fetchRealLaps(track).catch(none), fetchOwnLaps(track)])
+          .then(([others, own]) => withOwnLaps(others, own).filter(lap => lap.own)).catch(none),
+        fetchSimBoard(track).then(laps => (laps || []).filter(lap => isSignedName(lap.nickname.trim().slice(0, 24)))).catch(none)
+      ] : [])
+    ]);
+    const byId = new Map();
+    for (const lap of [...lists.flat(), ...this.localLapsOf(trackKey)]) {
+      const prev = byId.get(lap.id);
+      byId.set(lap.id, prev ? mergeLap(prev, lap) : lap);
+    }
+    for (const lap of ownLaps([...byId.values()], names).slice(0, BEST_TRIES)) {
+      const ghost = await this.loadGhost(lap, 0, trackKey).catch(() => null);
+      if (!ghost) continue;
+      // Whose it is and where is known: only what isn't a lap of ours says so.
+      return Object.assign(ghost, { own: true, sourceNote: lap.realRef || lap.simRef ? ghost.sourceNote : '' });
+    }
+    return null;
+  }
+
   deleteLocalLaps(ids) {
     const drop = new Set(ids);
     for (const store of this.lapStores().keys()) {
@@ -1282,8 +1378,12 @@ export class HighScoreManager {
 
   // This device's laps on every course of the layout, each marked with its course.
   layoutLocalLaps() {
+    return this.localLapsOf(this.trackKey, this.courseKeys);
+  }
+
+  localLapsOf(trackKey, courseKeys = layoutCourseKeys(trackKey)) {
     const laps = [];
-    for (const [store, key] of this.lapStores()) {
+    for (const [store, key] of this.lapStores(trackKey, courseKeys)) {
       for (const lap of this.readScores(store).map(normalizeLap).filter(Boolean)) {
         laps.push({ ...lap, trackKey: key });
       }
@@ -1293,10 +1393,10 @@ export class HighScoreManager {
 
   // The stores of the layout, each with its course. Laps ridden on a draft
   // stay with it when the draft is saved as a track.
-  lapStores() {
-    const stores = new Map(this.courseKeys.map(key => [lapStore(key), key]));
-    const layout = layoutKey((window.trackConfigs || {})[this.trackKey]);
-    if (layout && !stores.has(layoutStore(layout))) stores.set(layoutStore(layout), this.trackKey);
+  lapStores(trackKey = this.trackKey, courseKeys = this.courseKeys) {
+    const stores = new Map(courseKeys.map(key => [lapStore(key), key]));
+    const layout = layoutKey((window.trackConfigs || {})[trackKey]);
+    if (layout && !stores.has(layoutStore(layout))) stores.set(layoutStore(layout), trackKey);
     return stores;
   }
 
@@ -1324,6 +1424,7 @@ export class HighScoreManager {
     }
     this.deleteLocalLaps(ids);
     this.selected.clear();
+    this.onDeleted?.();
     this.render();
     showNote(ids.length === 1 ? 'Lap deleted.' : `${ids.length} laps deleted.`, 2500);
   }
@@ -1610,6 +1711,7 @@ export class HighScoreManager {
 
   stopPadWatch() {
     this.padPicking = false;
+    this.padFocus?.clear();
     if (this.padWatch) cancelAnimationFrame(this.padWatch);
     this.padWatch = 0;
   }
@@ -1639,6 +1741,7 @@ export class HighScoreManager {
     const editBar = this.board.querySelector('.lb-edit');
     if (editBar) editBar.hidden = true;
     this.setPicking(pick);
+    if (!this.picking) this.watchPadForBoard();
     this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
     this.cloudLoaded = false;
@@ -1663,6 +1766,8 @@ export class HighScoreManager {
         ? `Same layout at ${this.courseKeys.map(placeOf).filter(Boolean).join(', ')}`
         : '';
     }
+    const close = this.board.querySelector('.lb-close');
+    if (padConnected() && close.textContent === 'Esc') close.textContent = 'Close';
     this.render();
     // It shows with the next frame, whose picture it stands in front of. Where no
     // frame comes, as in a paused game, it shows without one.
@@ -1983,8 +2088,9 @@ export class HighScoreManager {
     get('.lb-replay').hidden = this.picking || this.editing || !laps.some(lap => lap.hasGhost);
     const n = this.picked.size;
     get('.lb-pick-count').textContent = this.pickLoading || (n ? `${n} picked` : 'Pick the laps to replay together');
-    get('.lb-pick-keys').textContent = padConnected() ? '\u25a1 pick \u00b7 \u2715 replay \u00b7 \u25cb cancel'
-      : this.keysUsed ? '\u2191\u2193 move \u00b7 Space pick \u00b7 Return replay' : '';
+    get('.lb-pick-keys').replaceChildren(...(padConnected()
+      ? padHints([['upDown', 'Move'], ['square', 'Pick'], ['cross', 'Replay'], ['circle', 'Cancel']])
+      : [this.keysUsed ? '\u2191\u2193 move \u00b7 Space pick \u00b7 Return replay' : '']));
     const go = get('.lb-pick-go');
     go.textContent = n > 1 ? `Replay ${n} laps` : 'Replay';
     go.disabled = !n || !!this.pickLoading;

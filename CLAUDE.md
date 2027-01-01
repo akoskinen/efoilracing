@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps`, `cursor/clean-music` (with `cursor/empty-list`) and `cursor/app-country`, and on 1 January 2027 `cursor/fair-leaderboard` (with `cursor/ipad-top`), `cursor/underwater-pause`, `cursor/water-check`, `cursor/bubble-speed`, `cursor/wet-lens`, `cursor/wing-breach`, `cursor/lens-emerge` and `cursor/wake-haze`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps`, `cursor/clean-music` (with `cursor/empty-list`) and `cursor/app-country`, and on 1 January 2027 `cursor/fair-leaderboard` (with `cursor/ipad-top`), `cursor/underwater-pause`, `cursor/water-check`, `cursor/bubble-speed`, `cursor/wet-lens`, `cursor/wing-breach`, `cursor/lens-emerge` and `cursor/wake-haze`, and on 2 January `cursor/best-lap` and `cursor/pad-menu`. Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -554,6 +554,23 @@ Branch `cursor/wake-haze`, 1 January 2027. Details are in the roadmap under "Mil
 - Seen from above, the propeller's wash is white only right behind the board. Then it is a wide, ragged, pale haze, gone after about 2 s (Antti: it looked like a computer graphics line). `leftAbove` in `chaseDeep.js` and `washWide` in `bubbles.js`. Never let it be a narrow bright band again.
 - Never make a canvas, or change the size of one, while riding. Each new size stood the ride still for 0.2 s or more. The buoys' picture has one size for a view (`pictureRoom`), the board's is never smaller than a dive needs (`wetRoom`), and the water on the lens paints into its own small copy (`paintPicture`).
 - What a dive needs is drawn once ahead of it, into one pixel (`rehearse` in `chaseGround.js`, `rehearseWet`, `warmBuoysUnder`, `warm` in `wetLens.js`). Anything new for under water belongs there too.
+
+## Just landed: "My best lap" is the best ever (waiting for Antti's check on the iPad, signed in)
+
+Branch `cursor/best-lap`, 2 January 2027. Details are in the roadmap under "My best lap".
+
+- It was only the best since the page was opened. Now it is the rider's fastest lap ever on the course, from the water or the simulator (Antti), as is "Best" beside the lap time.
+- Theirs are laps under the signed-in name, and under the name this browser saves guest laps with: most of Antti's own are "Antti Koskinen" from before signing in. `ownLaps` in `lapRules.js`, `bestLap` in `highscores.js`.
+- It is looked up again for each course and never stored, since it can be a real lap.
+
+## Just landed: the menu and button icons for the controller (waiting for Antti's check with the pad, in Safari and on the iPad)
+
+Branch `cursor/pad-menu`, on top of `cursor/best-lap`, 2 January 2027. Details are in the roadmap under "Milestone: the whole menu by controller".
+
+- Options (three lines, button 9) opens the whole menu as one list: D-pad moves, cross picks, circle goes back. In a timed lap the ride and its clock wait. Anything new in the menu goes into `mainPage` in `engine.js` as well.
+- With a controller connected, each button's icon stands before what it does, in place of the key's letter. `PAD_HINTS` in `padIcons.js` is the list: change a button in `pollPadButtons` and change it there and in `buttonsPage` too.
+- In any window the D-pad goes from button to button (`padFocus.js`). A new window needs its root in `pollPadButtons`, no list of its own.
+- On the leaderboard: cross presses, square picks laps to replay, L1 and R1 change the period. In a replay, Share (button 8) shares it.
 
 ## Next: commentary
 

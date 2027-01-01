@@ -57,7 +57,7 @@ import {
 } from "./globe.js";
 import { globePadMotion, triangleGesture, PAD_EASE_S, PAD_ZOOM_RATE } from './mapPad.js';
 import { mountCameraPanel } from "./cameraPanel.js";
-import { SWELL_RANGE_M, mountSwellPanel } from "./swellPanel.js";
+import { SWELL_RANGE_M, metres, mountSwellPanel } from "./swellPanel.js";
 import { createGroundRenderer, createLiftCache, groundQuads, liftGroundQuads } from "./chaseGround.js";
 import { hazeThin } from "./chaseAir.js";
 import { openTile, openWater } from "./openWater.js";
@@ -79,6 +79,9 @@ import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
 import { courseMark, courseSeen, pathHidden, pathLines, planTour, rememberPath, rememberSeen, tourPose } from './pathTour.js';
+import { createPadFocus, heldSteps } from './padFocus.js';
+import { addPadStyles, padHints, padLabel } from './padIcons.js';
+import { createPadMenu } from './padMenu.js';
 import { HighScoreManager, offeredName } from './highscores.js';
 import { SIM_BRAND, SIM_BOARD, keepLaps, keepWriteToken, putTrackLibrary, writeToken } from './cloud.js';
 import {
@@ -113,9 +116,11 @@ document.body.classList.toggle('phone', ON_PHONE);
 document.body.classList.toggle('no-fullscreen',
   !document.documentElement.requestFullscreen && !document.documentElement.webkitRequestFullscreen);
 
-// Links start with the key that does the same. A phone has no keys.
+// Links start with the key that does the same. A phone has no keys, and a
+// controller's button takes the letter's place (padIcons.js).
+addPadStyles();
 function keyLabel(text) {
-  return ON_PHONE ? text.replace(/^[A-Z] (?=\S)/, '') : text;
+  return ON_PHONE ? text.replace(/^[A-Z] (?=\S)/, '') : padLabel(text, document.body.classList.contains('pad-connected'));
 }
 if (ON_PHONE) {
   for (const el of document.querySelectorAll('#viewChrome a, #viewChrome button, #rideChrome .hudLink')) {
@@ -4413,16 +4418,56 @@ function setShowRacingLines(on) {
 }
 
 // The ghost for the next lap. 'latest' follows your newest clean lap on
-// this course, 'best' your fastest this session, and 'pinned' holds one
+// this course, 'best' your fastest ever, and 'pinned' holds one
 // chosen ghost (a leaderboard lap, a loaded file or a racing line) until you
 // pick another. keepCurrentGhost stays the flag the rest of the code reads:
 // it is true exactly when a ghost is pinned.
 let ghostFollow = 'latest';
 let pinnedGhost = null;
+// The fastest lap since the page was opened, per course, saved or not.
 const bestLapGhostMap = new Map();
+// And the fastest ever on the course being ridden (bestLap in highscores.js). One that
+// comes in the middle of a lap or a replay waits for the end of it.
+let bestEver = null;
+let bestEverWaits = null;
+let bestEverAsk = 0;
+let bestEverFor = null;
+
+/** Look up the rider's fastest lap on this course. Also when they sign in or out, or delete laps. */
+function findBestEver() {
+  const ask = ++bestEverAsk;
+  const key = bestEverFor = currentTrackKey;
+  bestEverWaits = null;
+  if (bestEver?.trackKey !== key) bestEver = null;
+  highScoreManager.bestLap(key).catch(() => null).then(ghost => {
+    if (ask === bestEverAsk && key === currentTrackKey) bestEverWaits = { ghost };
+  });
+}
+
+/** Called with each frame of the meter. */
+function takeBestEver() {
+  if (bestEverFor !== currentTrackKey) findBestEver();
+  if (!bestEverWaits || lapActive || ghostReplay || replayHeldGhost) return;
+  const was = ownLapGhost('best');
+  bestEver = bestEverWaits.ghost;
+  bestEverWaits = null;
+  const best = ownLapGhost('best');
+  if (best !== was && ghostFollow === 'best' && !currentGhost?.trackLineId) {
+    currentGhost = best;
+    if (best) ghostDataMap.set(currentTrackKey, best);
+    else ghostDataMap.delete(currentTrackKey);
+    resetGhostTimeline();
+    clearGhostTrails();
+  }
+  updateGhostStats();
+}
 
 function ownLapGhost(kind) {
-  if (kind === 'best') return bestLapGhostMap.get(currentTrackKey) || null;
+  if (kind === 'best') {
+    const now = bestLapGhostMap.get(currentTrackKey) || null;
+    const ever = bestEver?.trackKey === currentTrackKey ? bestEver : null;
+    return now && !(ever && ever.time < now.time - 0.002) ? now : ever;
+  }
   return lastValidGhost && lastValidGhost.trackKey === currentTrackKey ? lastValidGhost : null;
 }
 
@@ -4748,9 +4793,9 @@ function parseURLParams() {
 // --- Fullscreen Toggle ---
 function toggleFullScreen() {
   if (!document.fullscreenElement) {
-    // Enter fullscreen
+    // Enter fullscreen. A browser may want a key or a click for it, not a controller.
     if (document.documentElement.requestFullscreen) {
-      document.documentElement.requestFullscreen();
+      document.documentElement.requestFullscreen()?.catch?.(() => sayLink('The browser wants a click or the F key for full screen.', 4000));
     } else if (document.documentElement.webkitRequestFullscreen) { /* Safari */
       document.documentElement.webkitRequestFullscreen();
     } else if (document.documentElement.msRequestFullscreen) { /* IE11 */
@@ -5251,6 +5296,8 @@ let padThrottle = 0;
 let padDown = {};
 let padHeldOver = false;
 let padConnected = false;
+const padHeld = heldSteps();
+const padFocus = createPadFocus();
 const triangle = triangleGesture();
 const mapMotion = globePadMotion();
 document.addEventListener('visibilitychange', () => {
@@ -5258,11 +5305,16 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function pollPadButtons(dt, list) {
-  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false };
+  const now = { cross: false, circle: false, square: false, triangle: false, l1: false, r1: false, r3: false, up: false, down: false, left: false, right: false, options: false, share: false };
   const connected = list.some(pad => pad?.connected);
   if (padConnected !== connected) {
     padConnected = connected;
     document.body.classList.toggle('pad-connected', connected);
+    if (!connected) {
+      padMenu.close();
+      padFocus.clear();
+    }
+    labelKeys();
   }
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -5276,6 +5328,8 @@ function pollPadButtons(dt, list) {
     now.triangle = now.triangle || on(3);
     now.l1 = now.l1 || on(4);
     now.r1 = now.r1 || on(5);
+    now.share = now.share || on(8);
+    now.options = now.options || on(9);
     now.r3 = now.r3 || on(11);
     now.up = now.up || on(12);
     now.down = now.down || on(13);
@@ -5291,14 +5345,30 @@ function pollPadButtons(dt, list) {
   const confirm = atlasEls.confirm.classList.contains('open');
   const blocked = document.hidden || soundDialog.open || atlasPublishOpen() || camFlight;
   const action = triangle(now.triangle,
-    connected && !blocked && !confirm && !atlas.open && !pro && !shareReplay.open && !signIn.open, performance.now());
+    connected && !blocked && !confirm && !atlas.open && !pro && !shareReplay.open && !signIn.open && !padMenu.open, performance.now());
+  if (soundDialog.open && !document.hidden) {
+    // Some browsers take a controller's button for the press that sound needs.
+    if (rose('cross')) document.getElementById('soundEnable').click();
+    else if (rose('circle')) document.getElementById('soundSkip').click();
+  }
+  const dir = padHeld(now, performance.now());
   if (blocked) return;
-  if (signIn.open) {
-    if (rose('circle')) signIn.set(false);
+  const windowOpen = signIn.open ? signIn : shareReplay.open ? shareReplay : null;
+  if (windowOpen) {
+    const root = document.getElementById(signIn.open ? 'signIn' : 'shareReplay');
+    if (rose('circle')) windowOpen.set(false);
+    else if (rose('cross')) padFocus.press(root);
+    else if (dir) padFocus.step(root, dir);
+    if (!windowOpen.open) padFocus.clear();
     return;
   }
-  if (shareReplay.open) {
-    if (rose('circle')) shareReplay.set(false);
+  if (padFocus.at) padFocus.clear();
+  if (padMenu.open) {
+    if (rose('options')) padMenu.close();
+    else if (rose('circle')) padMenu.back();
+    else if (rose('cross')) padMenu.press();
+    else if (dir) padMenu.step(dir);
+    else padMenu.refresh();
     return;
   }
   if (confirm) {
@@ -5306,6 +5376,8 @@ function pollPadButtons(dt, list) {
     else if (rose('cross')) leaveLapForAtlas();
     return;
   }
+  if (rose('options') && !pro && !atlas.anim && !startHold) return openPadMenu();
+  if (courseTour && rose('circle')) return endRideTour();
   if (atlas.open && !pro) {
     // A new press returns like T. The hold that opened the map is still down.
     if (rose('triangle')) return closeAtlas();
@@ -5313,6 +5385,8 @@ function pollPadButtons(dt, list) {
     if (rose('circle')) {
       if (atlas.raceOffer) dismissAtlasRace();
       else closeAtlasCards();
+    } else if (rose('cross') && firstRide && rideGuide.classList.contains('open')) {
+      if (!rideStart.disabled) rideStart.click();
     } else if (rose('cross')) {
       const preset = atlas.raceOffer || atlas.padTarget;
       if (preset) {
@@ -5336,6 +5410,7 @@ function pollPadButtons(dt, list) {
   if (ghostReplay && !pro) {
     if (rose('cross')) return toggleGhostPreview();
     if (rose('circle')) return setGhostReplay(false);
+    if (rose('share')) return shareReplay.set(true);
     if (cast && rose('left')) return pickMate(mateAfter(cast, -1));
     if (cast && rose('right')) return pickMate(mateAfter(cast, 1));
     if (rose('down')) return cycleShot(1);
@@ -6194,17 +6269,19 @@ function swellHere() {
   return { reaches: true, surf: false, sheltered, heightM: askedSwell(swellPlace(scape)) || usualM, usualM };
 }
 
+function setSwellHere(m) {
+  const spot = trackSurfSpot(currentTrack);
+  const scape = spot ? null : venueScape(currentTrack.geo.origin);
+  if (spot || scape) pickSwell(spot ? spot.name : swellPlace(scape), m);
+}
+
 function syncSwellPanel() {
   if (!swellPanel) {
     swellPanel = mountSwellPanel({
       button: document.getElementById('swellBtn'),
       panel: document.getElementById('swellPanel'),
       get: swellHere,
-      set: m => {
-        const spot = trackSurfSpot(currentTrack);
-        const scape = spot ? null : venueScape(currentTrack.geo.origin);
-        if (spot || scape) pickSwell(spot ? spot.name : swellPlace(scape), m);
-      },
+      set: setSwellHere,
       onOpen: () => cameraPanel?.close()
     });
   }
@@ -7115,13 +7192,8 @@ function stepReplayTalk() {
 // --- What R offers ---
 const sameLap = (a, b) => !!a && !!b && (a === b || Math.abs(a.time - b.time) < 0.002);
 
-// Your own lap on this course: from this session, or saved on this device before.
-function ownReplayLap(kind) {
-  const now = ownLapGhost(kind);
-  if (now && kind === 'latest') return now;
-  const saved = highScoreManager.savedGhost(kind);
-  return now && !(saved && saved.time < now.time) ? now : saved;
-}
+// Your own lap on this course, or until that is known, the one saved on this device.
+const ownReplayLap = kind => ownLapGhost(kind) || highScoreManager.savedGhost(kind);
 
 function replayChoices() {
   const last = ownReplayLap('latest');
@@ -7886,7 +7958,7 @@ function completeLap() {
         // Unless a ghost is pinned, the next lap races your latest or your
         // best lap, whichever you chose.
         if (!keepCurrentGhost) {
-            currentGhost = ghostFollow === 'best' ? bestLapGhostMap.get(currentTrackKey) : lastValidGhost;
+            currentGhost = ghostFollow === 'best' ? ownLapGhost('best') : lastValidGhost;
             ghostDataMap.set(currentTrackKey, currentGhost);
             resetGhostTimeline();
         }
@@ -10561,7 +10633,7 @@ function gameLoop(timestamp) {
         wakeTrail.shift();
       }
     }
-  } else if (rideIntroFrame || camFlight) {
+  } else if (rideIntroFrame || camFlight || padMenu.open) {
     // Leaving a lap pauses the simulation, but the camera must still rise.
     updateFollowCamera(dt);
   }
@@ -10981,14 +11053,15 @@ function syncReplayUi() {
   const share = document.getElementById('replayShareBtn');
   share.hidden = !ghostReplay;
   setTextIfChanged(share, keyLabel('H Share'));
-  if (ghostReplay) setTextIfChanged(camera, `${ON_PHONE ? 'Camera:' : 'Tab'} ${shotText()}`);
+  document.body.classList.toggle('replaying', ghostReplay);
+  if (ghostReplay) setTextIfChanged(camera, `${ON_PHONE || padConnected ? 'Camera:' : 'Tab'} ${shotText()}`);
   if (ghostReplay) {
     setTextIfChanged(document.getElementById('replayBadgeWho'), cast ? `${cast.mates.length} laps`
       : isOwnLapGhost(currentGhost) || currentGhost.own ? 'your lap' : ghostWhoLabel(currentGhost));
   }
 }
 
-// Beside the lap time: your best lap on the left, the ghost on the right
+// Beside the lap time: your best lap ever on the left, the ghost on the right
 // (its lap time, or how far you are behind or ahead during a lap).
 function updateMeterSides() {
   tourSkipBtn.hidden = !courseTour || atlas.open;
@@ -10998,6 +11071,7 @@ function updateMeterSides() {
   const laps = lapsMap.get(currentTrackKey) || [];
   let best = Infinity;
   for (const lap of laps) if (!lap.missed && lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
+  if (bestEver?.trackKey === currentTrackKey) best = Math.min(best, bestEver.time);
   if (bestEl) {
     const show = Number.isFinite(best) && !ghostReplay;
     bestEl.hidden = !show;
@@ -11086,8 +11160,9 @@ function setChromeMenuOpen(on) {
   }
 }
 bindChromeTap(document.getElementById('leaderboardBtn'), () => highScoreManager.toggleScoreList());
+// With a controller the same menu opens in one list (Options).
+bindChromeTap(document.getElementById('menuBtn'), () => (ON_PHONE ? setChromeMenuOpen(!chromeMenuOpen()) : openPadMenu()));
 if (ON_PHONE) {
-  bindChromeTap(document.getElementById('menuBtn'), () => setChromeMenuOpen(!chromeMenuOpen()));
   // Picking something closes the menu, after the tap has done its work.
   // The camera and swell panels open inside it and stay until Menu is tapped again.
   viewChromeEl.addEventListener('pointerup', e => {
@@ -11098,10 +11173,181 @@ if (ON_PHONE) {
   canvas.addEventListener('pointerdown', () => setChromeMenuOpen(false));
 }
 
+// --- The menu by controller (padMenu.js) ---
+// Options opens it. It says what the links say and does what they do. In a timed
+// lap the ride and its clock wait, as in the board setup.
+let padMenuHolds = false;
+const padMenu = createPadMenu({
+  root: document.getElementById('padMenu'),
+  bindTap: bindChromeTap,
+  onOpen: () => {
+    setReplayMenuOpen(false);
+    setGhostCustomizeOpen(false);
+    setChromeMenuOpen(false);
+    cameraPanel?.close();
+    swellPanel?.close();
+    if (courseTour) endRideTour();
+    padMenuHolds = lapActive && !rideSimPaused;
+    if (padMenuHolds) pauseRideSim();
+    wakeHud();
+  },
+  onClose: () => {
+    if (padMenuHolds) resumeRideSim();
+    padMenuHolds = false;
+    wakeHud();
+  }
+});
+document.addEventListener('pointerdown', e => {
+  if (padMenu.open && !e.target.closest?.('#padMenu, #menuBtn')) padMenu.close();
+}, true);
+
+function openPadMenu() {
+  if (padMenu.open) return padMenu.close();
+  if (camFlight || atlas.anim || startHold || boardSetup.open || shareReplay.open || signIn.open) return;
+  padMenu.show(mainPage);
+}
+
+// A link's words without its key.
+const linkText = id => document.getElementById(id).textContent.trim().replace(/^[A-Z] (?=\S)/, '').replace(/\s*\u25BE$/, '');
+
+function mainPage() {
+  const onMap = atlas.open;
+  const here = !onMap && !!currentTrack;
+  const laps = here && hasLaps();
+  const path = here && trackHasPath(currentTrack);
+  const link = (id, run, more) => ({ label: linkText(id), run, ...more });
+  const lines = [];
+  if (ghostReplay) {
+    lines.push(
+      { label: 'Back to riding', pad: 'circle', leave: true, run: () => setGhostReplay(false) },
+      { label: isGhostPreviewPlaying() ? 'Pause' : 'Play', pad: 'cross', run: toggleGhostPreview },
+      { label: 'Camera', note: shotText(), pad: 'upDown', run: () => cycleShot(1) },
+      { label: 'Share this replay', pad: 'share', leave: true, run: () => shareReplay.set(true) }
+    );
+    if (cast) lines.push({ label: 'Riders', note: cast.on.name, pad: 'leftRight', page: ridersPage });
+  } else if (laps) {
+    lines.push(
+      { label: 'Next lap against', note: ghostChoices().find(c => c.id === activeGhostChoiceId())?.label || 'no ghost', pad: 'down', page: ghostPage },
+      { label: 'Replay', pad: 'left', off: lapActive ? 'after the lap' : '', page: replayPage }
+    );
+  }
+  if (onMap && currentTrack) lines.push({ label: 'Back to the board', pad: 'triangle', leave: true, run: closeAtlas });
+  if (here) lines.push({ label: 'Leaderboard', leave: true, run: () => highScoreManager.showScoreList() });
+  lines.push({ label: 'Board setup', pad: onMap ? '' : 'square', leave: true, run: openBoardSetup });
+  if (!onMap) lines.push({ label: 'World Map', pad: 'holdTriangle', leave: true, run: requestAtlas });
+  if (path) {
+    lines.push(
+      { label: 'Show me the course', off: lapActive ? 'after the lap' : '', leave: true, run: showCourse },
+      link('pathBtn', toggleRacingPath)
+    );
+  }
+  if (here) {
+    lines.push(link('zoomBtn', () => cycleZoomStop(1), { pad: 'triangle' }));
+    if (isChaseZoom()) lines.push({ label: 'Camera settings', page: () => ({ title: 'Camera', lines: cameraPanel.lines() }) });
+    if (swellHere().reaches) lines.push({ label: 'Swell', note: metres(swellWish ?? swellHere().heightM), page: swellPage });
+  }
+  lines.push(
+    link('soundBtn', stepSound),
+    link('ghostLabelBtn', toggleGhostLabel, { pad: onMap || ghostReplay ? '' : 'up' }),
+    { label: keptKey() ? 'Signed in' : 'Sign in', note: keptKey()?.rider || '', leave: true, run: openSignIn }
+  );
+  if (!document.body.classList.contains('no-fullscreen')) lines.push(link('fullscreenBtn', toggleFullScreen));
+  lines.push({ label: 'Controller buttons', page: buttonsPage });
+  lines.push({ label: linkText('designerLink'), leave: true, run: () => document.getElementById('designerLink').click() });
+  if (here && !document.querySelector('#trackLinks.oneLink')) lines.push({ label: 'Edit track', leave: true, run: editCurrentTrack });
+  return { title: 'Menu', lines };
+}
+
+const ghostPage = () => ({
+  title: 'Next lap against',
+  lines: ghostChoices().map(c => ({
+    label: c.label, note: c.time > 0 ? formatLapShort(c.time) : '', off: c.disabled ? 'none yet' : '',
+    on: c.id === activeGhostChoiceId(), run: () => chooseGhost(c.id)
+  }))
+});
+const replayPage = () => ({
+  title: 'Replay',
+  lines: replayChoices().map(c => ({ label: c.label, note: c.time || '', off: c.off || '', leave: true, run: c.run }))
+});
+const ridersPage = () => ({
+  title: 'Riders',
+  lines: (cast?.mates || []).map((mate, i) => ({
+    label: `${i + 1}  ${mate.name}`, note: formatLapShort(mate.ghost.time), on: mate === cast.on, run: () => pickMate(mate)
+  }))
+});
+
+// The water is settled and lifted again for each new height, so it waits until
+// the D-pad rests, as the slider does.
+let swellWish = null;
+let swellRest = 0;
+function swellPage() {
+  const s = swellHere();
+  const height = swellWish ?? s.heightM;
+  const [least, most] = SWELL_RANGE_M;
+  return {
+    title: 'Swell',
+    lines: [
+      {
+        label: s.surf ? 'Biggest waves' : 'Wave height', value: metres(height), share: (height - least) / (most - least),
+        nudge: dir => {
+          swellWish = Math.max(least, Math.min(most, Math.round(height) + dir));
+          clearTimeout(swellRest);
+          swellRest = setTimeout(() => { setSwellHere(swellWish); swellWish = null; }, 350);
+        }
+      },
+      { label: 'Usual', note: metres(s.usualM), run: () => { clearTimeout(swellRest); swellWish = null; setSwellHere(null); } }
+    ]
+  };
+}
+
+const buttonsPage = () => ({
+  title: 'Controller buttons',
+  lines: [
+    { head: 'Riding' },
+    { icons: ['leftStick'], text: 'Lean' },
+    { icons: ['l2r2'], text: 'Power' },
+    { icons: ['l3'], text: 'Rail turn' },
+    { icons: ['rightStick'], text: 'Look around' },
+    { icons: ['r3'], text: 'Usual view, again for close' },
+    { icons: ['l1r1'], text: 'Zoom out and in' },
+    { icons: ['triangle'], text: 'Next view' },
+    { icons: ['holdTriangle'], text: 'World Map' },
+    { icons: ['square'], text: 'Board setup' },
+    { icons: ['left'], text: 'Replay' },
+    { icons: ['down'], text: 'Next ghost to race' },
+    { icons: ['up'], text: 'Ghost name on or off' },
+    { icons: ['options'], text: 'Menu' },
+    { head: 'In a replay' },
+    { icons: ['cross'], text: 'Pause and play' },
+    { icons: ['circle'], text: 'Back to riding' },
+    { icons: ['upDown'], text: 'Camera' },
+    { icons: ['leftRight'], text: 'Another rider' },
+    { icons: ['share'], text: 'Share it' },
+    { head: 'On the World Map' },
+    { icons: ['rightStick'], text: 'Turn the earth' },
+    { icons: ['l1r1'], text: 'Zoom out and in' },
+    { icons: ['cross'], text: 'Fly to the nearest course' },
+    { icons: ['triangle'], text: 'Back to the board' }
+  ]
+});
+
+document.getElementById('padMapKeys').append(...padHints([['cross', 'Fly there'], ['l1r1', 'Zoom'], ['triangle', 'Back']]));
+
+// The links' letters go as a controller is connected, and come back after it.
+function labelKeys() {
+  const letters = { boardSetupBtn: 'C', atlasHint: 'T', customizeGhostBtn: 'G', ghostLabelBtn: 'N' };
+  for (const [id, letter] of Object.entries(letters)) {
+    const link = document.getElementById(id);
+    setTextIfChanged(link, keyLabel(`${letter} ${link.textContent.replace(/^[A-Z] (?=\S)/, '')}`));
+  }
+  const back = document.querySelector('#replayBadge .dim');
+  if (back) back.textContent = padConnected ? 'Ride' : ON_PHONE ? 'Tap to ride' : 'R to ride';
+}
+
 function hudIsBusy() {
   const body = document.body;
   return shareReplay.open || signIn.open || gamePaused || rideSimPaused || atlas.open || ghostReplay || ghostScrubbing ||
-    !!camFlight || boardSetup.open || chromeMenuOpen() ||
+    !!camFlight || boardSetup.open || chromeMenuOpen() || padMenu.open ||
     !!document.getElementById('ghostCustomize')?.classList.contains('open') || !!replayMenu ||
     document.getElementById('cameraPanel')?.hidden === false ||
     document.getElementById('swellPanel')?.hidden === false;
@@ -11584,7 +11830,7 @@ const touchControls = {
 
 // Prevent default touch behaviors (do not swallow HUD chrome taps)
 document.addEventListener('touchmove', (e) => {
-    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide, .lb-scroll')) return;
+    if (e.target && e.target.closest && e.target.closest('#viewChrome, #rideChrome, #atlasCard, #atlasLayouts, #atlasConfirm, #atlasRace, #ghostCustomize, #rideGuide, #padMenu, .lb-scroll')) return;
     e.preventDefault();
 }, { passive: false });
 
@@ -11855,6 +12101,7 @@ function updateRideMeter(speedKmh) {
     }
     updateRideHeightGauge(replay);
     updateLapTimeDisplay();
+    takeBestEver();
     updateMeterSides();
     updateZoomButton();
     updateHudRiding(ghostReplay ? 0 : speedKmh);
@@ -11940,7 +12187,7 @@ export function resumeGame() {
     lastTimestamp = performance.now();  // Prevent time jump
 }
 
-const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay, signIn: signInForLap,
+const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay, signIn: signInForLap, onDeleted: findBestEver,
   replayBlocked: () => (lapActive ? 'Finish the lap first.' : atlas.open || camFlight ? 'Fly back to the course first.' : '')
 });
 
@@ -11989,6 +12236,7 @@ const signIn = createSignIn({
   },
   onSigned(rider) {
     showSigned(rider);
+    findBestEver();
     if (!rider || !onceSigned) return;
     onceSigned(sendWaiting());
     signIn.set(false);
@@ -12378,6 +12626,7 @@ updatePathButtonState();
       : highScoreManager.overlay.style.display === 'flex' ? [highScoreManager.overlay]
       : boardSetup.open ? [byId('boardSetup')]
       : atlas.open ? mapRoots
+      : padMenu.open ? [byId('padMenu')]
       : chromeMenuOpen() ? menuRoots
       : null
   });
