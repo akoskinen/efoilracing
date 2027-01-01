@@ -541,6 +541,34 @@ function wetGroups(source) {
   });
 }
 
+// Soft lumps for the bubbles and the bands, looked up in a small picture. Close to
+// a trail the bands cover the screen several times over, and working the noise out
+// for every pixel slowed the picture down right there (Antti, 1 January 2027).
+const LUMP_N = 256;
+const LUMP_GLSL = `
+uniform sampler2D uLumps;
+float lump(vec2 p) {
+  vec2 i = floor(p);
+  vec2 w = fract(p);
+  w = w * w * (3.0 - 2.0 * w);
+  return texture2D(uLumps, (mod(i, ${LUMP_N}.0) + w + 0.5) / ${LUMP_N}.0).r;
+}
+`;
+function lumpPicture() {
+  const data = new Uint8Array(LUMP_N * LUMP_N);
+  let seed = 20270101;
+  for (let i = 0; i < data.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    data[i] = seed >>> 24;
+  }
+  const map = new THREE.DataTexture(data, LUMP_N, LUMP_N, THREE.RedFormat);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = map.minFilter = THREE.LinearFilter;
+  map.unpackAlignment = 1;
+  map.needsUpdate = true;
+  return map;
+}
+
 const BUBBLE_VERTEX = `
 attribute float aSize;
 attribute float aAlpha;
@@ -559,19 +587,14 @@ void main() {
   // Never a white sheet right on the lens.
   vAlpha = aAlpha * clamp(px, 0.3, 1.0) * smoothstep(0.35, 1.5, vWay);
   vOwn = fract(aSize * 971.0);
+  // One that can't be seen isn't painted at all.
+  if (vAlpha < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }`;
-const BUBBLE_FRAGMENT = `
+const BUBBLE_FRAGMENT = `${LUMP_GLSL}
 uniform vec3 uFogUp;
 varying float vAlpha;
 varying float vOwn;
 varying float vWay;
-float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-float lump(vec2 p) {
-  vec2 i = floor(p);
-  vec2 w = fract(p);
-  w = w * w * (3.0 - 2.0 * w);
-  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
-}
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
   float r = dot(c, c);
@@ -612,27 +635,21 @@ void main() {
   vSide = aSide;
   vWay = way / uPpm;
 }`;
-const VEIL_FRAGMENT = `
+const VEIL_FRAGMENT = `${LUMP_GLSL}
 uniform vec3 uFogUp;
 varying vec4 vLook;
 varying float vSide;
 varying float vWay;
-float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-float lump(vec2 p) {
-  vec2 i = floor(p);
-  vec2 w = fract(p);
-  w = w * w * (3.0 - 2.0 * w);
-  return mix(mix(rnd(i), rnd(i + vec2(1.0, 0.0)), w.x), mix(rnd(i + vec2(0.0, 1.0)), rnd(i + vec2(1.0, 1.0)), w.x), w.y);
-}
 void main() {
   float old = vLook.z;
+  float rim = 1.0 - vSide * vSide;
+  float most = vLook.y * rim * rim * (0.62 * exp(-9.0 * old) + 0.34 * (1.0 - old)) * smoothstep(0.35, 1.5, vWay);
+  if (most < 0.004) discard;
   // Strands that wind round each other, and come apart as it ages.
   float bend = lump(vec2(vLook.w * 3.0, 3.7)) - 0.5;
   float v = vSide + bend * 0.9 * smoothstep(0.02, 0.4, old);
   float l = lump(vec2(vLook.w * 6.0, v * 1.8)) * 0.5 + lump(vec2(vLook.w * 17.0, v * 3.5 + 9.0)) * 0.3 + lump(vec2(vLook.w * 41.0, v * 6.0 + 5.0)) * 0.2;
-  float rim = 1.0 - vSide * vSide;
-  float a = vLook.y * rim * rim * smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l) * (0.62 * exp(-9.0 * old) + 0.34 * (1.0 - old));
-  a *= smoothstep(0.35, 1.5, vWay);
+  float a = most * smoothstep(1.1 * old - 0.05, 1.1 * old + 0.55, l);
   if (a < 0.004) discard;
   vec3 col = mix(vec3(0.62, 0.86, 0.90), vec3(0.95, 1.0, 1.0), l);
   col = mix(uFogUp, col, exp(-0.075 * vWay));
@@ -698,7 +715,7 @@ function setupBubbles() {
   const pos = attr('position', 3);
   const size = attr('aSize', 1);
   const alpha = attr('aAlpha', 1);
-  const uniforms = { uPx: { value: 1 }, uPpm: sunkUniforms.uPpm, uFogUp: wetUniforms.uFogUp };
+  const uniforms = { uPx: { value: 1 }, uPpm: sunkUniforms.uPpm, uFogUp: wetUniforms.uFogUp, uLumps: { value: lumpPicture() } };
   const points = new THREE.Points(geo, new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms,
     vertexShader: BUBBLE_VERTEX, fragmentShader: BUBBLE_FRAGMENT
@@ -1625,7 +1642,7 @@ function placeMasks(list, ppm) {
 }
 
 const TRAIL_SEEN_M = 160;
-function renderJob(cam, job, ppm) {
+function renderJob(cam, job, ppm, onto = false) {
   const { renderer } = gl;
   const { box, pose, vw, vh } = job;
   const nearest = Math.min(box.minD, ...job.hidden.map(b => b.nearD));
@@ -1677,7 +1694,12 @@ function renderJob(cam, job, ppm) {
   renderer.setViewport(job.sx, glY, vw, vh);
   renderer.setScissor(job.sx, glY, vw, vh);
   renderer.setScissorTest(true);
+  if (onto) {
+    renderer.autoClear = false;
+    renderer.clearDepth();
+  }
   renderer.render(gl.scene, gl.camera);
+  renderer.autoClear = true;
 }
 
 /**
@@ -1702,7 +1724,7 @@ export function drawChaseBoards(ctx, cam, list, ppm, hides = []) {
   }
   const { renderer } = gl;
   const maxSide = Math.min(4096, renderer.capabilities.maxTextureSize || 4096);
-  const jobs = list
+  let jobs = list
     .filter(pose => !(pose.alpha <= 0.001))
     .map(pose => ({ pose, cam: cameraAt(cam, pose.x, pose.y) }))
     .map(job => ({ ...job, box: screenBox(job.cam, job.pose, ppm) }))
@@ -1718,6 +1740,7 @@ export function drawChaseBoards(ctx, cam, list, ppm, hides = []) {
     job.vw = Math.min(maxSide, Math.ceil(job.box.bw * ss));
     job.vh = Math.min(maxSide, Math.ceil(job.box.bh * ss));
   }
+  jobs = shareLayers(jobs);
   reflectFade.value = REFLECT_FADE_M * ppm;
   waveUniforms.uSway.value = REFLECT_SWAY_M * ppm;
   setupSpray();
@@ -1742,6 +1765,23 @@ export function drawChaseBoards(ctx, cam, list, ppm, hides = []) {
 }
 
 const PASS_PIXELS = 4e6;
+
+/**
+ * Under water every board's picture is the whole screen, for its trail may be
+ * anywhere. One each was slow, above all as another rider's trail came into view,
+ * so they are painted one over the other into the same picture. A board that is
+ * fading out keeps its own.
+ */
+export function shareLayers(jobs) {
+  const whole = job => !!job.pose.under && !(job.pose.alpha < 0.999);
+  const out = [];
+  for (const job of jobs) {
+    const last = out[out.length - 1];
+    if (last && whole(last) && whole(job)) (last.over ||= []).push(job);
+    else out.push(job);
+  }
+  return out;
+}
 
 // Lay the jobs out in rows, and say how much room they take.
 function packJobs(jobs, maxSide) {
@@ -1776,7 +1816,10 @@ function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
     gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
     renderer.setSize(gl.bufW, gl.bufH, false);
   }
-  for (const job of jobs) renderJob(job.cam, job, ppm);
+  for (const job of jobs) {
+    renderJob(job.cam, job, ppm);
+    for (const more of job.over || []) renderJob(more.cam, Object.assign(more, { sx: job.sx, sy: job.sy }), ppm, true);
+  }
   placeMasks([], ppm);
   craft.root.visible = false;
   craft.ghost.visible = false;

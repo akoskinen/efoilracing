@@ -344,7 +344,7 @@ function setup() {
       gl = null;
     });
 
-    gl = { canvas, renderer, scene, camera, water, makeMaterials, makeMirror, makeWet, mesh: null, mirror: null, wet: null, bufW: 0, bufH: 0 };
+    gl = { canvas, renderer, scene, camera, water, makeMaterials, makeMirror, makeWet, mesh: null, mirror: null, wet: null, bufW: 0, bufH: 0, largeFor: 0 };
     return gl;
   }
   catch (err) {
@@ -620,6 +620,9 @@ function renderJob(cam, job, ppm, under) {
  * is unavailable. With `under` ({ fog, plane }) only the hull in the water is
  * drawn, for an eye under it: `plane` is metres of water over the eye.
  */
+// Pictures drawn, about three seconds.
+const SHRINK_AFTER = 180;
+
 export function drawChaseBuoys(ctx, cam, list, ppm, under = null) {
   if (!setup()) return false;
   const { renderer } = gl;
@@ -654,12 +657,14 @@ export function drawChaseBuoys(ctx, cam, list, ppm, under = null) {
   }
   height = Math.min(height, maxSide);
 
-  // Grow in 256 px steps; shrink only once the buffer is four times the need,
-  // so it is not reallocated every few frames.
-  const needW = Math.min(maxSide, Math.ceil(width / 256) * 256);
-  const needH = Math.min(maxSide, Math.ceil(height / 256) * 256);
+  // Resizing is slow, so it grows in big steps and shrinks only once it has been
+  // four times the need for a while. Passing a buoy used to resize it a dozen times.
+  const needW = Math.min(maxSide, Math.ceil(width / 512) * 512);
+  const needH = Math.min(maxSide, Math.ceil(height / 512) * 512);
   const grow = needW > gl.bufW || needH > gl.bufH;
-  const shrink = gl.bufW * gl.bufH > 4 * needW * needH;
+  const large = gl.bufW * gl.bufH > 4 * needW * needH;
+  gl.largeFor = large ? gl.largeFor + 1 : 0;
+  const shrink = gl.largeFor > SHRINK_AFTER;
   if (grow || shrink) {
     gl.bufW = shrink ? needW : Math.max(gl.bufW, needW);
     gl.bufH = shrink ? needH : Math.max(gl.bufH, needH);
