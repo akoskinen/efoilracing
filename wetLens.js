@@ -490,10 +490,19 @@ export function createWetLensGpu() {
   return {
     /** False once the browser has taken the context away. */
     get alive() { return !gl.isContextLost(); },
+    /** Draw once for a w × h picture with nobody looking, so the first dive has nothing to build. */
+    warm(w, h) {
+      const unseen = { canvas: { width: w, height: h }, drawImage() {} };
+      const lens = createWetLens();
+      const drop = { x: 9, y: 9, vx: 0, vy: 0, r: 0.01, age: 0.1, life: 1, id: 0 };
+      lens.drops.push(drop);
+      lens.bubbles.push(drop);
+      for (const dry of [true, false]) this.draw(unseen, lens, dry, () => {});
+    },
     /**
      * Paint the water on one side of the lens over `ctx`: `dry` is what runs off
      * the part that is out. `picture(c, w, h)` paints what is behind it into the
-     * small copy. `slack` is how far that side ends from `lens.edge`, in heights
+     * small copy, or null to look at the copy of the last call again. `slack` is how far that side ends from `lens.edge`, in heights
      * of the picture, or null with no waterline in it.
      */
     draw(ctx, lens, dry, picture, slack = null) {
@@ -504,10 +513,12 @@ export function createWetLensGpu() {
       const cw = Math.max(1, Math.round(W * k));
       const ch = Math.max(1, Math.round(H * k));
       if (copy.width !== cw || copy.height !== ch) { copy.width = cw; copy.height = ch; }
-      picture(c2, cw, ch);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, scene);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, copy);
+      if (picture) {
+        picture(c2, cw, ch);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, copy);
+      }
       const s = Math.min(1, Math.sqrt(MOST_PIXELS / (W * H)));
       const w = Math.max(1, Math.round(W * s));
       const h = Math.max(1, Math.round(H * s));

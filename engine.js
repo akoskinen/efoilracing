@@ -28,7 +28,7 @@ import { colourAfter, colourById, loadBoardState, saveBoardState } from "./board
 import { createBoardSetup } from "./boardSetup.js";
 import { cleanSetup, partAfter, partById, glideDecel, setupFrom, setupRide, STANDARD_SETUP } from "./foilSetup.js";
 import { FIXED_BLADES, wingCut, wingTip } from "./foilShapes.js";
-import { climbTo,
+import { boxRound, climbTo,
   FLAT_BEARING, CHASE_PITCH, chaseFraming, makeCamera, project, projectHeight, projectClipped, unproject, viewDepth, depthAt,
   easeAngle, angleDelta, isFlatView, focalLength, lensAt, expandTileIndexRange,
   CHASE_DEFAULTS, CHASE_LENS, CHASE_LENS_TOUCH, CHASE_PHONE, CHASE_TABLET, CHASE_FIRST_PERSON, CHASE_LIMITS, clampChaseSettings, chaseSpeedBlend, ownChase, surfChase
@@ -934,7 +934,7 @@ function drawChaseGround(dim) {
   const air = dim != null ? chaseAirFor(cam, dim) : null;
   const wave = seaShown() ? waveInput() : null;
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
-    air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null,
+    air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye(), dryBox: lensBox(true), wetBox: lensBox(false) } : null,
     air ? trailsBelow() : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
   if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, waterTime(), wave.heading);
@@ -1316,23 +1316,26 @@ function stepWetLens() {
 /** Over the picture, under what is written on it. */
 function drawWetLens() {
   if (!stepWetLens() || !warmWetLens()) return;
-  const layers = pictureLayers();
   const split = lensSplit();
   const slack = split ? lensSlack() / canvas.height : null;
+  let taken = false;
   // Water runs off the part that is out, and foam goes by the part that is in.
   eachLensSide(() => {
     const dry = !underWater();
     if (dry ? !wetLens.wet : !wetLens.airy) return;
-    wetLensGpu.draw(ctx, wetLens, dry, (c, w, h) => {
-      for (const layer of layers) if (layer.width && layer.height) c.drawImage(layer, 0, 0, w, h);
-    }, slack);
+    // Both sides look at the same picture, so it is taken once.
+    wetLensGpu.draw(ctx, wetLens, dry, taken ? null : paintPicture, slack);
+    taken = true;
   });
 }
 
 function warmWetLens() {
   if (wetLensGpu && !wetLensGpu.alive) wetLensGpu = null;
   if (wetLensGpu == null) {
-    try { wetLensGpu = createWetLensGpu() || false; }
+    try {
+      wetLensGpu = createWetLensGpu() || false;
+      if (wetLensGpu) wetLensGpu.warm(canvas.width, canvas.height);
+    }
     catch (err) {
       console.warn('No water on the lens', err);
       wetLensGpu = false;
@@ -8674,7 +8677,8 @@ function trailsBelow() {
   const alpha = rideIntroFrame ? rideIntroFrame.rider : rideOverlay;
   const cam = viewCamera();
   const ppm = pixelsPerMeter();
-  if (!(alpha > 0.001) || cam.eyeZ > DEEP_REACH_M * ppm) return null;
+  // At the surface itself only the mirror in it is seen, and there both pictures are drawn.
+  if (!(alpha > 0.001) || cam.eyeZ > DEEP_REACH_M * ppm || dive.eye) return null;
   const seen = air => !air.empty && air.seenFrom(cam.eyeX / ppm, cam.eyeY / ppm, cam.fx, cam.fy, DEEP_REACH_M);
   const ghostShown = (lapActive || ghostPreviewStart || ghostUserSeeked) && showGhost && !ghostReplay;
   const away = m => Math.hypot(m.world.x - cam.eyeX, m.world.y - cam.eyeY);
@@ -8993,6 +8997,12 @@ function lensOutline(dry) {
   const curve = lensCurve(line);
   const [a, b] = [curve[0], curve[curve.length - 1]];
   return [...curve, [b[0] + line.mx * far, b[1] + line.my * far], [a[0] + line.mx * far, a[1] + line.my * far]];
+}
+
+// The part of the picture one side of the lens lies in, [x, y, w, h], or null for all of it.
+function lensBox(dry) {
+  if (!lensSplit()) return null;
+  return boxRound(lensOutline(dry), canvas.width, canvas.height);
 }
 
 function drawOneBuoy(b) {
@@ -10705,15 +10715,37 @@ function pictureLayers() {
   const city = shoreLayerShown && document.getElementById('shoreCanvas');
   if (!city) return [groundCanvas, canvas];
   if (!city.style.clipPath) return [groundCanvas, city, canvas];
-  // The page cuts the city along the waterline, a copy of it has to be cut here.
   const cut = document.createElement('canvas');
   cut.width = canvas.width;
   cut.height = canvas.height;
-  const c = cut.getContext('2d');
+  drawCityCut(cut.getContext('2d'), city, cut.width, cut.height);
+  return [groundCanvas, cut, canvas];
+}
+
+/** The page cuts the city along the waterline, so a copy of it has to be cut as well. */
+function drawCityCut(c, city, w, h) {
+  c.save();
+  c.scale(w / canvas.width, h / canvas.height);
+  c.beginPath();
   lensOutline(true).forEach((p, i) => (i ? c.lineTo(p[0], p[1]) : c.moveTo(p[0], p[1])));
   c.clip();
-  c.drawImage(city, 0, 0, cut.width, cut.height);
-  return [groundCanvas, cut, canvas];
+  c.drawImage(city, 0, 0, canvas.width, canvas.height);
+  c.restore();
+}
+
+/**
+ * The same picture painted small, for the water on the lens. That is wanted every
+ * frame, and a new canvas of the whole screen each time made the iPad stutter
+ * whenever the camera passed the surface (Antti, 1 January 2027).
+ */
+function paintPicture(c, w, h) {
+  const city = shoreLayerShown && document.getElementById('shoreCanvas');
+  c.drawImage(groundCanvas, 0, 0, w, h);
+  if (city && city.width) {
+    if (city.style.clipPath) drawCityCut(c, city, w, h);
+    else c.drawImage(city, 0, 0, w, h);
+  }
+  c.drawImage(canvas, 0, 0, w, h);
 }
 
 // Drawn after the game, whose picture it takes to stand in front of.

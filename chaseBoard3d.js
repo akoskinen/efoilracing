@@ -1590,6 +1590,20 @@ export function warmUnder() {
   bubbleFx.veils.mesh.visible = true;
   gl.renderer.compile(gl.scene, gl.camera);
   undressWet();
+  wetDue = true;
+}
+// Compiling is not all: textures go to the GPU and its pipelines are built with the first
+// real drawing, and that held up the first dive. So the next board is also drawn from
+// under water, into one pixel nobody sees.
+let wetDue = false;
+function rehearseWet(job, ppm) {
+  wetDue = false;
+  const k = Math.min(1, Math.sqrt(WET_PIXELS / (job.cam.viewW * job.cam.viewH)));
+  wetRoom = [job.cam.viewW, job.cam.viewH].map(v => Math.ceil(v * k / 256) * 256);
+  const one = out => { out.pos.fill(0, 0, 3); out.size[0] = 0.01; out.alpha[0] = 1; return 1; };
+  const flat = out => { out.pos.fill(0); out.tan.fill(0); out.look.fill(0); return true; };
+  const pose = { ...job.pose, ghost: false, spray: false, under: { trail: true, fog: [[0, 0, 0], [0, 0, 0]], bubbles: one, veils: flat } };
+  renderJob(job.cam, { ...job, pose, hidden: [], vw: 1, vh: 1, sx: 0, sy: 0 }, ppm);
 }
 
 function undressWet() {
@@ -1755,6 +1769,7 @@ export function drawChaseBoards(ctx, cam, list, ppm, hides = []) {
     drawPass(ctx, pass, size, maxSide, ppm);
     from = to;
   }
+  if (wetDue && !jobs[0].pose.under && !jobs[0].pose.ghost) rehearseWet(jobs[0], ppm);
   return true;
 }
 
@@ -1800,8 +1815,8 @@ function packJobs(jobs, maxSide) {
 
 function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
   const { renderer } = gl;
-  const needW = Math.min(maxSide, Math.ceil(width / 256) * 256);
-  const needH = Math.min(maxSide, Math.ceil(height / 256) * 256);
+  const needW = Math.min(maxSide, Math.max(wetRoom[0], Math.ceil(width / 256) * 256));
+  const needH = Math.min(maxSide, Math.max(wetRoom[1], Math.ceil(height / 256) * 256));
   const grow = needW > gl.bufW || needH > gl.bufH;
   const shrink = gl.bufW * gl.bufH > 4 * needW * needH && performance.now() > Math.max(portraitAt, fullAt) + 500;
   if (!shrink && gl.bufW * gl.bufH <= 4 * needW * needH) fullAt = performance.now();
@@ -1841,6 +1856,8 @@ function drawPass(ctx, jobs, { width, height }, maxSide, ppm) {
 let portraitAt = -1e9;
 // When the picture was last near its full size. Passes differ, and resizing it between them is slow.
 let fullAt = -1e9;
+// Where one can dive it is never smaller than a dive needs, or it changed size at each one.
+let wetRoom = [0, 0];
 let portraitEye = null;
 const PORTRAIT_FOV = 26;
 const PORTRAIT_PIXELS = 2.6e6;
