@@ -18,6 +18,7 @@ import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
 import { keyIsForField } from './keyFocus.js';
 import { guestId, leaderRows } from './lapRules.js';
+import { markSvg, marksOf } from './lapMarks.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -215,7 +216,15 @@ function mergeLap(a, b) {
 function verifiedBadge() {
   const badge = el('span', 'lb-verified');
   badge.title = 'Signed in with the eFoil Racing app';
-  badge.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8"/><path d="M4.4 8.3l2.5 2.5 4.8-5.2"/></svg>verified';
+  badge.innerHTML = `${markSvg('verified')}<span>verified</span>`;
+  return badge;
+}
+
+/** And the one for a lap ridden on the water. */
+function waterBadge() {
+  const badge = el('span', 'lb-verified lb-water');
+  badge.title = 'Ridden on the water';
+  badge.innerHTML = `${markSvg('water')}<span>on water</span>`;
   return badge;
 }
 
@@ -583,6 +592,7 @@ export class HighScoreManager {
         min-width: 0;
         padding: 10px 8px 10px 13px;
         border-left: 3px solid transparent;
+        container: lead / inline-size;
       }
       /* The picture under the rider hides the row's own line and tint. */
       .lb-row .lb-lead { margin-top: -1px; border-top: 1px solid rgba(255,255,255,0.16); }
@@ -611,8 +621,12 @@ export class HighScoreManager {
         line-height: 1;
         color: #6fdc96;
       }
-      .lb-verified svg { width: 13px; height: 13px; fill: #2fb765; }
-      .lb-verified path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .lb-verified svg { width: 13px; height: 13px; }
+      .lb-water { color: #7cc8f5; }
+      /* The name comes first. The time's column says it in words as well. */
+      .lb-water span { display: none; }
+      @container lead (min-width: 250px) { .lb-water span { display: inline; } }
+      @container lead (max-width: 170px) { .lb-verified:has(+ .lb-water) span { display: none; } }
       /* The whole of the rider's cell opens their other laps. */
       .lb-more {
         flex: none;
@@ -1886,7 +1900,9 @@ export class HighScoreManager {
       const who = el('div', 'lb-who');
       const name = el('div', 'lb-nameline');
       name.append(el('span', 'lb-name', lap.nickname));
-      if (lap.verified) name.append(verifiedBadge());
+      const marks = marksOf(lap);
+      if (marks.includes('verified')) name.append(verifiedBadge());
+      if (marks.includes('water')) name.append(waterBadge());
       who.append(name);
       const when = formatWhen(lap.date);
       const place = this.courseKeys.length > 1 ? placeOf(lap.trackKey) : '';
@@ -2079,6 +2095,7 @@ export class HighScoreManager {
       setup: lap.setup || null,
       colour: lap.colour || null,
       real: !!lap.realRef,
+      verified: !!(lap.verified || lap.realRef || lap.simRef),
       // The rider's own lap from the water, that nobody else can open.
       onlyYou: !!lap.onlyYou,
       // Shown under the name in the ride HUD: "#1 · Martinchel".
