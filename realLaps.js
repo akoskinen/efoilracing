@@ -157,7 +157,10 @@ export function realLapRow(raw) {
     topKmh: 0,
     // A day, not a moment: noon keeps it the same day in every time zone.
     date: raw.date ? `${raw.date}T12:00:00` : '',
+    dayOnly: true,
     kind: 'real',
+    // Everyone in the app is signed in there.
+    verified: true,
     brand: String(board.brand || ''),
     board: String(board.model || ''),
     riderName: '',

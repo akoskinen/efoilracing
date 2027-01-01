@@ -10,6 +10,7 @@
 import { cleanCountry } from './countries.js';
 import { colourFrom } from './boards.js';
 import { setupFrom } from './foilSetup.js';
+import { guestId, inPeriod, periodStart } from './lapRules.js';
 
 export const CLOUD_URL = 'https://efoil-racing.efoil-riders-workspace.workers.dev';
 export const SIM_BRAND = 'Lift Foils';
@@ -68,18 +69,6 @@ async function cloudFetch(path, options) {
   return res.json();
 }
 
-/** Monday 00:00 local, 1 January local, or local midnight. All time has no start. */
-export function periodStart(period, now = new Date()) {
-  if (period === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (period === 'week') {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-    return d;
-  }
-  if (period === 'season') return new Date(now.getFullYear(), 0, 1);
-  return null;
-}
-
 export function normalizeLap(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const time = Number(raw.time ?? raw.time_s);
@@ -106,6 +95,8 @@ export function normalizeLap(raw) {
     setup: setupFrom(raw.setup),
     // The board's colour, for the replay. Null for older laps too.
     colour: colourFrom(raw.colour),
+    // Ridden by a rider signed in with the app, under their name there.
+    verified: raw.verified === true,
     ghostData: ghost,
     hasGhost: !!(raw.hasGhost || raw.has_ghost || (ghost && ghost.length > 1))
   };
@@ -114,18 +105,22 @@ export function normalizeLap(raw) {
 export function lapMatches(lap, filters, now = new Date()) {
   if (filters.kind && filters.kind !== 'all' && lap.kind !== filters.kind) return false;
   if (filters.brand && filters.brand !== 'all' && lap.brand !== filters.brand) return false;
-  const start = periodStart(filters.period, now);
-  if (!start) return true;
-  const ridden = new Date(lap.date);
-  return !Number.isNaN(ridden.getTime()) && ridden >= start;
+  if (filters.riders === 'signed' && !lap.verified) return false;
+  return inPeriod(lap, filters.period, now);
 }
 
-export async function fetchLaps(trackKey, filters = {}) {
+// Of each rider, so that one who rides a lot leaves room for the others. All of the last 24 hours.
+const MOST_EACH = 6;
+
+/** `every` leaves none of a rider's laps out, for the editor. */
+export async function fetchLaps(trackKey, filters = {}, { every = false } = {}) {
   const q = new URLSearchParams({ track: trackKey });
   if (filters.kind && filters.kind !== 'all') q.set('kind', filters.kind);
   if (filters.brand && filters.brand !== 'all') q.set('brand', filters.brand);
   const start = periodStart(filters.period);
   if (start) q.set('from', start.toISOString());
+  if (filters.riders === 'signed') q.set('verified', '1');
+  if (!every && filters.period !== 'day') q.set('most', String(MOST_EACH));
   const data = await cloudFetch('/laps?' + q.toString());
   if (!data) return { laps: [], brands: [] };
   return {
@@ -142,6 +137,7 @@ export async function fetchLap(id) {
   return lap && { ...lap, trackKey: raw.trackKey || null };
 }
 
+/** Sends a lap. `nickname` in the answer is the name it is on the board under: a guest's may have been taken. */
 export async function postLap(lap) {
   const base = cloudBase();
   if (!base) return { ok: false, skipped: true };
@@ -152,7 +148,38 @@ export async function postLap(lap) {
     signal: AbortSignal.timeout(8000)
   });
   if (!res.ok) return { ok: false, status: res.status };
-  return { ok: true };
+  const { nickname } = await res.json().catch(() => ({}));
+  return { ok: true, nickname: nickname ? String(nickname) : '' };
+}
+
+/** The name a guest would get for this one: { name, taken }. Null when the board can't say. */
+export async function askName(name) {
+  const base = cloudBase();
+  if (!base || !name) return null;
+  try {
+    const res = await fetch(base + '/names', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name, guest: guestId() }),
+      signal: AbortSignal.timeout(5000)
+    });
+    const body = res.ok ? await res.json() : null;
+    return body?.name ? { name: String(body.name), taken: !!body.taken } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Laps in a shared replay stay on the board, or the link would lose its riders. */
+export async function keepLaps(ids) {
+  const base = cloudBase();
+  if (!base || !ids.length) return;
+  await fetch(base + '/laps/keep', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids }),
+    signal: AbortSignal.timeout(8000)
+  }).catch(() => {});
 }
 
 export async function deleteLaps(ids) {

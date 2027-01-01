@@ -1,6 +1,6 @@
 import { pauseGame, resumeGame } from './engine.js';
 import {
-  SIM_BRAND, SIM_BOARD, cloudBase, fetchLaps, fetchLap, postLap, deleteLapsAsking,
+  SIM_BRAND, SIM_BOARD, askName, cloudBase, fetchLaps, fetchLap, postLap, deleteLapsAsking,
   normalizeLap, lapMatches, ghostTopKmh
 } from './cloud.js';
 import {
@@ -17,6 +17,7 @@ import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
 import { keyIsForField } from './keyFocus.js';
+import { guestId, leaderRows } from './lapRules.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -31,7 +32,7 @@ function formatWhen(iso) {
   const now = new Date();
   return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear()
     ? { day: 'numeric', month: 'short' }
-    : { day: 'numeric', month: 'short', year: 'numeric' });
+    : { day: 'numeric', month: 'short', year: 'numeric' }).replace(/ /g, '\u00a0');
 }
 
 // Every registered course with the same layout as `trackKey`, this one first.
@@ -91,6 +92,12 @@ export function lastNickname() {
 /** The name to offer for a lap: the signed-in rider's, or the last one typed here. */
 export function offeredName() {
   return (keptKey()?.rider || '').trim().slice(0, 24) || lastNickname();
+}
+
+/** Whether a lap under this name is the signed-in rider's own, and gets the badge. */
+function isSignedName(name) {
+  const rider = (keptKey()?.rider || '').trim().slice(0, 24);
+  return !!rider && name === rider;
 }
 
 /** The country to offer for a lap: the signed-in rider's, or the last one picked here. */
@@ -204,6 +211,14 @@ function mergeLap(a, b) {
   return out;
 }
 
+/** The mark after the name of a rider who was signed in with the eFoil Racing app. */
+function verifiedBadge() {
+  const badge = el('span', 'lb-verified');
+  badge.title = 'Signed in with the eFoil Racing app';
+  badge.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="8"/><path d="M4.4 8.3l2.5 2.5 4.8-5.2"/></svg>verified';
+  return badge;
+}
+
 function numberCell(value, digits, unit) {
   const cell = el('span', 'lb-num');
   if (!(value > 0)) {
@@ -215,9 +230,14 @@ function numberCell(value, digits, unit) {
   return cell;
 }
 
+const RIDER_CHOICES = [
+  ['all', 'All'],
+  ['signed', 'Signed in']
+];
+// The days count back from now. See lapRules.js for who gets how many rows in each.
 const PERIOD_CHOICES = [
-  ['today', 'Today'],
-  ['week', 'Week'],
+  ['day', '24 hours'],
+  ['week', '7 days'],
   ['season', 'Season'],
   ['all', 'All time']
 ];
@@ -248,7 +268,9 @@ export class HighScoreManager {
     this.wantsPicture = false;
     this.transitionTimer = null;
     this.gamePaused = false;
-    this.filters = { kind: 'all', period: 'all', brand: 'all' };
+    this.filters = { kind: 'all', riders: 'all', period: 'all', brand: 'all' };
+    // The riders whose other laps are shown, by the id of the lap that has their row.
+    this.opened = new Set();
     this.sort = { key: 'time', dir: 1 };
     this.trackKey = null;
     this.courseKeys = [];
@@ -504,7 +526,7 @@ export class HighScoreManager {
       .lb-strip .lb-behind { position: absolute; background: #0b151c; }
       .lb-table {
         /* Shares equal to the least widths, or one wide column stretches all the others. */
-        --lb-cols: minmax(170px, 170fr) minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
+        --lb-cols: minmax(210px, 210fr) minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
           5.6rem 6.4rem 6.4rem 7.4rem 5.2rem;
         width: max-content;
         min-width: 100%;
@@ -575,6 +597,36 @@ export class HighScoreManager {
       .lb-header .lb-rank { font-size: 13px; color: inherit; }
       .lb-who, .lb-gear { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
       .lb-name { font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* A long place name must not widen the column: it pushed the time out of sight. */
+      .lb-who { flex: 1; contain: inline-size; }
+      .lb-who .lb-when { white-space: normal; }
+      .lb-nameline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .lb-verified {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 10.5px;
+        font-weight: 500;
+        line-height: 1;
+        color: #6fdc96;
+      }
+      .lb-verified svg { width: 13px; height: 13px; fill: #2fb765; }
+      .lb-verified path { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      /* The whole of the rider's cell opens their other laps. */
+      .lb-more {
+        flex: none;
+        padding: 0;
+        border: none;
+        background: none;
+        color: #7fd4ff;
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      .lb-more::after { content: ''; position: absolute; inset: 0; }
+      .lb:is(.editing, .picking) .lb-more::after { inset: 50% 0 0 50%; }
+      .lb-row.is-more .lb-who { opacity: .75; }
       .lb-brand { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .lb-board, .lb-when { font-size: 13px; color: rgba(255,255,255,0.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .lb-country { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -593,7 +645,7 @@ export class HighScoreManager {
          They were out of sight on a phone (Piet, 30 December 2026). */
       @media (max-width: 1360px) {
         .lb-table {
-          --lb-cols: minmax(170px, 170fr) 7.4rem 5.2rem minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
+          --lb-cols: minmax(210px, 210fr) 7.4rem 5.2rem minmax(112px, 112fr) minmax(224px, 224fr) minmax(124px, 124fr)
             5.6rem 6.4rem 6.4rem;
         }
         :is(.lb-header, .lb-row) > * { order: 2; }
@@ -631,6 +683,9 @@ export class HighScoreManager {
       }
       .lb-try:hover { color: #fff; }
       .lb-worn { flex: none; padding: 0 8px; font-size: 13px; color: rgba(255,255,255,0.42); }
+      .highscore-input .lap-name-note { margin: -8px 0 14px; font-size: 14px; line-height: 1.4; color: #7fd4ff; }
+      .highscore-input .lap-name-note[hidden] { display: none; }
+      .highscore-input .lap-name-note .lb-verified { font-size: 13px; }
       .highscore-input .lap-posting { margin: -4px 0 16px; font-size: 14px; line-height: 1.4; color: #7fd4ff; }
       .highscore-input .lap-posting[hidden] { display: none; }
       .highscore-input .lap-posting button { display: block; min-height: 44px; margin: 4px auto 0; }
@@ -731,6 +786,21 @@ export class HighScoreManager {
         .lb { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
         .lb-empty { max-width: calc(100vw - 40px); }
       }
+      /* A phone held upright: the rider, the time and Race side by side, and the short filters in one line. */
+      @media (max-width: 480px) {
+        .lb-table {
+          --lb-cols: 165px 5.75rem 4.6rem minmax(110px, 110fr) minmax(220px, 220fr) minmax(120px, 120fr)
+            5.2rem 6rem 6rem;
+        }
+        .lb-header, .lb-row { column-gap: 10px; }
+        .lb-lead { gap: 8px; padding-left: 9px; padding-right: 2px; }
+        .lb-rank { flex-basis: 1.3rem; }
+        .lb-nameline { gap: 4px; }
+        .lb-verified { font-size: 10px; gap: 2px; }
+        .lb-filters { gap: 4px 32px; }
+        .lb-filter { order: 1; }
+        .lb-filter:first-child, .lb-filter.lb-period { order: 0; }
+      }
       /* A phone on its side: hardly any height. */
       @media (max-height: 560px) {
         .lb { padding-top: max(12px, var(--safe-top)); }
@@ -762,6 +832,7 @@ export class HighScoreManager {
         <p class="lap-setup" hidden></p>
         <p class="lap-posting" role="status" hidden></p>
         <input type="text" id="nickname-input" maxlength="24" placeholder="Name" autocomplete="name">
+        <p class="lap-name-note" role="status" hidden></p>
         <label class="lb-field-label" for="country-input">Representing</label>
         <select id="country-input"></select>
         <div class="lb-actions">
@@ -805,7 +876,12 @@ export class HighScoreManager {
 
     const filters = el('div', 'lb-filters');
     filters.append(this.choiceGroup('Source', 'kind', KIND_CHOICES));
-    filters.append(this.choiceGroup('Period', 'period', PERIOD_CHOICES));
+    const riders = this.choiceGroup('Riders', 'riders', RIDER_CHOICES);
+    riders.classList.add('lb-riders');
+    filters.append(riders);
+    const period = this.choiceGroup('Period', 'period', PERIOD_CHOICES);
+    period.classList.add('lb-period');
+    filters.append(period);
     const brand = el('div', 'lb-filter');
     brand.append(el('span', 'lb-filter-label', 'Brand'));
     const brandSeg = el('div', 'lb-seg lb-brands');
@@ -905,6 +981,10 @@ export class HighScoreManager {
         this.sort = this.sort.key === key
           ? { key, dir: -this.sort.dir }
           : { key, dir: col ? col.first : 1 };
+        this.render();
+      } else if (btn.classList.contains('lb-more')) {
+        const { id } = btn.closest('.lb-row').dataset;
+        if (!this.opened.delete(id)) this.opened.add(id);
         this.render();
       } else if (btn.classList.contains('lb-close')) {
         this.hideOverlay();
@@ -1010,7 +1090,10 @@ export class HighScoreManager {
     this.board.classList.toggle('editing', this.editing);
     const bar = this.board.querySelector('.lb-edit');
     if (bar) bar.hidden = !this.editing;
-    if (this.boardIsOpen()) this.render();
+    if (!this.boardIsOpen()) return;
+    this.render();
+    // The editor lists every lap of every rider.
+    if (cloudBase()) this.loadCloud();
   }
 
   toggleSelected(id) {
@@ -1041,7 +1124,7 @@ export class HighScoreManager {
 
   /** The laps that can be picked, in the order they are listed. */
   pickRows() {
-    return sortLaps(this.visibleLaps(), this.sort).filter(lap => lap.hasGhost);
+    return this.listed(this.sort).map(row => row.lap).filter(lap => lap.hasGhost);
   }
 
   stepCursor(dir) {
@@ -1268,7 +1351,8 @@ export class HighScoreManager {
         topKmh: lap.topKmh,
         country: lap.country,
         setup: setupCode(lap.setup),
-        colour: lap.colour
+        colour: lap.colour,
+        verified: lap.verified
       };
       if (entry.ghostData && Array.isArray(entry.ghostData)) {
         stored.ghostData = sampleGhostFrames(entry.ghostData).map(packLeaderboardGhostFrame);
@@ -1284,7 +1368,11 @@ export class HighScoreManager {
         serialized = JSON.stringify(scores);
       }
       localStorage.setItem(lapStore(trackKey), serialized);
-      if (isShared(trackKey)) postLap({ ...stored, trackKey }).catch(() => {});
+      if (isShared(trackKey)) {
+        postLap({ ...stored, trackKey, guest: lap.verified ? undefined : guestId() }).then(({ nickname }) => {
+          if (nickname && nickname !== lap.nickname) this.renameLap(trackKey, lap.id, nickname);
+        }, () => {});
+      }
       return true;
     } catch (err) {
       console.error('Error saving score:', err);
@@ -1302,6 +1390,18 @@ export class HighScoreManager {
         return false;
       }
     }
+  }
+
+  /** The name was taken before the dialog could say so, and the board gave the lap another. */
+  renameLap(trackKey, id, nickname) {
+    const scores = this.getScores(trackKey);
+    const lap = scores.find(score => score?.id === id);
+    if (!lap) return;
+    const was = lap.nickname;
+    lap.nickname = nickname;
+    try { localStorage.setItem(lapStore(trackKey), JSON.stringify(scores)); } catch {}
+    if (lastNickname() === was) rememberNickname(nickname);
+    showNote(`\u201c${was}\u201d was taken. Your lap is saved as ${nickname}.`, 4000);
   }
 
   showInputForm(lapTime, ghostData, meta = {}) {
@@ -1324,7 +1424,9 @@ export class HighScoreManager {
       window._highScoreManager = this;
       window._tempSaveScore = function () {
         const input = document.getElementById('nickname-input');
-        const nickname = input && input.value.trim() ? input.value.trim().slice(0, 24) : 'RIDER';
+        const typed = input && input.value.trim() ? input.value.trim().slice(0, 24) : 'Guest';
+        const verified = isSignedName(typed);
+        const nickname = verified ? typed : window._highScoreManager?.freeNames?.get(typed) || typed;
         // The signed-in name is known already, and shouldn't stay after signing out.
         if (input && input.value.trim() && nickname !== offeredName()) rememberNickname(nickname);
         const picker = document.getElementById('country-input');
@@ -1339,6 +1441,7 @@ export class HighScoreManager {
           try {
             mgr.pendingScore.nickname = nickname;
             mgr.pendingScore.country = country;
+            mgr.pendingScore.verified = verified;
             mgr.saveScore(window.currentTrackKey, mgr.pendingScore);
             mgr.pendingScore = null;
             mgr.hideOverlay();
@@ -1379,6 +1482,7 @@ export class HighScoreManager {
       const inputField = this.overlay.querySelector('#nickname-input');
       if (inputField) {
         inputField.value = offeredName();
+        this.followName(inputField);
         inputField.addEventListener('keypress', (e) => {
           if (e.key === 'Enter') {
             e.preventDefault();
@@ -1394,6 +1498,40 @@ export class HighScoreManager {
       }, 50);
       this.watchPadForForm();
     }, 2000);
+  }
+
+  /**
+   * Says under the name whose it is: the signed-in rider's own, with the badge, or a guest's,
+   * and then whether somebody else has it already and which one they get instead.
+   */
+  followName(input) {
+    const line = this.overlay.querySelector('.lap-name-note');
+    const shared = isShared(window.currentTrackKey);
+    this.freeNames = new Map();
+    let timer = 0;
+    const say = (...parts) => {
+      line.hidden = !parts.length;
+      line.replaceChildren(...parts);
+    };
+    const look = async () => {
+      const name = input.value.trim().slice(0, 24);
+      if (isSignedName(name)) return say(verifiedBadge());
+      if (!name || !shared) return say();
+      if (!this.freeNames.has(name)) {
+        const answer = await askName(name);
+        if (!line.isConnected || input.value.trim().slice(0, 24) !== name) return;
+        if (answer) this.freeNames.set(name, answer.name);
+      }
+      const free = this.freeNames.get(name) || name;
+      if (free !== name) return say(`\u201c${name}\u201d is taken. You\u2019ll be ${free}.`);
+      return keptKey() ? say('Saved as a guest, without your badge.') : say();
+    };
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      say();
+      timer = setTimeout(look, 350);
+    });
+    look();
   }
 
   /**
@@ -1481,6 +1619,7 @@ export class HighScoreManager {
     this.cancelPendingTransitions();
     this.editing = false;
     this.selected.clear();
+    this.opened.clear();
     this.editArm = 0;
     this.board.classList.remove('editing');
     const editBar = this.board.querySelector('.lb-edit');
@@ -1618,7 +1757,7 @@ export class HighScoreManager {
     const filters = { ...this.filters, kind: this.filters.kind === 'app' ? 'sim' : this.filters.kind };
     try {
       const results = await Promise.all(this.courseKeys.filter(isShared).map(key =>
-        fetchLaps(key, filters).then(data => ({ key, data }))
+        fetchLaps(key, filters, { every: this.editing }).then(data => ({ key, data }))
       ));
       if (seq !== this.loadSeq) return;
       this.remoteLaps = results.flatMap(({ key, data }) => data.laps.map(lap => ({ ...lap, trackKey: key })));
@@ -1635,7 +1774,28 @@ export class HighScoreManager {
     if (this.overlay.contains(this.board)) this.render();
   }
 
+  /**
+   * The rows as they are listed: [{ lap, rank, more }]. `more` is how many other laps the
+   * rider has behind this one. Opened, those follow it, without a rank.
+   */
+  listed(sort) {
+    const laps = this.matchingLaps();
+    const rows = this.editing ? laps.map(lap => ({ lap, more: [] })) : leaderRows(laps, this.filters.period);
+    const of = new Map(rows.map(({ lap, more }, index) => [lap, { rank: index + 1, more }]));
+    return sortLaps(rows.map(row => row.lap), sort).flatMap(lap => {
+      const { rank, more } = of.get(lap);
+      const open = this.opened.has(lap.id);
+      return [{ lap, rank, more: more.length, open }, ...(open ? more : []).map(other => ({ lap: other, rank: 0, more: 0 }))];
+    });
+  }
+
+  /** The laps with a row, fastest riders first. */
   visibleLaps() {
+    return this.listed(null).map(row => row.lap);
+  }
+
+  /** Every lap the filters let through, fastest first. */
+  matchingLaps() {
     if (this.filters.kind === 'app') {
       return (this.appLaps || []).filter(lap => lapMatches(lap, { period: this.filters.period })).sort((a, b) => a.time - b.time);
     }
@@ -1658,6 +1818,7 @@ export class HighScoreManager {
     brands.innerHTML = '';
     // Everyone rides the sim's own board there.
     brands.parentElement.hidden = this.filters.kind === 'app';
+    this.board.querySelector('.lb-riders').hidden = this.filters.kind === 'app';
     for (const value of ['all', ...this.brands]) {
       const btn = el('button', 'lb-choice', value === 'all' ? 'All' : value);
       btn.type = 'button';
@@ -1685,7 +1846,9 @@ export class HighScoreManager {
     this.renderPickBar(laps);
     if (!laps.length) {
       const li = el('li', 'lb-empty');
-      li.textContent = this.filters.kind === 'real'
+      li.textContent = this.filters.riders === 'signed' && this.filters.kind !== 'app'
+        ? 'No laps by signed-in riders in this period yet.'
+        : this.filters.kind === 'real'
         ? 'No on-water laps in this period yet.'
         : this.filters.kind !== 'all'
           ? 'No simulator laps in this period yet.'
@@ -1705,10 +1868,9 @@ export class HighScoreManager {
       cell.setAttribute('aria-sort', on ? (this.sort.dir > 0 ? 'ascending' : 'descending') : 'none');
     }
     // The place is always the lap's place by time, whichever column sorts.
-    const rank = new Map(laps.map((lap, index) => [lap.id, index + 1]));
-    for (const lap of sortLaps(laps, this.sort)) {
+    for (const { lap, rank, more, open } of this.listed(this.sort)) {
       const picked = (this.editing && this.selected.has(lap.id)) || (this.picking && this.picked.has(lap.id));
-      const li = el('li', `lb-row is-${lap.kind}${picked ? ' is-selected' : ''}${this.picking && !lap.hasGhost ? ' no-ride' : ''}${this.picking && this.keysUsed && lap.id === this.cursor ? ' at' : ''}`);
+      const li = el('li', `lb-row is-${lap.kind}${rank ? '' : ' is-more'}${picked ? ' is-selected' : ''}${this.picking && !lap.hasGhost ? ' no-ride' : ''}${this.picking && this.keysUsed && lap.id === this.cursor ? ' at' : ''}`);
       li.dataset.id = lap.id;
 
       const lead = el('div', 'lb-lead');
@@ -1719,14 +1881,26 @@ export class HighScoreManager {
         box.setAttribute('aria-label', `Replay ${lap.nickname}, ${formatLap(lap.time)}`);
         lead.append(box);
       } else {
-        lead.append(el('span', 'lb-rank', picked ? '✓' : String(rank.get(lap.id))));
+        lead.append(el('span', 'lb-rank', picked ? '✓' : rank ? String(rank) : ''));
       }
       const who = el('div', 'lb-who');
-      who.append(el('span', 'lb-name', lap.nickname));
+      const name = el('div', 'lb-nameline');
+      name.append(el('span', 'lb-name', lap.nickname));
+      if (lap.verified) name.append(verifiedBadge());
+      who.append(name);
       const when = formatWhen(lap.date);
       const place = this.courseKeys.length > 1 ? placeOf(lap.trackKey) : '';
       const where = [place, when, lap.onlyYou ? 'only you' : ''].filter(Boolean).join(' · ');
-      if (where) who.append(el('span', 'lb-when', where));
+      const under = el('div', 'lb-nameline');
+      if (where) under.append(el('span', 'lb-when', where));
+      if (more) {
+        const btn = el('button', 'lb-more', open ? 'Less' : 'More');
+        btn.type = 'button';
+        btn.setAttribute('aria-expanded', String(!!open));
+        btn.setAttribute('aria-label', open ? `Hide ${lap.nickname}\u2019s other laps` : `Show more laps by ${lap.nickname}`);
+        under.append(btn);
+      }
+      if (under.childNodes.length) who.append(under);
       lead.append(who);
       li.append(lead);
 
@@ -1916,10 +2090,8 @@ export class HighScoreManager {
   }
 
   async raceLap(id) {
-    const laps = this.visibleLaps();
-    const lap = laps.find(item => item.id === id);
+    const { lap, rank } = this.listed(null).find(row => row.lap.id === id) || {};
     if (!lap) return;
-    const rank = laps.indexOf(lap) + 1;
     this.hideOverlay();
     try {
       const formattedGhost = await this.loadGhost(lap, rank);
@@ -1940,7 +2112,7 @@ export class HighScoreManager {
       showNote(`Racing against ${lap.nickname} (${formatLap(lap.time)})`);
     } catch (error) {
       console.error('Error setting up ghost:', error);
-      showNote(error.status === 401 ? 'Sign in again to race your own on-water laps.' : error.status === 404 ? 'That lap is no longer shared.' : 'Couldn’t load that lap. Try again in a moment.', 3500);
+      showNote(error.status === 401 ? 'Sign in again to race your own on-water laps.' : error.status === 404 ? lap.realRef ? 'That lap is no longer shared.' : 'That lap is no longer on the leaderboard.' : 'Couldn’t load that lap. Try again in a moment.', 3500);
     }
   }
 

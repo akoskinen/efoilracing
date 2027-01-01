@@ -20,7 +20,7 @@ On 24 December 2026 Antti published the stack from `cursor/real-water` up to `cu
 
 On 25 December 2026 Antti published `cursor/real-laps`, `cursor/throttle-slider` and `cursor/one-thumb` together: the app's real laps as ghosts, and the one-thumb control for touch screens, which Antti tried and is "super happy with". Those branches are history now.
 
-On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps`, `cursor/clean-music` (with `cursor/empty-list`) and `cursor/app-country`. Those branches are history now.
+On 27 December 2026 Antti published `cursor/underwater`, `cursor/board-setup` and `cursor/replay-race` together: the view from under water, the Laird with its board setup, and the group replay. Those branches are history now. He has not checked them on the iPhone yet. Later that day he published `cursor/nazare-cliff` too, and says the iPhone "runs great", then `cursor/sim-address`, `cursor/lap-check`, `cursor/replay-camera` and `cursor/reflection-speed`, and on 28 December `cursor/delete-laps`, `cursor/leaderboard-touch`, `cursor/ipad-keys`, `cursor/touch-speed`, `cursor/more-wings`, `cursor/belgium-tracks` (Belgium has only the Technical track until Antti rebuilds the others), `cursor/track-designer`, `cursor/replay-freeze` and `cursor/epic-50`, and on 29 December `cursor/share-replay`, `cursor/share-path`, `cursor/slow-links`, `cursor/app-sign-in`, `cursor/mouse-camera`, `cursor/menton-film`, `cursor/course-links`, `cursor/code-first`, `cursor/course-list`, `cursor/piet-points` and `cursor/path-tour`, and on 30 December `cursor/copyright-notice`, `cursor/app-close`, `cursor/quiet-start`, `cursor/piet-video` and `cursor/web-app-rotate`, and on 31 December `cursor/own-real-laps`, `cursor/clean-music` (with `cursor/empty-list`) and `cursor/app-country`, and on 1 January 2027 `cursor/fair-leaderboard` (with `cursor/ipad-top`). Those branches are history now.
 
 `main` is published on GitHub Pages at https://sim.efoil.racing/ (the `CNAME` file sets the address, never delete it; old akoskinen.github.io/efoilracing links are sent on), so a push to `main` goes live. Do new work on a branch cut from `main`, open a pull request against `main`, and merge only when Antti says so.
 
@@ -494,6 +494,7 @@ Branch `cursor/web-app-rotate`, 30 December 2026. Details are in the roadmap und
 
 - Saved on the home screen, the page runs under the clock and fills the whole display. `safeTop.js` keeps it right when the phone turns. The icon is the Pegasus and the name eFoil Racing.
 - Ask for the room at the top with `--safe-top`, never `env(safe-area-inset-top)`, and for the page's height with `--page`, never `100dvh`.
+- An iPad is blurred further down and sideways too (`blurBelow` in `safeTop.js`, branch `cursor/ipad-top`, 1 January 2027). What hangs under the Pegasus is placed from `--mark`.
 - iOS keeps an icon's settings from the day it was added. After a change to the tags in the head, the icon has to be removed and added again.
 
 ## Just landed: the country comes from the app (waiting for Antti's check, signed in on the live site)
@@ -509,6 +510,16 @@ Branch `cursor/clean-music`, 31 December 2026. Details are in the roadmap under 
 
 - Safari keeps up to half a second of a stopped track and plays it first at the next start, at full level. `pause()` and `currentTime = 0` don't clear it, only loading does. Start a track from its beginning through `startClean` (`cleanPlayer.js`), which loads it from a copy in memory.
 - A fade that has begun is never begun again (`fadeOutMusic`).
+
+## Just landed: a fair leaderboard (waiting for Antti's check in Safari, on the iPad and the iPhone)
+
+Branch `cursor/fair-leaderboard`, on top of `cursor/ipad-top`, 1 January 2027. Details are in the roadmap under "Milestone: a fair leaderboard".
+
+- `lapRules.js` says who gets how many rows, tested. Signed in: every lap of 24 hours, the 5 fastest of 7 days, the fastest of the season and of all time. A guest: their fastest in each. The season is the calendar year. Real and simulator laps get their own rows. **More** opens a rider's other laps.
+- Call riders who are not signed in **guests**. A guest's name belongs to the browser that used it first, and the next one gets "Superman 2". The number a browser is known by (`efoil_guest`) is kept on the board only as a hash and never sent out.
+- The green "verified" badge is for laps saved signed in, under the rider's own name from the app. The page says so, our board can't check it: that needs an anonymous rider ID from the app's server.
+- The board clears away only a guest's own slower simulator laps (`tidyGuest` in `worker.js`). Never a signed-in rider's, never one from before this, never one in a shared replay. **Nothing here may ever delete anything from the app's server.**
+- The live board was changed on 1 January 2027, with Antti's OK: the new columns (`migrate-2027-01-01-riders.sql`) and the worker. Its 105 laps are as they were. A backup from just before is `board-2027-01-01-before-riders.sql` in `~/Sites/efoilracing-backups/`. The old page works with it too.
 
 ## Next: commentary
 

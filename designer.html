@@ -33,9 +33,7 @@
     /* See index.html: the whole display, not 60 px less. */
     :root.full-page { --page: 100lvh; }
     /* From the home screen iOS also blurs what lies a little way below its clock. */
-    @media (orientation: portrait) {
-      :root.web-app { --safe-top: calc(var(--clock) + 18px); }
-    }
+    :root.web-app { --safe-top: calc(var(--clock) + var(--blur, 0px)); }
     * { box-sizing: border-box; }
     html, body {
       margin: 0; padding: 0; height: var(--page);
