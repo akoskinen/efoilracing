@@ -17,7 +17,7 @@ import { setupCode, setupNames } from './foilSetup.js';
 import { CAST_MAX } from './replayCast.js';
 import { takePicture } from './backdrop.js';
 import { keyIsForField } from './keyFocus.js';
-import { guestId, leaderRows } from './lapRules.js';
+import { guestId, leaderRows, ownLaps } from './lapRules.js';
 import { markSvg, marksOf } from './lapMarks.js';
 
 function formatLap(sec) {
@@ -143,6 +143,8 @@ function showNote(text, ms = 2000) {
 // The app's list has no distance or top speed; they come with each ride. Only
 // the fastest few are looked up, so opening the board stays light.
 const REAL_STATS = 10;
+// How many of a rider's own laps are tried for the best, should a ride be missing.
+const BEST_TRIES = 3;
 
 const KIND_CHOICES = [
   ['all', 'All'],
@@ -256,7 +258,8 @@ export class HighScoreManager {
    * `mySetup()` is what the rider has on, `trySetup(setup)` puts it on and says if it could.
    * `replayBlocked()` says why nothing can be replayed now, and `startReplay(ghosts)` does it.
    */
-  constructor({ mySetup, trySetup, replayBlocked, startReplay, signIn } = {}) {
+  constructor({ mySetup, trySetup, replayBlocked, startReplay, signIn, onDeleted } = {}) {
+    this.onDeleted = onDeleted;
     this.signIn = signIn;
     this.replayBlocked = replayBlocked;
     this.startReplay = startReplay;
@@ -1270,6 +1273,41 @@ export class HighScoreManager {
     return ghost && Object.assign(ghost, { own: true });
   }
 
+  /**
+   * The rider's fastest lap ever on this course, ready to race, or null: on the water or in
+   * the simulator, under the name they are signed in with or the one this browser saves
+   * guest laps under. Asked for anew each time, since real laps are never kept. A board that
+   * doesn't answer is left out.
+   */
+  async bestLap(trackKey) {
+    const track = (window.trackConfigs || {})[trackKey];
+    if (!track?.buoys?.length) return null;
+    const names = [keptKey()?.rider || '', lastNickname()];
+    const none = () => [];
+    const shared = cloudBase() ? layoutCourseKeys(trackKey).filter(isShared) : [];
+    const lists = await Promise.all([
+      ...shared.map(key => fetchLaps(key).then(({ laps }) => laps.map(lap => ({ ...lap, trackKey: key }))).catch(none)),
+      ...(keptKey() ? [
+        // Shared or not. Which of them are goes along, for a shared replay.
+        Promise.all([fetchRealLaps(track).catch(none), fetchOwnLaps(track)])
+          .then(([others, own]) => withOwnLaps(others, own).filter(lap => lap.own)).catch(none),
+        fetchSimBoard(track).then(laps => (laps || []).filter(lap => isSignedName(lap.nickname.trim().slice(0, 24)))).catch(none)
+      ] : [])
+    ]);
+    const byId = new Map();
+    for (const lap of [...lists.flat(), ...this.localLapsOf(trackKey)]) {
+      const prev = byId.get(lap.id);
+      byId.set(lap.id, prev ? mergeLap(prev, lap) : lap);
+    }
+    for (const lap of ownLaps([...byId.values()], names).slice(0, BEST_TRIES)) {
+      const ghost = await this.loadGhost(lap, 0, trackKey).catch(() => null);
+      if (!ghost) continue;
+      // Whose it is and where is known: only what isn't a lap of ours says so.
+      return Object.assign(ghost, { own: true, sourceNote: lap.realRef || lap.simRef ? ghost.sourceNote : '' });
+    }
+    return null;
+  }
+
   deleteLocalLaps(ids) {
     const drop = new Set(ids);
     for (const store of this.lapStores().keys()) {
@@ -1282,8 +1320,12 @@ export class HighScoreManager {
 
   // This device's laps on every course of the layout, each marked with its course.
   layoutLocalLaps() {
+    return this.localLapsOf(this.trackKey, this.courseKeys);
+  }
+
+  localLapsOf(trackKey, courseKeys = layoutCourseKeys(trackKey)) {
     const laps = [];
-    for (const [store, key] of this.lapStores()) {
+    for (const [store, key] of this.lapStores(trackKey, courseKeys)) {
       for (const lap of this.readScores(store).map(normalizeLap).filter(Boolean)) {
         laps.push({ ...lap, trackKey: key });
       }
@@ -1293,10 +1335,10 @@ export class HighScoreManager {
 
   // The stores of the layout, each with its course. Laps ridden on a draft
   // stay with it when the draft is saved as a track.
-  lapStores() {
-    const stores = new Map(this.courseKeys.map(key => [lapStore(key), key]));
-    const layout = layoutKey((window.trackConfigs || {})[this.trackKey]);
-    if (layout && !stores.has(layoutStore(layout))) stores.set(layoutStore(layout), this.trackKey);
+  lapStores(trackKey = this.trackKey, courseKeys = this.courseKeys) {
+    const stores = new Map(courseKeys.map(key => [lapStore(key), key]));
+    const layout = layoutKey((window.trackConfigs || {})[trackKey]);
+    if (layout && !stores.has(layoutStore(layout))) stores.set(layoutStore(layout), trackKey);
     return stores;
   }
 
@@ -1324,6 +1366,7 @@ export class HighScoreManager {
     }
     this.deleteLocalLaps(ids);
     this.selected.clear();
+    this.onDeleted?.();
     this.render();
     showNote(ids.length === 1 ? 'Lap deleted.' : `${ids.length} laps deleted.`, 2500);
   }

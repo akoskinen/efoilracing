@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { guestId, inPeriod, leaderRows, nameKey, periodStart } from './lapRules.js';
+import { guestId, inPeriod, leaderRows, nameKey, ownLaps, periodStart } from './lapRules.js';
 
 const lap = (nickname, time, extra) => ({ id: `${nickname}${time}`, nickname, time, kind: 'sim', ...extra });
 const ids = rows => rows.map(r => r.lap.id);
@@ -58,4 +58,26 @@ test('a browser keeps its number', t => {
   assert.match(id, /^[a-f0-9-]{32,36}$/);
   assert.equal(guestId(), id);
   assert.equal(store.get('efoil_guest'), id);
+});
+
+test('a rider’s own best is the fastest under their names, on the water or not', () => {
+  const ours = (nickname, time, extra) => lap(nickname, time, { hasGhost: true, ...extra });
+  const laps = [
+    ours('Kai', 40), ours('Antti K.', 43.49), ours('antti  koskinen', 43.66), ours('Antti K.', 42, { hasGhost: false }),
+    ours('Antti K.', 43.1, { id: 'real', kind: 'real', realRef: 'r', own: true }),
+    // Another rider of the app with a name of their own.
+    ours('Piet V.', 41, { kind: 'real', realRef: 'p' })
+  ];
+  assert.deepEqual(ownLaps(laps, ['Antti K.', 'Antti Koskinen']).map(l => l.time), [43.1, 43.49, 43.66]);
+  assert.deepEqual(ownLaps(laps, ['', 'Antti Koskinen']).map(l => l.time), [43.1, 43.66]);
+  assert.deepEqual(ownLaps(laps.slice(0, 3), ['', '']), []);
+});
+
+test('the same lap on both boards is ours', () => {
+  const both = [
+    lap('Antti K.', 43.4912, { hasGhost: true }),
+    lap('Antti K.', 43.491, { id: 'appsim:1', simRef: '1', hasGhost: true }),
+    lap('Antti K.', 43.2, { id: 'appsim:2', simRef: '2', hasGhost: true })
+  ];
+  assert.deepEqual(ownLaps(both, ['Antti K.']).map(l => l.id), ['appsim:2', 'Antti K.43.4912']);
 });

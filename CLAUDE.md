@@ -555,6 +555,14 @@ Branch `cursor/wake-haze`, 1 January 2027. Details are in the roadmap under "Mil
 - Never make a canvas, or change the size of one, while riding. Each new size stood the ride still for 0.2 s or more. The buoys' picture has one size for a view (`pictureRoom`), the board's is never smaller than a dive needs (`wetRoom`), and the water on the lens paints into its own small copy (`paintPicture`).
 - What a dive needs is drawn once ahead of it, into one pixel (`rehearse` in `chaseGround.js`, `rehearseWet`, `warmBuoysUnder`, `warm` in `wetLens.js`). Anything new for under water belongs there too.
 
+## Just landed: "My best lap" is the best ever (waiting for Antti's check on the iPad, signed in)
+
+Branch `cursor/best-lap`, 2 January 2027. Details are in the roadmap under "My best lap".
+
+- It was only the best since the page was opened. Now it is the rider's fastest lap ever on the course, from the water or the simulator (Antti), as is "Best" beside the lap time.
+- Theirs are laps under the signed-in name, and under the name this browser saves guest laps with: most of Antti's own are "Antti Koskinen" from before signing in. `ownLaps` in `lapRules.js`, `bestLap` in `highscores.js`.
+- It is looked up again for each course and never stored, since it can be a real lap.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

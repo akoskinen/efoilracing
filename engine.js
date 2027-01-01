@@ -4413,16 +4413,56 @@ function setShowRacingLines(on) {
 }
 
 // The ghost for the next lap. 'latest' follows your newest clean lap on
-// this course, 'best' your fastest this session, and 'pinned' holds one
+// this course, 'best' your fastest ever, and 'pinned' holds one
 // chosen ghost (a leaderboard lap, a loaded file or a racing line) until you
 // pick another. keepCurrentGhost stays the flag the rest of the code reads:
 // it is true exactly when a ghost is pinned.
 let ghostFollow = 'latest';
 let pinnedGhost = null;
+// The fastest lap since the page was opened, per course, saved or not.
 const bestLapGhostMap = new Map();
+// And the fastest ever on the course being ridden (bestLap in highscores.js). One that
+// comes in the middle of a lap or a replay waits for the end of it.
+let bestEver = null;
+let bestEverWaits = null;
+let bestEverAsk = 0;
+let bestEverFor = null;
+
+/** Look up the rider's fastest lap on this course. Also when they sign in or out, or delete laps. */
+function findBestEver() {
+  const ask = ++bestEverAsk;
+  const key = bestEverFor = currentTrackKey;
+  bestEverWaits = null;
+  if (bestEver?.trackKey !== key) bestEver = null;
+  highScoreManager.bestLap(key).catch(() => null).then(ghost => {
+    if (ask === bestEverAsk && key === currentTrackKey) bestEverWaits = { ghost };
+  });
+}
+
+/** Called with each frame of the meter. */
+function takeBestEver() {
+  if (bestEverFor !== currentTrackKey) findBestEver();
+  if (!bestEverWaits || lapActive || ghostReplay || replayHeldGhost) return;
+  const was = ownLapGhost('best');
+  bestEver = bestEverWaits.ghost;
+  bestEverWaits = null;
+  const best = ownLapGhost('best');
+  if (best !== was && ghostFollow === 'best' && !currentGhost?.trackLineId) {
+    currentGhost = best;
+    if (best) ghostDataMap.set(currentTrackKey, best);
+    else ghostDataMap.delete(currentTrackKey);
+    resetGhostTimeline();
+    clearGhostTrails();
+  }
+  updateGhostStats();
+}
 
 function ownLapGhost(kind) {
-  if (kind === 'best') return bestLapGhostMap.get(currentTrackKey) || null;
+  if (kind === 'best') {
+    const now = bestLapGhostMap.get(currentTrackKey) || null;
+    const ever = bestEver?.trackKey === currentTrackKey ? bestEver : null;
+    return now && !(ever && ever.time < now.time - 0.002) ? now : ever;
+  }
   return lastValidGhost && lastValidGhost.trackKey === currentTrackKey ? lastValidGhost : null;
 }
 
@@ -7115,13 +7155,8 @@ function stepReplayTalk() {
 // --- What R offers ---
 const sameLap = (a, b) => !!a && !!b && (a === b || Math.abs(a.time - b.time) < 0.002);
 
-// Your own lap on this course: from this session, or saved on this device before.
-function ownReplayLap(kind) {
-  const now = ownLapGhost(kind);
-  if (now && kind === 'latest') return now;
-  const saved = highScoreManager.savedGhost(kind);
-  return now && !(saved && saved.time < now.time) ? now : saved;
-}
+// Your own lap on this course, or until that is known, the one saved on this device.
+const ownReplayLap = kind => ownLapGhost(kind) || highScoreManager.savedGhost(kind);
 
 function replayChoices() {
   const last = ownReplayLap('latest');
@@ -7886,7 +7921,7 @@ function completeLap() {
         // Unless a ghost is pinned, the next lap races your latest or your
         // best lap, whichever you chose.
         if (!keepCurrentGhost) {
-            currentGhost = ghostFollow === 'best' ? bestLapGhostMap.get(currentTrackKey) : lastValidGhost;
+            currentGhost = ghostFollow === 'best' ? ownLapGhost('best') : lastValidGhost;
             ghostDataMap.set(currentTrackKey, currentGhost);
             resetGhostTimeline();
         }
@@ -10988,7 +11023,7 @@ function syncReplayUi() {
   }
 }
 
-// Beside the lap time: your best lap on the left, the ghost on the right
+// Beside the lap time: your best lap ever on the left, the ghost on the right
 // (its lap time, or how far you are behind or ahead during a lap).
 function updateMeterSides() {
   tourSkipBtn.hidden = !courseTour || atlas.open;
@@ -10998,6 +11033,7 @@ function updateMeterSides() {
   const laps = lapsMap.get(currentTrackKey) || [];
   let best = Infinity;
   for (const lap of laps) if (!lap.missed && lap.finalTime > 0 && lap.finalTime < best) best = lap.finalTime;
+  if (bestEver?.trackKey === currentTrackKey) best = Math.min(best, bestEver.time);
   if (bestEl) {
     const show = Number.isFinite(best) && !ghostReplay;
     bestEl.hidden = !show;
@@ -11855,6 +11891,7 @@ function updateRideMeter(speedKmh) {
     }
     updateRideHeightGauge(replay);
     updateLapTimeDisplay();
+    takeBestEver();
     updateMeterSides();
     updateZoomButton();
     updateHudRiding(ghostReplay ? 0 : speedKmh);
@@ -11940,7 +11977,7 @@ export function resumeGame() {
     lastTimestamp = performance.now();  // Prevent time jump
 }
 
-const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay, signIn: signInForLap,
+const highScoreManager = new HighScoreManager({ mySetup: () => boardState.setup, trySetup, startReplay, signIn: signInForLap, onDeleted: findBestEver,
   replayBlocked: () => (lapActive ? 'Finish the lap first.' : atlas.open || camFlight ? 'Fly back to the course first.' : '')
 });
 
@@ -11989,6 +12026,7 @@ const signIn = createSignIn({
   },
   onSigned(rider) {
     showSigned(rider);
+    findBestEver();
     if (!rider || !onceSigned) return;
     onceSigned(sendWaiting());
     signIn.set(false);
