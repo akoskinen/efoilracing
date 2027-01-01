@@ -500,6 +500,22 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: the lens gets wet from the top (1 January 2027, waiting for Antti's check)
+
+Branch `cursor/lens-emerge`. Antti saw on the iPad that no water ran off the lens until the waterline had come down to the middle of the picture. The top of a lens is out first, so it gets its water first.
+
+**By place, not at one moment.** `createWetLens` in `wetLens.js` no longer starts at the moment the eye passes the surface. It is told each frame where the waterline lies in the picture and which way down is (`lensLineNow` in `engine.js`), and keeps 40 rows along that line, each with how long it has been out or under. A sheet hangs between the waterline and its own upper edge (`front`), which falls after the line. Drops are left where that edge goes by, and the sea takes back what it rises over. It hangs square to the waterline, so with a leaning camera it runs the right way down. A slow rise shows a low sheet that follows the line, a fast one covers the lens.
+
+**Going in** works the same way: foam and bubbles start at the bottom, from the first centimetre, and more of them the faster it goes.
+
+**What does not wet.** Each row has its own quarter second: a part that only dips in takes no new water. Moving the camera while a replay is paused brings none either, since it would hang there until the play goes on.
+
+**One waterline.** The running water bent the picture across the waterline, so that line was seen a second time above itself. It never looks past the line now (`through` in `SHEET_FRAG`).
+
+**Two leftovers from the day before.** In swell, with the eye just under the surface, water nearer than the lens hung over the line as a grey slab: the fan leaves it out now (`v_ahead` in `chaseGround.js`). And the long V wake was cut off 25 cm from the eye, which left a faint straight edge just over the line (`chaseTrail.js`).
+
+Measured on an M4 Max at 2360 by 1640 with six riders and the camera going up and down through the surface all the time: 6.3 ms a frame with water on the lens, 6.0 before. Not measured on an iPad or in Safari.
+
 ## Milestone: the wing through the surface, and a living waterline (1 January 2027, waiting for Antti's check)
 
 Branch `cursor/wing-breach`. Antti saw on the iPad that the spray of a wing that comes out of a turn started beside the wing, that the edge between air and water on the lens was dead straight, and that such a wing should drag a lot of air down with it, far more than it draws flying under water.

@@ -1304,9 +1304,11 @@ function stepWetLens() {
   const same = view === wetLensView;
   wetLensView = view;
   const ms = ghostReplay && ghostReplaySample ? (ghostReplaySample.speedKmh || 0) / 3.6 : rideKmh() / 3.6;
+  const line = same && !photo && dive.depth != null ? dive.eye ? lensLineNow() : 'out' : null;
   return wetLens.step(dt, {
     at: [cam.eyeX / ppm, cam.eyeY / ppm, cam.eyeZ / ppm],
-    depth: same && !photo && dive.depth != null ? dive.depth : null,
+    line: line === 'out' ? Infinity : line && -line.off / canvas.height,
+    down: line?.off != null ? [-line.mx, -line.my] : wetLens.down,
     ms, aspect: canvas.width / canvas.height, calm: lapActive
   });
 }
@@ -1315,13 +1317,16 @@ function stepWetLens() {
 function drawWetLens() {
   if (!stepWetLens() || !warmWetLens()) return;
   const layers = pictureLayers();
-  const paint = () => wetLensGpu.draw(ctx, wetLens, (c, w, h) => {
-    for (const layer of layers) if (layer.width && layer.height) c.drawImage(layer, 0, 0, w, h);
-  });
+  const split = lensSplit();
+  const slack = split ? lensSlack() / canvas.height : null;
   // Water runs off the part that is out, and foam goes by the part that is in.
-  const side = wetLens.mode === 'out' ? 'dry' : 'wet';
-  if (!lensSplit()) paint();
-  else eachLensSide(() => { if (lensSide === side) paint(); });
+  eachLensSide(() => {
+    const dry = !underWater();
+    if (dry ? !wetLens.wet : !wetLens.airy) return;
+    wetLensGpu.draw(ctx, wetLens, dry, (c, w, h) => {
+      for (const layer of layers) if (layer.width && layer.height) c.drawImage(layer, 0, 0, w, h);
+    }, slack);
+  });
 }
 
 function warmWetLens() {
@@ -8916,9 +8921,9 @@ function drawBuoysFromBelow() {
 // The waterline on the screen: `over` is above 0 on its dry side, `mx, my` the way
 // there, `x, y` the middle of it, and `px` the pixels of a metre at the lens. The same
 // line as dryLens in underwater.js.
-function lensLineNow() {
+function lensLineNow(eye = dive.eye) {
   const cam = viewCamera();
-  const [nx, ny, nz] = dive.eye.n;
+  const [nx, ny, nz] = eye.n;
   const f = [cam.fx * cam.sp, cam.fy * cam.sp, -cam.cp];
   const ahead = nx * f[0] + ny * f[1] + nz * f[2];
   const r = nx * cam.r3[0] + ny * cam.r3[1] + nz * cam.r3[2];
@@ -8928,8 +8933,8 @@ function lensLineNow() {
   const my = -u / steep;
   const px = cam.f / LENS_AHEAD_M;
   // How far up the screen from its middle the line is, in pixels.
-  const off = (dive.eye.depth - ahead * LENS_AHEAD_M) / steep * px;
-  return { mx, my, px, steep, x: cam.cx + mx * off, y: cam.cy + my * off, over: (x, y) => (x - cam.cx) * mx + (y - cam.cy) * my - off };
+  const off = (eye.depth - ahead * LENS_AHEAD_M) / steep * px;
+  return { mx, my, px, steep, off, x: cam.cx + mx * off, y: cam.cy + my * off, over: (x, y) => (x - cam.cx) * mx + (y - cam.cy) * my - off };
 }
 
 // Points along it, from one side of the picture to the other. The ripples go
@@ -8969,6 +8974,9 @@ function drawLensRim() {
   ctx.restore();
 }
 
+/** How far the ripples take the waterline from straight at most, in pixels. */
+const lensSlack = (line = lensLineNow()) => (dive.eye.line || []).reduce((a, w) => a + w[0], 0) / line.steep * line.px;
+
 // The part of the lens that is out of the water, or in it, as corners on the
 // screen: the curve, closed round that side of the picture. Empty when there is none.
 function lensOutline(dry) {
@@ -8976,7 +8984,7 @@ function lensOutline(dry) {
   const W = canvas.width;
   const H = canvas.height;
   const box = [[0, 0], [W, 0], [W, H], [0, H]];
-  const slack = (dive.eye.line || []).reduce((a, w) => a + w[0], 0) / line.steep * line.px;
+  const slack = lensSlack(line);
   const sign = dry ? 1 : -1;
   const at = box.map(p => line.over(p[0], p[1]) * sign);
   if (Math.min(...at) > slack) return box;
