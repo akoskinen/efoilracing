@@ -71,6 +71,7 @@ import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, sh
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
 import { createBubbles, mastAir, tipAir, TRAIL_S } from './bubbles.js';
 import { stepWaterClock, waterTime } from './waterClock.js';
+import { drawMark, marksOf } from './lapMarks.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
@@ -7502,8 +7503,12 @@ function ghostNameText(ghost) {
 const TAG_H = 22;
 const PHOTO_TAG = 1.7;
 const TAG_FONT = '600 13px sans-serif';
+// The leaderboard's badges stand before the name (lapMarks.js).
+const TAG_MARK = 14;
+const TAG_MARK_STEP = TAG_MARK + 4;
+const tagMarksW = marks => marks.length ? marks.length * TAG_MARK_STEP + 1 : 0;
 
-function drawNameTag(name, x, y, w, color) {
+function drawNameTag({ name, x, y, w, marks }, color) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (photo) {
@@ -7522,28 +7527,29 @@ function drawNameTag(name, x, y, w, color) {
   ctx.fill();
   ctx.fillStyle = color;
   ctx.fillRect(x, y, 3, TAG_H);
+  marks.forEach((mark, i) => drawMark(ctx, mark, x + 10 + i * TAG_MARK_STEP, y + (TAG_H - TAG_MARK) / 2, TAG_MARK));
   ctx.fillStyle = '#fff';
-  ctx.fillText(name, x + 10, y + TAG_H / 2);
+  ctx.fillText(name, x + 10 + tagMarksW(marks), y + TAG_H / 2);
   ctx.restore();
 }
 
 // Where a name goes over a board, clear of its deck, or null with the board
 // behind the eye.
-function nameTagAt(name, world) {
+function nameTagAt(name, world, marks) {
   const deckM = RIDE_NOMINAL_M * (world.liftM || 0) / BOARD_LIFT_M;
   const screen = name ? projectHeight(viewCamera(), world.x, world.y, (deckM + 0.75) * pixelsPerMeter()) : null;
   if (!screen) return null;
   ctx.save();
   ctx.font = TAG_FONT;
-  const w = Math.ceil(ctx.measureText(name).width) + 18;
+  const w = Math.ceil(ctx.measureText(name).width) + 18 + tagMarksW(marks);
   ctx.restore();
-  return { name, x: Math.round(screen.x - w / 2), y: Math.round(screen.y - TAG_H - 8), w };
+  return { name, marks, x: Math.round(screen.x - w / 2), y: Math.round(screen.y - TAG_H - 8), w };
 }
 
 function drawGhostRiderLabel(world) {
   if (!boardState.showLabel || !currentGhost) return;
-  const tag = nameTagAt(ghostNameText(currentGhost), world);
-  if (tag) drawNameTag(tag.name, tag.x, tag.y, tag.w, ghostReplay ? '#7fd4ff' : '#ff88ff');
+  const tag = nameTagAt(ghostNameText(currentGhost), world, marksOf(currentGhost));
+  if (tag) drawNameTag(tag, ghostReplay ? '#7fd4ff' : '#ff88ff');
 }
 
 function startLap(){
@@ -9769,14 +9775,14 @@ function drawCast() {
   if (!(boardState.showLabel || photo) || wet) return;
   const tags = [];
   for (const m of seen) {
-    const tag = nameTagAt(m.tag, m.world);
+    const tag = nameTagAt(m.tag, m.world, marksOf(m.ghost));
     if (tag && tag.x < canvas.width && tag.x + tag.w > 0) tags.push({ ...tag, alpha: m.world.alpha, on: m === cast.on });
   }
   const base = ctx.globalAlpha;
   // Only the nearest few, or a full field stacks up to the sky.
   for (const t of stackTags(tags.slice(-CAST_TAGS), (TAG_H + 2) * (photo ? PHOTO_TAG : 1))) {
     ctx.globalAlpha = base * t.alpha;
-    drawNameTag(t.name, t.x, t.y, t.w, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
+    drawNameTag(t, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
   }
   ctx.globalAlpha = base;
 }

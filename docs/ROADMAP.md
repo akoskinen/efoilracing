@@ -277,6 +277,12 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 
+## The wave badge: laps from the water
+
+Branch `cursor/water-check`, 1 January 2027. Antti replayed a real lap against a simulator lap and couldn't tell from the name tags which was which. The green check stays the mark of a signed-in rider, for both kinds of lap. A lap ridden on the water also has a blue badge with waves (Antti's pick from three).
+
+`lapMarks.js` has both shapes and says who gets which. The leaderboard shows them as SVG, `drawNameTag` draws them on the name tags in a replay, on the race ghost and in the shared picture. Where the rider's column is narrow the words give way to the icons, so the name isn't cut. The time's column still says "On water".
+
 ## A paused replay stops the water
 
 Branch `cursor/underwater-pause`, 1 January 2027. Antti paused a replay under water, and the trails behind the wing tips and the propeller went on ageing until they fell apart. The spray had stopped with the replay, but all of the water went by the computer's clock.
