@@ -412,5 +412,5 @@ export function createBubbles(share = 1) {
     return false;
   }
 
-  return { step, fill, veils, dive, clear, seenFrom, get share() { return share; }, set share(v) { share = v; } };
+  return { step, fill, veils, dive, clear, seenFrom, get empty() { return !held; }, get share() { return share; }, set share(v) { share = v; } };
 }

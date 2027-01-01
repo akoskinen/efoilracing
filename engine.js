@@ -69,7 +69,8 @@ import { SOUND_MS, SURF_LIMITS, placeSurf, surfAt, surfCeiling, surfFrame, surfH
 import { LENS_AHEAD_M, LENS_M, waterFog } from './underwater.js';
 import { buoyStops, createBuoyCamera, glide, padlockPose, rivalOf, shotAfter, shotList, stopAt } from './replayShots.js';
 import { castWatched, COUNT_S, countText, makeCast, mateAfter, pastFinish, runInM, stackTags } from './replayCast.js';
-import { createBubbles, mastAir, tipAir } from './bubbles.js';
+import { createBubbles, mastAir, tipAir, TRAIL_S } from './bubbles.js';
+import { stepWaterClock, waterTime } from './waterClock.js';
 import { createPropeller, propAir, PROP } from './propeller.js';
 import { drawChaseShore, elevationActive, hideChaseShoreLayer, landField, landFieldReady, landHeightAt, realityMeshActive, requestChaseShore, townActive } from "./chaseShore.js";
 import { checkLap } from './lapCheck.js';
@@ -807,7 +808,7 @@ function chaseAirFor(cam, dim) {
     dim,
     thin: hazeThin(eyeM),
     eyeM: [wrap(cam.eyeX / ppm), wrap(cam.eyeY / ppm), eyeM],
-    time: performance.now() / 1000
+    time: waterTime()
   };
 }
 
@@ -931,7 +932,7 @@ function drawChaseGround(dim) {
   groundRenderer.draw(cam, quads, clear, air, wave, air ? venueWater() : null, sprayRings(), foilWakes(),
     air && sea.swell ? sea : null, air && dive.eye ? { ...dive.eye, buoys: buoysRoundEye() } : null);
   const probe = groundRenderer.waveProbe ? groundRenderer.waveProbe() : null;
-  if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, performance.now() / 1000, wave.heading);
+  if (wave && isChaseZoom()) setReflectionRipple(wave.centerX, wave.centerY, wave.ppm, waterTime(), wave.heading);
   else setReflectionRipple();
   setReflectionWaves(probe);
   if (perf && probe) perf.refl = (perf.refl || 0) + 1;
@@ -1047,7 +1048,7 @@ const SEA_LIFT_LATE_M = 1.6;
 const SEA_EYE_CLEAR_M = 0.8;
 
 function stepSea(dt) {
-  sea.time = rideNowMs() / 1000;
+  sea.time = waterTime();
   // No swell where there is no coast to work it out from.
   let venue = geoCanvasTransform ? venueWater() : null;
   const asked = venue ? askedSwell(swellPlace(venue.scape)) : 0;
@@ -1209,8 +1210,9 @@ function stepDive(dt) {
     dive.wet = !dive.wet;
     dive.sideS = dive.askS = 0;
   }
-  if (dive.wet && !dive.sideS && dive.dryS > 1) {
-    eyeBubbles().dive(rideNowMs() / 1000, x, y, z);
+  // With time standing still its splash would hang before the eye.
+  if (dive.wet && !dive.sideS && dive.dryS > 1 && !timeStandsStill()) {
+    eyeBubbles().dive(waterTime(), x, y, z);
   }
   dive.dryS = dive.wet ? 0 : (dive.dryS || 0) + dt;
   let out = 0;
@@ -1240,7 +1242,7 @@ function boardUnder(air, x, y) {
   const tint = lastScape?.tint;
   const ppm = pixelsPerMeter();
   const at = [x / ppm, y / ppm, seaHeight(x, y)];
-  const now = rideNowMs() / 1000;
+  const now = waterTime();
   return {
     trail: !!air && trailInView(air),
     fog: [waterFog(tint, -1), waterFog(tint, 1)],
@@ -1322,7 +1324,7 @@ function stepBubbles(air, r) {
   const far = Math.max(0, Math.min(MAST_REAL_M, under(wing) / rise));
   const cut = wing.map((v, i) => v + up[i] * far);
   const tips = d => tipAir(r.ms, d) * Math.min(1, s.deckM / 0.2);
-  air.step(rideNowMs() / 1000,
+  air.step(r.atS ?? waterTime(),
     [point(tip(-1), tips), point(tip(1), tips), point(cut, () => mastAir(r.ms, s.rollRad * 180 / Math.PI))],
     r.flowMs, spin);
 }
@@ -1411,7 +1413,7 @@ function waveRideSea() {
   const s = { ppm: pixelsPerMeter(), heightAt: seaLevelAt, swellAt: swellOnlyAt };
   if (sea.surf && sea.up > 0) {
     // Where the waves are now, not a frame ago: this wall moves fast.
-    sea.time = rideNowMs() / 1000;
+    sea.time = waterTime();
     sea.surf.time = sea.time;
     sea.surf.waves = surfWaves(sea.surf.place, sea.time);
     s.place = sea.surf.place;
@@ -3874,6 +3876,9 @@ function ghostTimeFromPointer(e, trackEl) {
 function isGhostPreviewPlaying() {
   return !lapActive && !!ghostPreviewStart && ghostPlaying && !ghostScrubbing;
 }
+
+/** A paused replay stops time: the spray, the water and all that is in it. */
+const timeStandsStill = () => ghostReplay && !lapActive && !isGhostPreviewPlaying();
 
 function setGhostPreviewPlaying(on) {
   if (!currentGhost?.frames?.length || lapActive) return;
@@ -9222,11 +9227,26 @@ function fillPausedSpray(cloud, worldAt, tip) {
 }
 
 /** The trail of a recorded board. `w.pitchRad` is there for one of several, `w.pitchDeg` if the lap has it. */
-function recordedBubbles(air, w, stance, setup, prop) {
+function recordedBubbles(air, w, stance, setup, prop, atS) {
   stepBubbles(air, {
-    x: w.x, y: w.y, heading: w.heading, ms: (w.speedKmh || 0) / 3.6, stance,
+    atS, x: w.x, y: w.y, heading: w.heading, ms: (w.speedKmh || 0) / 3.6, stance,
     pitchRad: w.pitchRad ?? (w.pitchDeg || 0) * Math.PI / 180, prop, setup
   });
+}
+
+// The same for the trail under water, once the eye is there to see it.
+const BUBBLE_FILL_S = 1 / 30;
+function fillPausedBubbles(air, worldAt, setup, prop, tip) {
+  if (!dive.eye || !air.empty || ghostScrubbing) return;
+  const t = ghostPlaybackTimeSec();
+  const top = activeRider.maxSpeed * speedConversion;
+  // No lap has anything before its countdown.
+  for (let i = Math.floor(Math.min(TRAIL_S, t + COUNT_S) / BUBBLE_FILL_S); i >= 0; i--) {
+    const w = worldAt(t - i * BUBBLE_FILL_S);
+    if (!w) continue;
+    prop.follow(BUBBLE_FILL_S, w.speedKmh || 0, top);
+    recordedBubbles(air, w, foilStance(w.liftM, w.roll, w.rideM, tip), setup, prop, waterTime() - i * BUBBLE_FILL_S);
+  }
 }
 
 // The replay board throws the same sheet. A pause passes dt 0, so the
@@ -9244,7 +9264,11 @@ function stepReplaySpray(dt) {
       recordedBubbles(bubbles, replay, stance, ghostSetup(), prop);
     }
   }
-  else if (!cast) fillPausedSpray(spray, t => ghostWorldAt(t, currentGhost), ghostTip());
+  else if (!cast) {
+    const at = t => ghostWorldAt(t, currentGhost);
+    fillPausedSpray(spray, at, ghostTip());
+    fillPausedBubbles(bubbles, at, ghostSetup(), prop, ghostTip());
+  }
   if (!cast) wetRecorded(dt, replay, stance, { trail: riderTrail, splash: riderSplash, throwSpray: stepSpray });
 }
 
@@ -9272,6 +9296,7 @@ function stepCastWater(dt) {
     const stance = foilStance(w.liftM, w.roll, w.rideM, tip);
     if (!(dt > 0) && seen.includes(m)) fillPausedSpray(m.cloud, t => mateWorld(m, t), tip);
     if (dt > 0) recordedBubbles(m.bubbles, w, stance, m.ghost.setup || STANDARD_SETUP, m.prop);
+    else fillPausedBubbles(m.bubbles, t => mateWorld(m, t), m.ghost.setup || STANDARD_SETUP, m.prop, tip);
     wetRecorded(dt, w, stance, {
       trail: m.trail, splash: m.splash, throwSpray: m.cloud && ((d, src) => stepCloud(m.cloud, d, src))
     });
@@ -10252,6 +10277,7 @@ function gameLoop(timestamp) {
     if (ghostReplay && !lapActive && ghostPreviewStart) ghostPreviewStart += (dt - 0.1) * 1000;
     dt = 0.1;
   }
+  stepWaterClock(dt, timeStandsStill());
   // Carry the same capped frame clock through the handoff to the board.
   // A slow frame or background tab mustn't skip a stretch of the intro.
   const flight = atlas.anim?.flight ?? camFlight;
