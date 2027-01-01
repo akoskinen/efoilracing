@@ -209,6 +209,12 @@ export function createBubbles(share = 1) {
     return false;
   }
 
+  // Where the eye is and looks, while `fill` runs, or null. The eddies carry no
+  // air further than this, so what is that far behind the eye can't be seen.
+  let eye = null;
+  const BEHIND_M = 3.5;
+  const hidden = (x, y) => eye !== null && (x - eye.x) * eye.fx + (y - eye.y) * eye.fy < -BEHIND_M;
+
   const q = new Float64Array(PROP_N);
   function fillProp(out, now, o, n) {
     for (let j = 0; j < SPIRAL + WASH; j++) {
@@ -223,7 +229,7 @@ export function createBubbles(share = 1) {
       if (!seek(now - age)) continue;
       const a = span.i * PROP_N;
       const b = span.j * PROP_N;
-      if (!(turns[a + 3] > 0.02)) continue;
+      if (!(turns[a + 3] > 0.02) || hidden(turns[a], turns[a + 1])) continue;
       for (let c = 0; c < PROP_N; c++) q[c] = turns[a + c] + (turns[b + c] - turns[a + c]) * span.f;
       const force = q[3];
       const id = key + turn * 13.9;
@@ -266,9 +272,12 @@ export function createBubbles(share = 1) {
    * Fill `out` { pos, size, alpha } (three, one, one numbers a bubble) with the
    * bubbles at `now`, relative to the point `o` in metres, and give their
    * number. None rises further than the surface was over it when it was born.
+   * `from` { x, y, fx, fy } is the eye in metres and the way it looks, level: what
+   * is well behind it is left out.
    */
-  function fill(out, now, o) {
+  function fill(out, now, o, from = null) {
     let n = 0;
+    eye = from;
     if (held > 1) {
       // A frame is drawn a moment after the ride moved.
       if (now > at[head] && now - at[head] < 0.1) now = at[head];
@@ -280,7 +289,7 @@ export function createBubbles(share = 1) {
           const born = (turn - noise(j * 3.1 + k)) * life;
           const age = now - born;
           const p = whereAt(k, born, now);
-          if (!p || p[3] < 0.02) continue;
+          if (!p || p[3] < 0.02 || hidden(p[0], p[1])) continue;
           const id = j * 7.3 + turn * 13.9 + k * 101;
           const r = (s.wide + s.open * age ** 0.8) * p[3] * Math.sqrt(noise(id));
           const a = noise(id + 1) * 6.2832;

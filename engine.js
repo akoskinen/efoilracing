@@ -1244,10 +1244,13 @@ function boardUnder(air, x, y) {
   const ppm = pixelsPerMeter();
   const at = [x / ppm, y / ppm, seaHeight(x, y)];
   const now = waterTime();
+  const cam = viewCamera();
+  // Looking steeply up or down, some of what is behind it is in the picture.
+  const eye = cam.sp > 0.87 ? { x: cam.eyeX / ppm, y: cam.eyeY / ppm, fx: cam.fx, fy: cam.fy } : null;
   return {
     trail: !!air && trailInView(air),
     fog: [waterFog(tint, -1), waterFog(tint, 1)],
-    bubbles: air ? out => air.fill(out, now, at) : null,
+    bubbles: air ? out => air.fill(out, now, at, eye) : null,
     veils: air ? out => air.veils(out, now, at) : null
   };
 }

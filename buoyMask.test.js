@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { outline } from './chaseBuoys3d.js';
-import { buoysBefore } from './chaseBoard3d.js';
+import { buoysBefore, shareLayers } from './chaseBoard3d.js';
 import { makeCamera, projectHeight, depthAt } from './chaseCam.js';
 
 test('the outline goes round the outermost points', () => {
@@ -22,4 +22,16 @@ test('only a buoy before the board, and over it on the screen, can hide it', () 
   assert.equal(at(60, 0), 0, 'behind it');
   assert.equal(at(0, 60), 0, 'off to the side');
   assert.equal(at(-400, 0), 0, 'behind the eye');
+});
+
+const job = (name, under, alpha = 1) => ({ name, pose: { under, alpha } });
+const layers = jobs => shareLayers(jobs).map(j => [j.name, ...(j.over || []).map(o => o.name)].join('+'));
+
+test('under water all boards share one picture, in the order they are painted', () => {
+  assert.deepEqual(layers([job('far', {}), job('mid', {}), job('near', {})]), ['far+mid+near']);
+});
+
+test('a fading board keeps its own picture, and so does every board above water', () => {
+  assert.deepEqual(layers([job('a', {}), job('fading', {}, 0.5), job('b', {}), job('c', {})]), ['a', 'fading', 'b+c']);
+  assert.deepEqual(layers([job('a', null), job('b', null)]), ['a', 'b']);
 });

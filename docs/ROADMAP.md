@@ -500,6 +500,17 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Steady speed close to the trails (1 January 2027, waiting for Antti's check on the iPad)
+
+Branch `cursor/bubble-speed`. Antti saw the frame rate drop under water as the camera passed the trails and the propeller's wash.
+
+- **One picture for all boards.** Under water a board's picture is the whole screen, for its trail may be anywhere. Each board had its own, drawn and copied, so another rider's trail coming into view cost a whole screen more. `shareLayers` paints them over each other into one. A board that is fading keeps its own. Compared at four moments with three boards, no colour differs by more than 6 of 255.
+- **The milky bands.** With the eye in a trail they cover the screen up to four times over, much of it too close to be seen. What can't be seen is given up at once now, and the noise comes from a small picture: a full screen of it costs 0.036 ms instead of 0.065 on an M4 Max.
+- **The bubbles.** Those more than 3.5 m behind the eye are not worked out (`fill`'s `from`), and ones too faint to see are not painted.
+- **The buoys' picture** changed size 15 times in under four seconds as buoys went by, which is slow on its own. Now twice.
+
+Measured on the Mac with six times the pixels, for all boards together: 1.15 ms instead of 1.38 from the usual view, 1.56 instead of 1.80 in the propeller's wash, 1.95 instead of 2.59 in old wash. That Mac never dropped a frame for it, so how much an iPad gains is not known yet.
+
 ## Milestone: under water (25 December 2026, waiting for Antti's check)
 
 Antti's brief: white water hit the board like something hard, a tiny ripple jolted it, and the camera fought to stay above the water in the tube. He sent photos of foils from below as the target.
