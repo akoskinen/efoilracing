@@ -19,6 +19,8 @@ import { takePicture } from './backdrop.js';
 import { keyIsForField } from './keyFocus.js';
 import { guestId, leaderRows, ownLaps } from './lapRules.js';
 import { markSvg, marksOf } from './lapMarks.js';
+import { createPadFocus, heldSteps } from './padFocus.js';
+import { padHints } from './padIcons.js';
 
 function formatLap(sec) {
   const t = Math.max(0, Number(sec) || 0);
@@ -118,7 +120,7 @@ function padConnected() {
 
 // The buttons a dialog reads, on any connected pad.
 function padFaceButtons() {
-  const out = { cross: false, circle: false, square: false, up: false, down: false };
+  const out = { cross: false, circle: false, square: false, l1: false, r1: false, options: false, up: false, down: false, left: false, right: false };
   const list = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const pad of list) {
     if (!pad || !pad.connected) continue;
@@ -126,8 +128,13 @@ function padFaceButtons() {
     out.cross = out.cross || on(0);
     out.circle = out.circle || on(1);
     out.square = out.square || on(2);
+    out.l1 = out.l1 || on(4);
+    out.r1 = out.r1 || on(5);
+    out.options = out.options || on(9);
     out.up = out.up || on(12);
     out.down = out.down || on(13);
+    out.left = out.left || on(14);
+    out.right = out.right || on(15);
   }
   return out;
 }
@@ -385,11 +392,16 @@ export class HighScoreManager {
         color: rgba(255,255,255,0.5);
       }
       .highscore-input .lb-pad-hint {
+        display: flex;
+        justify-content: center;
+        gap: 18px;
         margin: 12px 0 0;
         font-size: 12px;
         color: rgba(255,255,255,0.55);
       }
       .highscore-input .lb-pad-hint[hidden] { display: none; }
+      :is(.lb-pad-hint, .lb-pick-keys) span { display: inline-flex; align-items: center; }
+      .lb-pick-keys span { margin-right: 16px; }
       .highscore-input .lb-actions { display: flex; gap: 8px; justify-content: center; }
       .highscore-input button {
         min-height: 44px;
@@ -718,6 +730,15 @@ export class HighScoreManager {
         font-size: 14px;
         cursor: pointer;
       }
+      .lb-race.pad-at { padding-inline: 8px; white-space: nowrap; }
+      .pad-connected .lb-close { padding-inline: 14px; white-space: nowrap; }
+      @media (max-width: 720px) {
+        .pad-connected .lb-race.pad-at { padding-inline: 16px; outline-offset: -2px; }
+        .pad-connected .lb-race.pad-at::before { display: none; }
+        .pad-connected .lb-pickbar { flex-wrap: wrap; }
+        .lb .lb-pickbar .lb-pick-keys:has(span) { display: block; order: 1; flex-basis: 100%; }
+      }
+      .pad-connected .lb-period .lb-seg::before { align-self: center; margin: 0 -6px 0 0; font-size: 15px; }
       .lb-race:hover { background: rgba(255,255,255,0.18); }
       .lb-empty {
         position: sticky;
@@ -781,7 +802,7 @@ export class HighScoreManager {
         background: none;
         cursor: pointer;
       }
-      .lb-pick-keys { font-size: 13px; color: rgba(255,255,255,0.5); }
+      .lb-pick-keys { font-size: 13px; color: rgba(255,255,255,0.7); }
       .lb-row { scroll-margin: 56px 0 12px; }
       .lb.picking .lb-row.lb-row.at { box-shadow: inset 0 0 0 2px #7fd4ff; }
       .lb.picking .lb-row.lb-row.at .lb-lead { box-shadow: inset 2px 0 0 #7fd4ff, inset 0 2px 0 #7fd4ff, inset 0 -2px 0 #7fd4ff; }
@@ -856,9 +877,10 @@ export class HighScoreManager {
           <button type="button" id="save-btn" onclick="window._tempSaveScore()">Save</button>
           <button type="button" id="cancel-btn" onclick="window._tempHideOverlay()">Cancel</button>
         </div>
-        <p class="lb-pad-hint" hidden>✕ Save · ○ Cancel</p>
+        <p class="lb-pad-hint" hidden></p>
       </div>
     `;
+    form.querySelector('.lb-pad-hint').append(...padHints([['cross', 'Save'], ['circle', 'Cancel']]));
     return form;
   }
 
@@ -1135,7 +1157,10 @@ export class HighScoreManager {
     this.cursor = null;
     this.keysUsed = padConnected() || !matchMedia('(pointer: coarse)').matches;
     if (this.picking) this.watchPadForPicking();
-    else if (this.padPicking) this.stopPadWatch();
+    else if (this.padPicking) {
+      this.stopPadWatch();
+      if (this.boardIsOpen()) this.watchPadForBoard();
+    }
     if (this.boardIsOpen()) this.render();
   }
 
@@ -1178,6 +1203,39 @@ export class HighScoreManager {
     } else return false;
     e.preventDefault();
     return true;
+  }
+
+  // The D-pad goes from button to button, cross presses, square goes on to picking
+  // laps, L1 and R1 step through the periods. Circle and Options close.
+  watchPadForBoard() {
+    this.stopPadWatch();
+    const focus = this.padFocus ||= createPadFocus();
+    const step = heldSteps();
+    let held = padFaceButtons();
+    const tick = () => {
+      if (!this.boardIsOpen()) { this.padWatch = 0; return; }
+      this.padWatch = requestAnimationFrame(tick);
+      const now = padFaceButtons();
+      const rose = name => now[name] && !held[name];
+      const dir = step(now, performance.now());
+      const press = ['circle', 'options', 'cross', 'square', 'l1', 'r1'].find(rose);
+      held = now;
+      if (!padConnected()) return focus.clear();
+      if (focus.at) focus.keep(this.board);
+      const first = this.board.querySelector('.lb-race');
+      if (!focus.at && first) focus.set(first);
+      if (press === 'circle' || press === 'options') this.hideOverlay();
+      else if (press === 'cross') focus.press(this.board);
+      else if (press === 'square') {
+        const replay = this.board.querySelector('.lb-replay');
+        if (!replay.hidden) replay.click();
+      } else if (press) {
+        const all = [...this.board.querySelectorAll('.lb-period .lb-choice:not([hidden])')];
+        const at = all.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+        all[at + (press === 'l1' ? -1 : 1)]?.click();
+      } else if (dir) focus.step(this.board, dir, first);
+    };
+    this.padWatch = requestAnimationFrame(tick);
   }
 
   // D-pad moves, square picks, cross starts, circle leaves. A held D-pad runs on.
@@ -1653,6 +1711,7 @@ export class HighScoreManager {
 
   stopPadWatch() {
     this.padPicking = false;
+    this.padFocus?.clear();
     if (this.padWatch) cancelAnimationFrame(this.padWatch);
     this.padWatch = 0;
   }
@@ -1682,6 +1741,7 @@ export class HighScoreManager {
     const editBar = this.board.querySelector('.lb-edit');
     if (editBar) editBar.hidden = true;
     this.setPicking(pick);
+    if (!this.picking) this.watchPadForBoard();
     this.localLaps = this.layoutLocalLaps();
     this.remoteLaps = [];
     this.cloudLoaded = false;
@@ -1706,6 +1766,8 @@ export class HighScoreManager {
         ? `Same layout at ${this.courseKeys.map(placeOf).filter(Boolean).join(', ')}`
         : '';
     }
+    const close = this.board.querySelector('.lb-close');
+    if (padConnected() && close.textContent === 'Esc') close.textContent = 'Close';
     this.render();
     // It shows with the next frame, whose picture it stands in front of. Where no
     // frame comes, as in a paused game, it shows without one.
@@ -2026,8 +2088,9 @@ export class HighScoreManager {
     get('.lb-replay').hidden = this.picking || this.editing || !laps.some(lap => lap.hasGhost);
     const n = this.picked.size;
     get('.lb-pick-count').textContent = this.pickLoading || (n ? `${n} picked` : 'Pick the laps to replay together');
-    get('.lb-pick-keys').textContent = padConnected() ? '\u25a1 pick \u00b7 \u2715 replay \u00b7 \u25cb cancel'
-      : this.keysUsed ? '\u2191\u2193 move \u00b7 Space pick \u00b7 Return replay' : '';
+    get('.lb-pick-keys').replaceChildren(...(padConnected()
+      ? padHints([['upDown', 'Move'], ['square', 'Pick'], ['cross', 'Replay'], ['circle', 'Cancel']])
+      : [this.keysUsed ? '\u2191\u2193 move \u00b7 Space pick \u00b7 Return replay' : '']));
     const go = get('.lb-pick-go');
     go.textContent = n > 1 ? `Replay ${n} laps` : 'Replay';
     go.disabled = !n || !!this.pickLoading;

@@ -35,7 +35,7 @@ function format(spec, v) {
 
 /**
  * `get()` returns the current settings, `set(partial)` applies and saves.
- * Returns `{ setVisible(on), toggle() }`.
+ * Returns `{ setVisible(on), toggle(), lines(), ... }`.
  */
 export function mountCameraPanel({ button, row, panel, get, set, defaults, firstPerson, limits, onOpen }) {
   const specs = sliderSpec(limits);
@@ -76,7 +76,7 @@ export function mountCameraPanel({ button, row, panel, get, set, defaults, first
     input.addEventListener('change', () => input.blur());
     wrap.append(head, input);
     panel.appendChild(wrap);
-    fields.push({ key, spec, input, out });
+    fields.push({ key, spec, name: label, input, out });
   };
 
   heading().textContent = 'Speed thresholds';
@@ -137,6 +137,32 @@ export function mountCameraPanel({ button, row, panel, get, set, defaults, first
       apply();
     },
     close() { open = false; apply(); },
+    /** The same sliders as lines of the controller's menu (padMenu.js). */
+    lines() {
+      const s = get();
+      const line = ({ key, spec, name }) => {
+        const t = toSlider(spec, s[key]);
+        return {
+          label: name, value: format(spec, s[key]), share: t / STEPS,
+          nudge: dir => {
+            // At least one step of what is shown, where the slider is fine.
+            const least = spec.digits === 0 ? 1 : 0.1;
+            const to = toValue(spec, Math.min(STEPS, Math.max(0, t + dir * STEPS / 40)));
+            const v = Math.abs(to - s[key]) < least ? s[key] + dir * least : to;
+            set({ [key]: Math.min(spec.max, Math.max(spec.min, Math.round(v * 10) / 10)) });
+            refresh();
+          }
+        };
+      };
+      const of = keys => fields.filter(f => keys.test(f.key)).map(line);
+      return [
+        { head: 'Speed thresholds' }, ...of(/Kmh$/),
+        { head: `At ${Math.round(s.slowKmh)} km/h and below` }, ...of(/^slow(?!Kmh)/),
+        { head: `At ${Math.round(s.fastKmh)} km/h and above` }, ...of(/^fast(?!Kmh)/),
+        { label: 'First person', run: () => { set(firstPerson); refresh(); } },
+        { label: 'Reset', run: () => { set(defaults); refresh(); } }
+      ];
+    },
     toggle() {
       if (!visible) return;
       open = !open;

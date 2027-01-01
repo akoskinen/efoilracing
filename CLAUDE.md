@@ -563,6 +563,15 @@ Branch `cursor/best-lap`, 2 January 2027. Details are in the roadmap under "My b
 - Theirs are laps under the signed-in name, and under the name this browser saves guest laps with: most of Antti's own are "Antti Koskinen" from before signing in. `ownLaps` in `lapRules.js`, `bestLap` in `highscores.js`.
 - It is looked up again for each course and never stored, since it can be a real lap.
 
+## Just landed: the menu and button icons for the controller (waiting for Antti's check with the pad, in Safari and on the iPad)
+
+Branch `cursor/pad-menu`, on top of `cursor/best-lap`, 2 January 2027. Details are in the roadmap under "Milestone: the whole menu by controller".
+
+- Options (three lines, button 9) opens the whole menu as one list: D-pad moves, cross picks, circle goes back. In a timed lap the ride and its clock wait. Anything new in the menu goes into `mainPage` in `engine.js` as well.
+- With a controller connected, each button's icon stands before what it does, in place of the key's letter. `PAD_HINTS` in `padIcons.js` is the list: change a button in `pollPadButtons` and change it there and in `buttonsPage` too.
+- In any window the D-pad goes from button to button (`padFocus.js`). A new window needs its root in `pollPadButtons`, no list of its own.
+- On the leaderboard: cross presses, square picks laps to replay, L1 and R1 change the period. In a replay, Share (button 8) shares it.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

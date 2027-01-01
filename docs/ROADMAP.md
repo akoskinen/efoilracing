@@ -500,6 +500,18 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: the whole menu by controller (2 January 2027, waiting for Antti's check with the pad)
+
+Branch `cursor/pad-menu`, on top of `cursor/best-lap`. Antti: without hints it is impossible to know what to press, and the menu had no button.
+
+- **The menu** (`padMenu.js`) is one list on the right, opened with Options or the Menu link, which a connected controller brings out on every screen. Its lines are made anew each frame from `mainPage` in `engine.js`, so they say what is true now. Lines open pages: the ghost for the next lap, what to replay, the riders in a replay, the camera's sliders, the swell, and all the controller's buttons. Left and right move a slider. Finger and mouse work in it too.
+- In a timed lap the ride, its clock and its music wait while it is open. Otherwise the ride goes on, so a new camera or swell shows at once. The sticks still ride and look around.
+- On the World Map it has what makes sense there.
+- **The icons** (`padIcons.js`) are masks in the colour of the words, drawn by CSS only under `body.pad-connected`. A key's letter goes only where a button does the same (`padLabel`); M, P, V, S, F and B keep theirs.
+- **Windows:** the D-pad goes to the nearest button that way (`nextBox` in `padFocus.js`), sideways only on its own line. A list written anew keeps the place. Used by the leaderboard, sharing and signing in.
+- On a first visit cross presses Let's GO!. In the sound question circle continues muted; cross tries to turn sound on, but a browser may want a real click or key for that, and for full screen, where it says so.
+- Loading and exporting a ghost file are left out, since a file window can't be used by controller. The track designer has no controller support: a line leads there, but it takes a mouse or a finger to work in it and come back.
+
 ## My best lap (2 January 2027, waiting for Antti's check)
 
 Branch `cursor/best-lap`. Antti raced "My best lap" at 44.41 while the leaderboard had him at 43.49: since 13 December it had meant the best since the page was opened.
