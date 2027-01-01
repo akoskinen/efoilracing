@@ -16,7 +16,7 @@ import { SWELL_GLSL, SWELL_REACH_M, createSwellGpu } from './swell.js';
 import { createReef } from './reef.js';
 import { createSurfGpu, surfAt } from './surf.js';
 import { createShore } from './shoreBreak.js';
-import { LENS_M, createUnderwater } from './underwater.js';
+import { LENS_AHEAD_M, LENS_M, createUnderwater } from './underwater.js';
 import { attribLoc, uniformLoc } from './glLocations.js';
 
 const VERT = `
@@ -112,6 +112,7 @@ uniform float u_ppm;
 ${SWELL_GLSL}
 varying vec2 v_delta;
 varying float v_up;
+varying float v_ahead;
 void main() {
   float a = a_fan.x * u_fanHalf;
   vec2 way = vec2(u_f.x * cos(a) - u_f.y * sin(a), u_f.y * cos(a) + u_f.x * sin(a));
@@ -124,6 +125,7 @@ void main() {
   gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, vd - 1.0, vd);
   v_delta = dl;
   v_up = d.z;
+  v_ahead = vd;
 }
 `;
 
@@ -131,6 +133,7 @@ const FAN_FRAG = `
 precision highp float;
 varying vec2 v_delta;
 varying float v_up;
+varying float v_ahead;
 uniform float u_ppm;
 uniform float u_dim;
 uniform float u_eyeUp;
@@ -139,6 +142,9 @@ ${WAVE_GLSL}
 ${SWELL_GLSL}
 ${WATER_GLSL}
 void main() {
+  // Water over the eye and about as near as the waterline on the lens is that
+  // line's own. It would hang over it as a grey slab.
+  if (v_up > 0.0 && v_ahead < ${(2 * LENS_AHEAD_M).toFixed(2)} * u_ppm) discard;
   float share = swellShare(v_delta);
   float show = smoothstep(0.04, 0.16, share);
   if (show <= 0.0) discard;

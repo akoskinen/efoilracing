@@ -540,6 +540,13 @@ Branch `cursor/wing-breach`, 1 January 2027. Details are in the roadmap under "M
 - The waterline on the lens is never straight (`createLensLine` in `underwater.js`). Its shape is worked out twice, in `dryLens` and in `lensOutline`: change both. Keep it low and slow.
 - Nothing of the water may be cut off further than 20 cm from the lens (`LENS_AHEAD_M`), or a strip of sky shows along that line.
 
+## Just landed: the lens gets wet from the top (waiting for Antti's check in Safari, on the iPad and the iPhone)
+
+Branch `cursor/lens-emerge`, 1 January 2027. Details are in the roadmap under "Milestone: the lens gets wet from the top".
+
+- Each part of the lens gets its water as it leaves the sea, the top first, and its bubbles as it goes in, the bottom first (Antti). `wetLens.js` goes by where the waterline lies in the picture (`line`), never by the moment the eye passes the surface.
+- Water on the lens never shows what lies past the waterline, or that line is seen twice.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

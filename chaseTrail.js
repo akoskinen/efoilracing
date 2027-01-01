@@ -120,7 +120,7 @@ void main() {
   float wide = max(half_, 1.3 * px);
   vec3 d = c + vec3(a_out * a_crest.y * wide * u_ppm, 0.0);
   float depth = (d.x * u_f.x + d.y * u_f.y) * u_sp - d.z * u_cp;
-  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, depth - 2.0, depth);
+  gl_Position = vec4(2.0 * u_focal * dot(d, u_r3) / u_view.x, 2.0 * u_focal * dot(d, u_u3) / u_view.y, depth - 1.0, depth);
   float left = clamp(1.0 - age / ${TRAIL_LIFE_S.toFixed(1)}, 0.0, 1.0);
   // The crest rises out of the mast's own cut, then slowly sinks away.
   v_steep = a_crest.z * smoothstep(0.02, 0.35, age) * left * (0.35 + 0.65 * exp(-age / 6.0)) * sqrt(half_ / wide);
