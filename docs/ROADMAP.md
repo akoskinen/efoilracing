@@ -277,6 +277,10 @@ Piet's eFoil Racing app has a server the sim may read: `https://api.efoilracing.
 
 The board's settings go up to 80 km/h. Challenges need one fixed board to be fair.
 
+## A green check on laps from the water
+
+Branch `cursor/water-check`, 1 January 2027. Antti replayed a real lap against a simulator lap and couldn't tell from the name tags which was which. The tag of a lap ridden on the water has the leaderboard's green check before the name, in a replay, on the race ghost and in the shared picture. A simulator lap has none there, signed in or not.
+
 ## A paused replay stops the water
 
 Branch `cursor/underwater-pause`, 1 January 2027. Antti paused a replay under water, and the trails behind the wing tips and the propeller went on ageing until they fell apart. The spray had stopped with the replay, but all of the water went by the computer's clock.

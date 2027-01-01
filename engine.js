@@ -7502,8 +7502,27 @@ function ghostNameText(ghost) {
 const TAG_H = 22;
 const PHOTO_TAG = 1.7;
 const TAG_FONT = '600 13px sans-serif';
+// A lap ridden on the water has the leaderboard's green check before its name.
+const TAG_CHECK_R = 7;
+const TAG_CHECK_W = TAG_CHECK_R * 2 + 6;
 
-function drawNameTag(name, x, y, w, color) {
+function drawTagCheck(cx, cy) {
+  const k = TAG_CHECK_R / 8;
+  ctx.fillStyle = '#2fb765';
+  ctx.beginPath();
+  ctx.arc(cx, cy, TAG_CHECK_R, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2 * k;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 3.6 * k, cy + 0.3 * k);
+  ctx.lineTo(cx - 1.1 * k, cy + 2.8 * k);
+  ctx.lineTo(cx + 3.7 * k, cy - 2.4 * k);
+  ctx.stroke();
+}
+
+function drawNameTag({ name, x, y, w, real }, color) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (photo) {
@@ -7522,28 +7541,29 @@ function drawNameTag(name, x, y, w, color) {
   ctx.fill();
   ctx.fillStyle = color;
   ctx.fillRect(x, y, 3, TAG_H);
+  if (real) drawTagCheck(x + 10 + TAG_CHECK_R, y + TAG_H / 2);
   ctx.fillStyle = '#fff';
-  ctx.fillText(name, x + 10, y + TAG_H / 2);
+  ctx.fillText(name, x + 10 + (real ? TAG_CHECK_W : 0), y + TAG_H / 2);
   ctx.restore();
 }
 
 // Where a name goes over a board, clear of its deck, or null with the board
 // behind the eye.
-function nameTagAt(name, world) {
+function nameTagAt(name, world, real = false) {
   const deckM = RIDE_NOMINAL_M * (world.liftM || 0) / BOARD_LIFT_M;
   const screen = name ? projectHeight(viewCamera(), world.x, world.y, (deckM + 0.75) * pixelsPerMeter()) : null;
   if (!screen) return null;
   ctx.save();
   ctx.font = TAG_FONT;
-  const w = Math.ceil(ctx.measureText(name).width) + 18;
+  const w = Math.ceil(ctx.measureText(name).width) + 18 + (real ? TAG_CHECK_W : 0);
   ctx.restore();
-  return { name, x: Math.round(screen.x - w / 2), y: Math.round(screen.y - TAG_H - 8), w };
+  return { name, real, x: Math.round(screen.x - w / 2), y: Math.round(screen.y - TAG_H - 8), w };
 }
 
 function drawGhostRiderLabel(world) {
   if (!boardState.showLabel || !currentGhost) return;
-  const tag = nameTagAt(ghostNameText(currentGhost), world);
-  if (tag) drawNameTag(tag.name, tag.x, tag.y, tag.w, ghostReplay ? '#7fd4ff' : '#ff88ff');
+  const tag = nameTagAt(ghostNameText(currentGhost), world, !!currentGhost.real);
+  if (tag) drawNameTag(tag, ghostReplay ? '#7fd4ff' : '#ff88ff');
 }
 
 function startLap(){
@@ -9769,14 +9789,14 @@ function drawCast() {
   if (!(boardState.showLabel || photo) || wet) return;
   const tags = [];
   for (const m of seen) {
-    const tag = nameTagAt(m.tag, m.world);
+    const tag = nameTagAt(m.tag, m.world, !!m.ghost.real);
     if (tag && tag.x < canvas.width && tag.x + tag.w > 0) tags.push({ ...tag, alpha: m.world.alpha, on: m === cast.on });
   }
   const base = ctx.globalAlpha;
   // Only the nearest few, or a full field stacks up to the sky.
   for (const t of stackTags(tags.slice(-CAST_TAGS), (TAG_H + 2) * (photo ? PHOTO_TAG : 1))) {
     ctx.globalAlpha = base * t.alpha;
-    drawNameTag(t.name, t.x, t.y, t.w, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
+    drawNameTag(t, t.on ? '#7fd4ff' : 'rgba(255,255,255,0.6)');
   }
   ctx.globalAlpha = base;
 }
