@@ -97,6 +97,7 @@ test('every shared track has a shipped venue with its files', () => {
     assert.ok(fs.existsSync(`data/venues/${v.id}-far.png`), v.name);
     if (v.hills) assert.equal(fs.statSync(`data/venues/${v.id}-hills.bin`).size, HILL_AZ * HILL_RINGS * 2, v.name);
     assert.ok(v.tint.length === 3 && v.tint.every(c => c > 0 && c < 0.4), v.name);
+    assert.ok(v.seeM >= 1 && v.seeM <= 20, `${v.name}: how clear is the water?`);
   }
   for (const t of Object.values(tracks)) {
     const o = t.geo && t.geo.origin;

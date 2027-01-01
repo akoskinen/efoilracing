@@ -814,7 +814,7 @@ export function requestChaseShore(frame) {
 // (city 15 ms a frame); the browser composites a layer without waiting.
 let layerEl = null;
 
-function showLayer(el, above, alpha) {
+function showLayer(el, above, alpha, clip) {
   if (layerEl !== el) {
     if (layerEl) layerEl.remove();
     layerEl = el;
@@ -826,6 +826,14 @@ function showLayer(el, above, alpha) {
   }
   const a = String(Math.max(0, Math.min(1, alpha)));
   if (el.style.opacity !== a) el.style.opacity = a;
+  // `clip`: corners in pixels of the picture, of the part that shows.
+  const w = el.width || 1;
+  const h = el.height || 1;
+  const path = clip ? `polygon(${clip.map(([x, y]) => `${(100 * x / w).toFixed(3)}% ${(100 * y / h).toFixed(3)}%`).join(', ') || '0 0'})` : '';
+  if (el.clipAsked !== path) {
+    el.clipAsked = path;
+    el.style.clipPath = path;
+  }
   if (el.style.display !== 'block') el.style.display = 'block';
 }
 
@@ -837,7 +845,7 @@ export function hideChaseShoreLayer() {
 /**
  * Draw the loaded shore. Safe to call every frame. With `frame.layer` the
  * city stays in its own canvas, placed just under `ctx.canvas` with opacity
- * `frame.alpha`; without it, it is copied into `ctx`. Returns true when the
+ * `frame.alpha`, and cut to the corners in `frame.clip`; without it, it is copied into `ctx`. Returns true when the
  * city layer is showing.
  */
 export function drawChaseShore(ctx, cam, frame) {
@@ -868,7 +876,7 @@ export function drawChaseShore(ctx, cam, frame) {
   renderer.setScissorTest(false);
   renderer.render(scene, camera);
   if (frame.layer) {
-    showLayer(renderer.domElement, ctx.canvas, frame.alpha == null ? 1 : frame.alpha);
+    showLayer(renderer.domElement, ctx.canvas, frame.alpha == null ? 1 : frame.alpha, frame.clip);
     return true;
   }
   ctx.drawImage(renderer.domElement, 0, 0, cam.viewW, cam.viewH);

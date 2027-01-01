@@ -500,6 +500,20 @@ With a gamepad the hold covers the area round the break, not just a wave: it sta
 
 **The foil under water.** `sunkGroup` in `chaseBoard3d.js` draws the board a third time, cut to what is below the water. For each point the vertex shader finds the spot on the surface where its light leaves for the eye (four Newton steps, within 0.01 degrees of the exact answer), and lifts the point straight up onto that sight line. From above, the wing appears at three quarters of its depth, from low down much shallower. Plain ripples make it swim, a net of light plays over it, red fades first with depth, and more of it is lost the flatter the look. It is drawn first and at the back of the depth range, so the reflection lies over it. Looked down on, that reflection fades, because clear water mirrors little.
 
+## Milestone: water on the lens, and the foil seen from above (1 January 2027, waiting for Antti's check)
+
+Branch `cursor/wet-lens`. Antti asked for water falling off the lens as the camera comes up, and for the wings, the prop wash and the trails to show a little from over the water, by how clear the water is at each place.
+
+**Half in the water.** The boards used to be drawn whole as seen from above or from below, so the wet half showed a reflection where wing and trails belong. `eachLensSide` in `engine.js` draws everything once a side, cut along `lensOutline`. The city is a layer of its own and is cut with a CSS `clip-path` (`frame.clip` in `chaseShore.js`), and in the copy `pictureLayers` gives out. With the eye under the surface a board has no reflection (`pose.mirror`).
+
+**The lens.** `createWetLens` in `wetLens.js` is the rule, tested: when it gets wet, how the drops run, when it is dry. It goes by `waterTime()`, so a pause freezes it. A lens that was under (or over) for less than a quarter second takes no new water, so bobbing at the surface does not start it again. A move too far for the time is a cut. `createWetLensGpu` draws it on a small canvas of its own, from a copy of the picture at most 720 px wide. Dry, nothing runs. The wide bends of the sheet are sines: from the lump picture they came in steps that showed as dots.
+
+**From above.** `chaseDeep.js` draws the air of `bubbles.js` in the ground's picture, right on the water and under the wakes, rings and breaking waves, for the six nearest boards. Each point is drawn where its light leaves the water (the same sum as `SUNK_PROJECT` in `chaseBoard3d.js`). The sunken mast, motor and wing, once only at Peniche, now show everywhere within about 40 m. `clarity.js` turns a place's `seeM` into how fast all of it fades and to what colour. Helsinki 3 m, lakes 2.5 to 5, Nazaré 6, Cascais 7, Miami 11, Menton 12, Bodrum 13, Peniche 14, where the wing looks as it did.
+
+The soft noise the trails and the lens share is in `lumps.js`.
+
+Measured on an M4 Max at 2360 by 1640 with six riders, a whole frame: 5.7 ms before and after over the water, 6.6 ms with a wet lens, 6.5 ms half in (4.0 before). Not measured on an iPad or in Safari. A sandy bottom one can see, as off Florida, is a job of its own.
+
 ## Steady speed close to the trails (1 January 2027, waiting for Antti's check on the iPad)
 
 Branch `cursor/bubble-speed`. Antti saw the frame rate drop under water as the camera passed the trails and the propeller's wash.

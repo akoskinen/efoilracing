@@ -524,6 +524,14 @@ Branch `cursor/fair-leaderboard`, on top of `cursor/ipad-top`, 1 January 2027. D
 - The board clears away only a guest's own slower simulator laps (`tidyGuest` in `worker.js`). Never a signed-in rider's, never one from before this, never one in a shared replay. **Nothing here may ever delete anything from the app's server.**
 - The live board was changed on 1 January 2027, with Antti's OK: the new columns (`migrate-2027-01-01-riders.sql`) and the worker. Its 105 laps are as they were. A backup from just before is `board-2027-01-01-before-riders.sql` in `~/Sites/efoilracing-backups/`. The old page works with it too.
 
+## Just landed: water on the lens, and the foil seen from above (waiting for Antti's check in Safari, on the iPad and the iPhone)
+
+Branch `cursor/wet-lens`, 1 January 2027. Details are in the roadmap under "Milestone: water on the lens, and the foil seen from above".
+
+- With the lens half in the water, each side of the waterline is its own picture (`eachLensSide` in `engine.js`). `underWater()` answers for the side being drawn. Draw new things inside it, and nothing twice that moves on by itself.
+- Coming up, water runs off the lens; going down, bubbles rush past (`wetLens.js`). Only when the camera really passes the surface, never on a cut. In a timed lap the middle stays clear.
+- The wing, the propeller and the trails show through the surface everywhere (`chaseBoard3d.js`, `chaseDeep.js`). How clearly is each place's `seeM` in `data/venues/index.json`, about how many metres one sees there. **The numbers are my estimate until Antti corrects them.** A new venue needs one. Keep the trails faint (Antti: "a little bit, not too clear").
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).
