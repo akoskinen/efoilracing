@@ -572,6 +572,12 @@ Branch `cursor/pad-menu`, on top of `cursor/best-lap`, 2 January 2027. Details a
 - In any window the D-pad goes from button to button (`padFocus.js`). A new window needs its root in `pollPadButtons`, no list of its own.
 - On the leaderboard: cross presses, square picks laps to replay, L1 and R1 change the period. In a replay, Share (button 8) shares it.
 
+## Just landed: turning the phone in the app (waiting for Antti's check in the eFoil Racing app)
+
+Branch `cursor/app-stretch`, 2 January 2027. Details are in the roadmap under "Turning the phone in the app".
+
+- In the app's web view the page gets its new height after the last `resize` event, so the picture was stretched. Take a canvas's size from its own box with a `ResizeObserver`, never only on `resize`.
+
 ## Next: commentary
 
 Antti's friend Kai, a professional commentator, records the clips with the studio at https://sim.efoil.racing/studio/ (`studio/`): 40 race moments, each with a code, a looping scene and a NOW cue; he sends the takes as WhatsApp voice messages. `docs/COMMENTARY.md` has the voice folders, the moments and what the game still needs before it can play them (a list file per voice, fallbacks, a voice picker, detecting the new moments, a director).

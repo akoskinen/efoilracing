@@ -1067,6 +1067,15 @@ Branch `cursor/web-app-rotate`. Antti saved the sim on the iPhone's home screen.
 - **Checked** in the simulator on iOS 27.2: started upright and sideways, turned both ways, the menu, the leaderboard, the board setup, the designer and back; an old icon turned; and iOS 26.1, where the page stays below the clock. Not checked on a real phone.
 - **When measuring this, mind the read-out.** Any element `100lvh` tall in the page makes iOS give the full height, so a test that measures with one hides the fault.
 
+## Turning the phone in the app (2 January 2027, waiting for Antti's check in the eFoil Racing app)
+
+Branch `cursor/app-stretch`. In the app the picture was stretched sideways after turning the phone, while the lap time and the speed were not. In Safari and from the home screen it was right.
+
+- **Why.** The app takes its top bar away when the phone lies sideways, so the page changes its size in steps. The `resize` events came while the page (`--page`, 100dvh) was still as tall as upright: 874 × 758 on an iPhone 18 Pro. Some 50 ms later it was 874 × 402, without another event. The canvas kept the old height and was drawn squeezed into the new one. It is a race, so some turns came out right.
+- **Now** a `ResizeObserver` watches the canvas's own box, and the size is set at the start of the next frame (`pictureBoxChanged` in `engine.js`). The designer and the board setup already went by their box.
+- **Nothing to change in the app.**
+- **Checked** in a small stand-in for the app's page (same bar, same safe edges, a web view in SwiftUI) on iOS 27.0 and 26.1: turned both ways on the map and in a ride, and opened sideways. Not checked in the app itself.
+
 ## Every lap's music starts clean (31 December 2026, waiting for Antti's check in Safari and on the iPhone)
 
 Antti: played again after the finish, a replay's old music went on for a moment from where it had stopped, and then the new music began. There were three causes.

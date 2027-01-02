@@ -2232,6 +2232,13 @@ if (window.visualViewport) {
 document.addEventListener('fullscreenchange', pinViewChrome);
 pinViewChrome();
 
+// In the eFoil Racing app the page gets its new height a moment after the last of those
+// events when the phone turns, so the picture kept a height that was gone and came out
+// stretched (Antti, 2 January 2027). This one watches the picture's own box. The size is
+// set at the start of a frame, which then draws: a canvas is empty after it.
+let pictureBoxChanged = false;
+if (window.ResizeObserver) new ResizeObserver(() => { pictureBoxChanged = true; }).observe(canvas);
+
 function savedTrackKey(id) {
   return 'saved_' + id;
 }
@@ -10546,6 +10553,10 @@ function showControls() {
 function gameLoop(timestamp) {
   frameClockMs = timestamp;
   perfFrameStart();
+  if (pictureBoxChanged && !photo) {
+    pictureBoxChanged = false;
+    resizeCanvas();
+  }
   promoteFreshTiles();
   // The ride step that hides the menu does not run while paused or on the
   // globe, so bring the menu back here.
